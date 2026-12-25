@@ -1,0 +1,230 @@
+//! Encodes the ARM64 instructions that the JIT needs.
+
+/// A general register. 31 is the zero register, or the stack pointer in addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reg(pub u8);
+
+/// A floating point register.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Float(pub u8);
+
+pub const ZERO: Reg = Reg(31);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Cond {
+    Eq = 0,
+    Ne = 1,
+    /// Unsigned: at least.
+    Hs = 2,
+    /// Unsigned: less.
+    Lo = 3,
+    /// Negative. After comparing floats: less, and false for NaN.
+    Mi = 4,
+    Vs = 6,
+    Vc = 7,
+    /// Unsigned: greater.
+    Hi = 8,
+    /// Unsigned: at most. After comparing floats, false for NaN.
+    Ls = 9,
+    Ge = 10,
+    Lt = 11,
+    Gt = 12,
+    Le = 13,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Label(usize);
+
+#[derive(Default)]
+pub struct Assembler {
+    code: Vec<u32>,
+    /// Where each label is, in instructions.
+    labels: Vec<Option<usize>>,
+    /// Branches to complete, with whether they have a condition.
+    branches: Vec<(usize, Label, bool)>,
+}
+
+macro_rules! three_registers {
+    ($($(#[$meta:meta])* $name:ident($type:ident) = $bits:literal;)*) => {
+        $(
+            $(#[$meta])*
+            pub fn $name(&mut self, dst: $type, a: $type, b: $type) {
+                let (dst, a, b) = (u32::from(dst.0), u32::from(a.0), u32::from(b.0));
+                self.code.push($bits | b << 16 | a << 5 | dst);
+            }
+        )*
+    };
+}
+
+impl Assembler {
+    three_registers! {
+        add(Reg) = 0x8B00_0000;
+        sub(Reg) = 0xCB00_0000;
+        and(Reg) = 0x8A00_0000;
+        or(Reg) = 0xAA00_0000;
+        /// Compares with [`ZERO`] as the destination.
+        subs(Reg) = 0xEB00_0000;
+        adds32(Reg) = 0x2B00_0000;
+        subs32(Reg) = 0x6B00_0000;
+        and32(Reg) = 0x0A00_0000;
+        or32(Reg) = 0x2A00_0000;
+        xor32(Reg) = 0x4A00_0000;
+        /// Shifts use the lowest 5 bits, as in JS.
+        shl32(Reg) = 0x1AC0_2000;
+        shr_unsigned32(Reg) = 0x1AC0_2400;
+        shr32(Reg) = 0x1AC0_2800;
+        /// The full product of two 32-bit numbers.
+        mul32_to64(Reg) = 0x9B20_7C00;
+        fadd(Float) = 0x1E60_2800;
+        fsub(Float) = 0x1E60_3800;
+        fmul(Float) = 0x1E60_0800;
+        fdiv(Float) = 0x1E60_1800;
+    }
+
+    pub fn position(&self) -> usize {
+        self.code.len()
+    }
+
+    pub fn label(&mut self) -> Label {
+        self.labels.push(None);
+        Label(self.labels.len() - 1)
+    }
+
+    pub fn bind(&mut self, label: Label) {
+        self.labels[label.0] = Some(self.code.len());
+    }
+
+    pub fn mov(&mut self, dst: Reg, src: Reg) {
+        self.or(dst, ZERO, src);
+    }
+
+    /// Loads a constant in as few instructions as parts of it are not zero.
+    pub fn mov_imm(&mut self, dst: Reg, value: u64) {
+        let mut opcode = 0xD280_0000;
+        for part in 0..4 {
+            let bits = (value >> (part * 16)) as u32 & 0xFFFF;
+            if bits != 0 {
+                self.code
+                    .push(opcode | part << 21 | bits << 5 | u32::from(dst.0));
+                opcode = 0xF280_0000;
+            }
+        }
+        if value == 0 {
+            self.code.push(opcode | u32::from(dst.0));
+        }
+    }
+
+    fn memory(&mut self, opcode: u32, register: u8, base: Reg, offset: usize, size: usize) {
+        let scaled = offset / size;
+        assert!(
+            offset.is_multiple_of(size) && scaled < 4096,
+            "offset {offset}"
+        );
+        let base = u32::from(base.0) << 5;
+        self.code
+            .push(opcode | (scaled as u32) << 10 | base | u32::from(register));
+    }
+
+    pub fn load(&mut self, dst: Reg, base: Reg, offset: usize) {
+        self.memory(0xF940_0000, dst.0, base, offset, 8);
+    }
+
+    pub fn store(&mut self, src: Reg, base: Reg, offset: usize) {
+        self.memory(0xF900_0000, src.0, base, offset, 8);
+    }
+
+    pub fn load32(&mut self, dst: Reg, base: Reg, offset: usize) {
+        self.memory(0xB940_0000, dst.0, base, offset, 4);
+    }
+
+    /// Moves the upper bits down, filling with zeros.
+    pub fn shr_imm(&mut self, dst: Reg, src: Reg, bits: u32) {
+        let src = u32::from(src.0) << 5;
+        self.code
+            .push(0xD340_FC00 | bits << 16 | src | u32::from(dst.0));
+    }
+
+    /// Compares two registers.
+    pub fn cmp(&mut self, a: Reg, b: Reg) {
+        self.subs(ZERO, a, b);
+    }
+
+    pub fn cmp32(&mut self, a: Reg, b: Reg) {
+        self.subs32(ZERO, a, b);
+    }
+
+    pub fn fcmp(&mut self, a: Float, b: Float) {
+        self.code
+            .push(0x1E60_2000 | u32::from(b.0) << 16 | u32::from(a.0) << 5);
+    }
+
+    /// Stores 1 if the condition holds, and 0 otherwise.
+    pub fn set_if(&mut self, dst: Reg, cond: Cond) {
+        let inverted = cond as u32 ^ 1;
+        self.code
+            .push(0x9A9F_07E0 | inverted << 12 | u32::from(dst.0));
+    }
+
+    fn convert(&mut self, opcode: u32, dst: u8, src: u8) {
+        self.code
+            .push(opcode | u32::from(src) << 5 | u32::from(dst));
+    }
+
+    /// Copies the bits.
+    pub fn to_float_bits(&mut self, dst: Float, src: Reg) {
+        self.convert(0x9E67_0000, dst.0, src.0);
+    }
+
+    /// Copies the bits.
+    pub fn from_float_bits(&mut self, dst: Reg, src: Float) {
+        self.convert(0x9E66_0000, dst.0, src.0);
+    }
+
+    pub fn int32_to_float(&mut self, dst: Float, src: Reg) {
+        self.convert(0x1E62_0000, dst.0, src.0);
+    }
+
+    /// Rounds towards zero, and to the closest int32 if the number does not fit.
+    pub fn float_to_int32(&mut self, dst: Reg, src: Float) {
+        self.convert(0x1E78_0000, dst.0, src.0);
+    }
+
+    pub fn jump(&mut self, label: Label) {
+        self.branches.push((self.code.len(), label, false));
+        self.code.push(0x1400_0000);
+    }
+
+    pub fn jump_if(&mut self, cond: Cond, label: Label) {
+        self.branches.push((self.code.len(), label, true));
+        self.code.push(0x5400_0000 | cond as u32);
+    }
+
+    /// Jumps to the address in a register.
+    pub fn jump_to(&mut self, address: Reg) {
+        self.code.push(0xD61F_0000 | u32::from(address.0) << 5);
+    }
+
+    pub fn ret(&mut self) {
+        self.code.push(0xD65F_03C0);
+    }
+
+    /// Returns the code, or `None` if a branch is too long for its instruction.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a label that is used was never bound.
+    pub fn finish(mut self) -> Option<Vec<u32>> {
+        for (at, label, is_conditional) in self.branches {
+            let target = self.labels[label.0].expect("every label used is bound");
+            let distance = target as i64 - at as i64;
+            let (bits, shift) = if is_conditional { (19, 5) } else { (26, 0) };
+            let limit = 1_i64 << (bits - 1);
+            if !(-limit..limit).contains(&distance) {
+                return None;
+            }
+            self.code[at] |= (distance as u32 & ((1 << bits) - 1)) << shift;
+        }
+        Some(self.code)
+    }
+}

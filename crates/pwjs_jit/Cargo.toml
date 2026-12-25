@@ -9,5 +9,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+libc.workspace = true
 pwjs_bytecode.workspace = true
 pwjs_runtime.workspace = true

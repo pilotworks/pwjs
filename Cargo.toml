@@ -17,6 +17,7 @@ pwjs_runtime = { path = "crates/pwjs_runtime" }
 pwjs_syntax = { path = "crates/pwjs_syntax" }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 iana-time-zone = "0.1.65"
+libc = "0.2.192"
 num-bigint = "0.4.8"
 unicode-normalization = "0.1.25"
 

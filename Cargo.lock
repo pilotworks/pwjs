@@ -217,6 +217,7 @@ version = "0.0.0"
 name = "pwjs_jit"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "pwjs_bytecode",
  "pwjs_runtime",
 ]
