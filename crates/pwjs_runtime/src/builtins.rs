@@ -74,6 +74,37 @@ impl Vm {
             ("valueOf", 0, object_value_of),
         ];
         self.define_methods(prototype, &methods);
+        let methods: [(&str, u32, Builtin); 4] = [
+            ("__defineGetter__", 2, |vm, this, args| {
+                define_accessor(vm, this, args, true)
+            }),
+            ("__defineSetter__", 2, |vm, this, args| {
+                define_accessor(vm, this, args, false)
+            }),
+            ("__lookupGetter__", 1, |vm, this, args| {
+                lookup_accessor(vm, this, args, true)
+            }),
+            ("__lookupSetter__", 1, |vm, this, args| {
+                lookup_accessor(vm, this, args, false)
+            }),
+        ];
+        self.define_methods(prototype, &methods);
+        let getter = |name: &str, length, call: Builtin| NativeFunction {
+            name: name.to_owned(),
+            length,
+            is_constructor: false,
+            call: Box::new(call),
+        };
+        let get = self.new_native(getter("get __proto__", 0, get_proto));
+        let set = self.new_native(getter("set __proto__", 1, set_proto));
+        let accessor = Accessor {
+            get: Value::from_cell(get),
+            set: Value::from_cell(set),
+        };
+        let accessor = Value::from_cell(self.alloc(accessor));
+        let key = self.key_from_str("__proto__");
+        let attributes = Attributes::ACCESSOR | Attributes::CONFIGURABLE;
+        self.define(prototype, key, accessor, attributes);
         let class = self.define_class("Object", 1, Box::new(object_constructor), prototype);
         let methods: [(&str, u32, Builtin); 23] = [
             ("assign", 2, object_assign),
@@ -118,7 +149,12 @@ impl Vm {
             ("toString", 0, function_to_string),
         ];
         self.define_methods(prototype, &methods);
-        self.define_class("Function", 1, Box::new(function_constructor), prototype);
+        self.define_class(
+            "Function",
+            1,
+            Box::new(crate::evals::function_constructor),
+            prototype,
+        );
         let key = self.symbols.has_instance;
         let name = "[Symbol.hasInstance]";
         self.define_method(prototype, key, name, 1, has_instance, Attributes::NONE);
@@ -662,6 +698,67 @@ fn object_set_prototype_of(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     Ok(target)
 }
 
+/// <https://tc39.es/ecma262/#sec-get-object.prototype.__proto__>
+fn get_proto(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let prototype = vm.get_prototype_of(object)?;
+    Ok(prototype.map_or(Value::NULL, Value::from_cell))
+}
+
+fn set_proto(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let prototype = arg(args, 0);
+    if is_nullish(this) {
+        vm.to_object(this)?;
+    }
+    if prototype.downcast::<Object>().is_some() || prototype.is_null() {
+        object_set_prototype_of(vm, Value::UNDEFINED, &[this, prototype])?;
+    }
+    Ok(Value::UNDEFINED)
+}
+
+/// <https://tc39.es/ecma262/#sec-object.prototype.__defineGetter__>
+fn define_accessor(vm: &mut Vm, this: Value, args: &[Value], is_getter: bool) -> Result {
+    let object = vm.to_object(this)?;
+    let function = arg(args, 1);
+    if !is_callable(function) {
+        return Err(vm.throw_not_callable(function));
+    }
+    let key = vm.to_property_key(arg(args, 0))?;
+    let mut descriptor = Descriptor {
+        enumerable: Some(true),
+        configurable: Some(true),
+        ..Descriptor::default()
+    };
+    if is_getter {
+        descriptor.get = Some(function);
+    } else {
+        descriptor.set = Some(function);
+    }
+    define_or_throw(vm, object, key, descriptor)?;
+    Ok(Value::UNDEFINED)
+}
+
+/// <https://tc39.es/ecma262/#sec-object.prototype.__lookupGetter__>
+fn lookup_accessor(vm: &mut Vm, this: Value, args: &[Value], is_getter: bool) -> Result {
+    let mut current = Some(vm.to_object(this)?);
+    let key = vm.to_property_key(arg(args, 0))?;
+    while let Some(object) = current {
+        if let Some(slot) = vm.get_own_property(object, key)? {
+            if !slot.attributes.has(Attributes::ACCESSOR) {
+                return Ok(Value::UNDEFINED);
+            }
+            let accessor = accessor(slot.value);
+            return Ok(if is_getter {
+                accessor.get
+            } else {
+                accessor.set
+            });
+        }
+        current = vm.get_prototype_of(object)?;
+    }
+    Ok(Value::UNDEFINED)
+}
+
 /// <https://tc39.es/ecma262/#sec-object.prototype.hasownproperty>
 fn object_has_own_property(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let key = vm.to_property_key(arg(args, 0))?;
@@ -749,10 +846,6 @@ fn object_value_of(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
 }
 
 // Function
-
-fn function_constructor(vm: &mut Vm, _: Value, _: &[Value]) -> Result {
-    Err(vm.throw(ErrorKind::Unsupported, "creating functions from strings"))
-}
 
 /// <https://tc39.es/ecma262/#sec-function.prototype-%symbol.hasinstance%>
 fn has_instance(vm: &mut Vm, this: Value, args: &[Value]) -> Result {

@@ -113,6 +113,8 @@ What the compiler and the interpreter agree on:
 - Uses of an uninitialized `let` or `const` within one function are decided at compile time. Only closures, `switch` and `this` in the constructor of a derived class need checks at run time.
 - `super`, `new.target` and the running function are hidden variables of the enclosing function, like `this`. That is how arrow functions get at them.
 - The fields and static blocks of a class are compiled into two functions, one for each new instance and one for the class itself.
+- A function with a direct call of `eval` keeps all variables that the code could use in environments. The bytecode describes the scopes around the call, so that `eval` code is compiled like a nested function.
+- In a `with`, and where a sloppy `eval` may add variables, a name can belong to an object that is only known at run time. The compiler emits a lookup in those objects before the static access, for the names that this concerns and no others.
 - Classes are strict code even inside a sloppy function. The bytecode lists those parts, which only matters once an assignment or deletion fails.
 
 ## VM stack and call frames

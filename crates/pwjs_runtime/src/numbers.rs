@@ -3,7 +3,6 @@
 use pwjs_syntax::{is_line_terminator, is_whitespace, parse_power_of_two_radix};
 
 use crate::builtins::{Builtin, Result, arg};
-use crate::error::ErrorKind;
 use crate::property::Attributes;
 use crate::value::Value;
 use crate::vm::Vm;
@@ -16,13 +15,15 @@ impl Vm {
     pub(crate) fn install_number_functions(&mut self) {
         let global = self.global_object;
         let methods: [(&str, u32, Builtin); 5] = [
-            ("eval", 1, eval),
+            ("eval", 1, crate::evals::eval),
             ("isFinite", 1, is_finite),
             ("isNaN", 1, is_nan),
             ("parseFloat", 1, parse_float),
             ("parseInt", 2, parse_int),
         ];
         self.define_methods(global, &methods);
+        let key = self.key_from_str("eval");
+        self.eval_function = self.own_property(global, key).expect("just defined").value;
 
         let key = self.key_from_str("Number");
         let number = self.own_property(global, key).expect("Number exists").value;
@@ -72,10 +73,6 @@ impl Vm {
 fn as_integer(value: Value) -> Option<f64> {
     let n = value.as_f64()?;
     (n.is_finite() && n.trunc() == n).then_some(n)
-}
-
-fn eval(vm: &mut Vm, _: Value, _: &[Value]) -> Result {
-    Err(vm.throw(ErrorKind::Unsupported, "eval"))
 }
 
 fn is_finite(vm: &mut Vm, _: Value, args: &[Value]) -> Result {

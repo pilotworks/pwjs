@@ -24,11 +24,13 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use pwjs_syntax::ast::*;
-use pwjs_syntax::scope::{Binding, BindingId, BindingKind, ScopeId, ScopeKind, ScopeTree};
+use pwjs_syntax::scope::{
+    Binding, BindingId, BindingKind, ScopeId, ScopeKind, ScopeTree, unlabeled,
+};
 use pwjs_syntax::{Span, stack};
 
 use crate::builder::{Builder, Label, Reg};
-use crate::code::{self, CodeBlock, CodeKind, Global, GlobalKind, TemplateStrings};
+use crate::code::{self, CodeBlock, CodeKind, EvalSite, Global, GlobalKind, TemplateStrings};
 use crate::op::Op;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +85,7 @@ fn compile_program<'a>(program: &Program<'a>, scopes: &ScopeTree<'a>) -> Result<
         let binding = scopes.binding(*id);
         Global {
             name: binding.name.to_owned(),
+            is_deletable: false,
             kind: match binding.kind {
                 BindingKind::Var => GlobalKind::Var,
                 BindingKind::Function => GlobalKind::Function,
@@ -96,6 +99,8 @@ fn compile_program<'a>(program: &Program<'a>, scopes: &ScopeTree<'a>) -> Result<
                 | BindingKind::NewTarget
                 | BindingKind::Callee
                 | BindingKind::ClassInternal
+                | BindingKind::WithObject
+                | BindingKind::EvalVars
                 | BindingKind::FunctionName => {
                     unreachable!("only functions and classes have these")
                 }
@@ -105,6 +110,64 @@ fn compile_program<'a>(program: &Program<'a>, scopes: &ScopeTree<'a>) -> Result<
     let globals = globals.collect();
     let span = Span { start: 0, end: 0 };
     let code = compiler.finish(CodeKind::Script, String::new(), 0, span)?;
+    Ok(CodeBlock { globals, ..code })
+}
+
+/// Compiles code for `eval`. `scopes` and `scope` must be from its analysis.
+///
+/// The code runs like a function that was created in the environment of the caller, and
+/// returns the completion value.
+pub fn compile_eval<'a>(
+    program: &Program<'a>,
+    scopes: &ScopeTree<'a>,
+    scope: ScopeId,
+) -> Result<CodeBlock> {
+    stack::enter(|| compile_eval_program(program, scopes, scope))
+}
+
+fn compile_eval_program<'a>(
+    program: &Program<'a>,
+    scopes: &ScopeTree<'a>,
+    scope: ScopeId,
+) -> Result<CodeBlock> {
+    let slots = env_slots(scopes);
+    let mut c = Compiler::new(scopes, &slots, scope, program.strict);
+    let completion = c.builder.alloc();
+    c.builder.emit(Op::LoadUndefined, &[completion]);
+    c.completion = Some(completion);
+    c.open_scope(scope);
+    for id in &scopes.scope(scope).bindings {
+        c.enter_binding(*id);
+    }
+    let mut globals = Vec::new();
+    match c.eval_vars() {
+        Some(place) => {
+            let mark = c.builder.mark();
+            let object = c.read_any(place);
+            for (name, _) in scopes.eval_names() {
+                let name = c.builder.name(name);
+                c.builder.emit(Op::DeclareDynamic, &[object, name]);
+            }
+            c.builder.release(mark);
+        }
+        None => {
+            let names = scopes.eval_names().iter();
+            globals.extend(names.map(|(name, is_function)| Global {
+                name: (*name).to_owned(),
+                kind: if *is_function {
+                    GlobalKind::Function
+                } else {
+                    GlobalKind::Var
+                },
+                is_deletable: true,
+            }));
+        }
+    }
+    c.hoist_functions(program.body)?;
+    c.stmts(program.body)?;
+    c.builder.emit(Op::Return, &[completion]);
+    let span = Span { start: 0, end: 0 };
+    let code = c.finish(CodeKind::Script, String::new(), 0, span)?;
     Ok(CodeBlock { globals, ..code })
 }
 
@@ -133,6 +196,7 @@ struct Compiler<'a, 't> {
     builder: Builder,
     functions: Vec<CodeBlock>,
     templates: Vec<TemplateStrings>,
+    evals: Vec<EvalSite>,
     /// Where the variables of this function that are not captured live.
     registers: HashMap<BindingId, Reg>,
     /// The environments created by the open scopes of this function.
@@ -275,6 +339,7 @@ impl<'a, 't> Compiler<'a, 't> {
             builder: Builder::default(),
             functions: Vec::new(),
             templates: Vec::new(),
+            evals: Vec::new(),
             registers: HashMap::new(),
             envs: Vec::new(),
             initialized: HashSet::new(),
@@ -314,6 +379,7 @@ impl<'a, 't> Compiler<'a, 't> {
             constants: self.builder.constants,
             functions: self.functions,
             templates: self.templates,
+            evals: self.evals,
             globals: Vec::new(),
             handlers: self.builder.handlers,
             positions: self.builder.positions,
@@ -418,12 +484,14 @@ impl<'a, 't> Compiler<'a, 't> {
     /// Creates the functions declared directly in `stmts`, before any of them
     /// runs. Only the last of several with one name counts.
     fn hoist_functions(&mut self, stmts: impl IntoIterator<Item = &'a Stmt<'a>>) -> Result<()> {
-        let functions = stmts.into_iter().filter_map(|stmt| match stmt.kind {
-            StmtKind::Function(function) => {
-                Some((function.name.expect("declarations have a name"), function))
-            }
-            _ => None,
-        });
+        let functions = stmts
+            .into_iter()
+            .filter_map(|stmt| match unlabeled(stmt).kind {
+                StmtKind::Function(function) => {
+                    Some((function.name.expect("declarations have a name"), function))
+                }
+                _ => None,
+            });
         let functions: Vec<_> = functions.collect();
         let last: HashMap<&str, usize> = functions
             .iter()
@@ -432,10 +500,222 @@ impl<'a, 't> Compiler<'a, 't> {
             .collect();
         for (i, (name, function)) in functions.into_iter().enumerate() {
             if last[name.name] == i {
+                if self.is_eval_name(name) {
+                    self.define_eval_function(name, function)?;
+                    continue;
+                }
                 let place = self.place(name);
                 self.initialize(place, |c, dst| c.closure(function, "", dst))?;
             }
         }
+        Ok(())
+    }
+
+    // Variables that depend on objects
+
+    /// Returns the place of the object for variables that `eval` code adds to the function
+    /// around it, or `None` if they are global.
+    fn eval_vars(&self) -> Option<Place<'a>> {
+        let mut scope = Some(self.scope);
+        while let Some(id) = scope {
+            if let Some(object) = self.scopes.lookup(id, "var") {
+                return Some(self.object_place(object));
+            }
+            scope = self.scopes.scope(id).parent;
+        }
+        None
+    }
+
+    fn object_place(&self, object: BindingId) -> Place<'a> {
+        let span = Span { start: 0, end: 0 };
+        self.place_of(object, Ident { name: "with", span })
+    }
+
+    /// Whether `eval` code adds this function to the function around it.
+    fn is_eval_name(&self, name: Ident<'a>) -> bool {
+        let names = self.scopes.eval_names();
+        self.completion.is_some()
+            && self.scopes.resolve(name.span).is_none()
+            && names.iter().any(|(other, _)| *other == name.name)
+            && self.eval_vars().is_some()
+    }
+
+    fn define_eval_function(&mut self, name: Ident<'a>, function: &Function<'a>) -> Result<()> {
+        let mark = self.builder.mark();
+        let closure = self.builder.alloc();
+        self.closure(function, "", closure)?;
+        self.define_eval_var(name, closure);
+        self.builder.release(mark);
+        Ok(())
+    }
+
+    fn define_eval_var(&mut self, name: Ident<'a>, value: Reg) {
+        let place = self.eval_vars().expect("the caller checked");
+        let object = self.read_any(place);
+        let constant = self.builder.name(name.name);
+        self.builder
+            .emit(Op::DefineNamed, &[object, value, constant]);
+    }
+
+    /// Sets the variable of a function in a block that is also visible outside of it.
+    fn block_function(&mut self, function: &Function<'a>) {
+        let name = function.name.expect("declarations have a name");
+        let mark = self.builder.mark();
+        if let Some(id) = self.scopes.block_function(function.span) {
+            let value = self.read_any(self.place(name));
+            let place = self.place_of(id, name);
+            self.store(place, value);
+        } else if self.scopes.is_eval_block_function(function.span) {
+            let value = self.read_any(self.place(name));
+            if self.eval_vars().is_some() {
+                self.define_eval_var(name, value);
+            } else {
+                let constant = self.builder.name(name.name);
+                self.builder
+                    .emit_at(name.span.start, Op::SetGlobal, &[value, constant]);
+            }
+        }
+        self.builder.release(mark);
+    }
+
+    fn is_dynamic(&self, name: Ident<'a>) -> bool {
+        !self.scopes.dynamic(name.span).is_empty()
+    }
+
+    fn variable(&mut self, name: Ident<'a>) -> Reference<'a> {
+        let place = self.place(name);
+        if self.is_dynamic(name) {
+            let base = self.lookup_dynamic(name, None);
+            Reference::Dynamic { base, place }
+        } else {
+            Reference::Variable(place)
+        }
+    }
+
+    /// Finds the object that has the variable. The result is empty if there is none, so
+    /// that it is an ordinary one. `this` is for what a call passes.
+    fn lookup_dynamic(&mut self, name: Ident<'a>, this: Option<Reg>) -> Reg {
+        let base = self.builder.alloc();
+        let end = self.builder.new_label();
+        let constant = self.builder.name(name.name);
+        for id in self.scopes.dynamic(name.span) {
+            let mark = self.builder.mark();
+            let object = self.read_any(self.object_place(*id));
+            if let Some(this) = this {
+                match self.scopes.binding(*id).kind {
+                    BindingKind::WithObject => self.copy(this, object),
+                    _ => self.builder.emit(Op::LoadUndefined, &[this]),
+                }
+            }
+            self.builder
+                .positions
+                .push((self.builder.position(), name.span.start));
+            self.builder
+                .jump(Op::LookupScope, &[base, object, constant], end);
+            self.builder.release(mark);
+        }
+        self.builder.emit(Op::LoadEmpty, &[base]);
+        if let Some(this) = this {
+            self.builder.emit(Op::LoadUndefined, &[this]);
+        }
+        self.builder.bind(end);
+        base
+    }
+
+    /// Runs `dynamic` if there is an object that has the variable, otherwise `fixed`.
+    fn either(
+        &mut self,
+        base: Reg,
+        dynamic: impl FnOnce(&mut Self),
+        fixed: impl FnOnce(&mut Self),
+    ) {
+        let otherwise = self.builder.new_label();
+        let end = self.builder.new_label();
+        self.builder.jump(Op::JumpIfEmpty, &[base], otherwise);
+        dynamic(self);
+        self.builder.jump(Op::Jump, &[], end);
+        self.builder.bind(otherwise);
+        fixed(self);
+        self.builder.bind(end);
+    }
+
+    fn read_dynamic(&mut self, base: Reg, place: Place<'a>, dst: Reg) {
+        let name = self.builder.name(place.name.name);
+        let source = place.name.span.start;
+        self.either(
+            base,
+            |c| {
+                c.builder
+                    .emit_at(source, Op::GetDynamic, &[dst, base, name])
+            },
+            |c| c.read(place, dst),
+        );
+    }
+
+    fn write_dynamic(&mut self, base: Reg, place: Place<'a>, value: Reg) {
+        let name = self.builder.name(place.name.name);
+        let source = place.name.span.start;
+        self.either(
+            base,
+            |c| {
+                c.builder
+                    .emit_at(source, Op::SetDynamic, &[base, value, name])
+            },
+            |c| c.write(place, value),
+        );
+    }
+
+    /// Compiles `name(args)`, where the name is `eval` or depends on objects.
+    #[inline(never)]
+    fn named_call(
+        &mut self,
+        name: Ident<'a>,
+        args: &'a [Expr<'a>],
+        optional: bool,
+        source: u32,
+        dst: Reg,
+    ) -> Result<()> {
+        let outer = self.builder.mark();
+        let env = self.builder.alloc();
+        let callee = self.builder.alloc();
+        let this = self.builder.alloc();
+        let mark = self.builder.mark();
+        let place = self.place(name);
+        if self.is_dynamic(name) {
+            let base = self.lookup_dynamic(name, Some(this));
+            self.read_dynamic(base, place, callee);
+        } else {
+            self.read(place, callee);
+            self.builder.emit(Op::LoadUndefined, &[this]);
+        }
+        self.builder.release(mark);
+        if optional {
+            self.exit_chain(callee);
+        }
+        let eval = self.scopes.eval_at(name.span).filter(|_| !optional);
+        let Some((_, rules, strict)) = eval else {
+            self.call_with_this(dst, callee, this, args, source)?;
+            self.builder.release(outer);
+            return Ok(());
+        };
+        let count = if has_spread(args) {
+            self.args_array(args)?;
+            u32::MAX
+        } else {
+            self.args(args)?;
+            args.len() as u32
+        };
+        let current = self.current_env();
+        self.copy(env, current);
+        let index = self.evals.len() as u32;
+        self.evals.push(EvalSite {
+            scopes: self.scopes.outer_scopes(name.span),
+            rules,
+            strict,
+        });
+        let operands = [dst, callee, env, count, index];
+        self.builder.emit_at(source, Op::CallEval, &operands);
+        self.builder.release(outer);
         Ok(())
     }
 
@@ -692,13 +972,15 @@ impl<'a, 't> Compiler<'a, 't> {
                     | StmtKind::ForIn(_)
                     | StmtKind::Switch { .. }
                     | StmtKind::Try(_)
+                    | StmtKind::With { .. }
             )
         {
             self.builder.emit(Op::LoadUndefined, &[completion]);
         }
         match &stmt.kind {
             // Function declarations are hoisted.
-            StmtKind::Empty | StmtKind::Debugger | StmtKind::Function(_) => {}
+            StmtKind::Empty | StmtKind::Debugger => {}
+            StmtKind::Function(function) => self.block_function(function),
             StmtKind::Expr(expr) => match self.completion {
                 Some(completion) => self.expr(expr, completion)?,
                 None => self.effect(expr)?,
@@ -767,6 +1049,19 @@ impl<'a, 't> Compiler<'a, 't> {
                 self.builder.emit_at(stmt.span.start, Op::Throw, &[value]);
             }
             StmtKind::Try(try_) => self.try_(try_, stmt.span)?,
+            StmtKind::With { object, body } => {
+                let value = self.any(object)?;
+                self.in_scope(stmt.span, |c| {
+                    let scope = c.scopes.scope_at(stmt.span).expect("it has a scope");
+                    let id = c.scopes.lookup(scope, "with").expect("it has the object");
+                    c.initialize(c.object_place(id), |c, dst| {
+                        c.builder
+                            .emit_at(object.span.start, Op::ToObject, &[dst, value]);
+                        Ok(())
+                    })?;
+                    c.stmt(body)
+                })?;
+            }
             StmtKind::Break(label) => {
                 let exit = self.find_target(|target| {
                     let found = match label {
@@ -1075,8 +1370,8 @@ impl<'a, 't> Compiler<'a, 't> {
                 })?;
             }
             Pattern::Ident(name) => {
-                let place = self.place(*name);
-                self.write(place, value);
+                let reference = self.variable(*name);
+                self.write_reference(reference, value);
             }
             Pattern::Member(member) => {
                 let reference = self.reference(Target::Member(*member), &[], false)?;
@@ -1111,6 +1406,12 @@ impl<'a, 't> Compiler<'a, 't> {
             Pattern::Member(member) => {
                 let later = default.as_slice();
                 let reference = self.reference(Target::Member(*member), later, false)?;
+                let value = self.builder.alloc();
+                load_with_default(self, value)?;
+                self.write_reference(reference, value);
+            }
+            Pattern::Ident(name) if self.is_dynamic(*name) => {
+                let reference = self.variable(*name);
                 let value = self.builder.alloc();
                 load_with_default(self, value)?;
                 self.write_reference(reference, value);
@@ -1638,7 +1939,9 @@ impl<'a, 't> Compiler<'a, 't> {
                 self.expr(expr, key_reg)?;
                 expr.span.start
             }
-            MemberKey::Private(_) => unreachable!("the parser rejects this"),
+            MemberKey::Private(_) | MemberKey::Invalid => {
+                unreachable!("the parser rejects this")
+            }
         };
         let mark = self.builder.mark();
         let home = self.read_any(self.super_place(source, 0, "super"));
@@ -1749,6 +2052,14 @@ impl<'a, 't> Compiler<'a, 't> {
     fn for_in(&mut self, for_: &'a ForIn<'a>, span: Span, labels: &'a [Ident<'a>]) -> Result<()> {
         if for_.kind == ForInKind::Of {
             return self.for_of(for_, span, labels);
+        }
+        if let ForInHead::Var(decl) = &for_.head
+            && let Declarator {
+                target: Pattern::Ident(name),
+                init: Some(init),
+            } = &decl.declarators[0]
+        {
+            self.assign(*name, init, true)?;
         }
         let keys = self.builder.alloc();
         let mark = self.builder.mark();
@@ -1887,8 +2198,8 @@ impl<'a, 't> Compiler<'a, 't> {
             }
             ExprKind::Ident(name) => {
                 let span = expr.span;
-                let place = self.place(Ident { name, span });
-                self.read(place, dst);
+                let reference = self.variable(Ident { name, span });
+                self.read_member(reference, dst);
             }
             ExprKind::This => match self.this_place(expr.span) {
                 Some(place) => self.read(place, dst),
@@ -2004,8 +2315,8 @@ impl<'a, 't> Compiler<'a, 't> {
             ExprKind::Paren(inner) => self.any(inner),
             ExprKind::Ident(name) => {
                 let span = expr.span;
-                let place = self.place(Ident { name, span });
-                Ok(self.read_any(place))
+                let reference = self.variable(Ident { name, span });
+                Ok(self.read_reference(reference))
             }
             ExprKind::This if let Some(place) = self.this_place(expr.span) => {
                 Ok(self.read_any(place))
@@ -2105,13 +2416,26 @@ impl<'a, 't> Compiler<'a, 't> {
         let inner = operand.without_parens();
         if let ExprKind::Ident(name) = inner.kind {
             let span = inner.span;
-            let place = self.place(Ident { name, span });
+            let ident = Ident { name, span };
+            let place = self.place(ident);
             if place.location == Location::Global {
                 let value = self.builder.alloc();
                 let name = self.builder.name(name);
-                let operands = [value, name];
-                self.builder
-                    .emit_at(span.start, Op::GetGlobalForTypeof, &operands);
+                let read = |c: &mut Self| {
+                    let operands = [value, name];
+                    c.builder
+                        .emit_at(span.start, Op::GetGlobalForTypeof, &operands);
+                };
+                if self.is_dynamic(ident) {
+                    let base = self.lookup_dynamic(ident, None);
+                    let operands = [value, base, name];
+                    let get = |c: &mut Self| {
+                        c.builder.emit_at(span.start, Op::GetDynamic, &operands);
+                    };
+                    self.either(base, get, read);
+                } else {
+                    read(self);
+                }
                 return Ok(value);
             }
         }
@@ -2137,7 +2461,9 @@ impl<'a, 't> Compiler<'a, 't> {
                 (key, name.span.start)
             }
             MemberKey::Computed(expr) => (self.any(expr)?, expr.span.start),
-            MemberKey::Private(_) => unreachable!("the parser rejects this"),
+            MemberKey::Private(_) | MemberKey::Invalid => {
+                unreachable!("the parser rejects this")
+            }
         };
         self.builder
             .emit_at(source, Op::DeleteProperty, &[dst, object, key]);
@@ -2162,7 +2488,9 @@ impl<'a, 't> Compiler<'a, 't> {
                         self.builder.emit_at(source, Op::ThrowDeleteSuper, &[]);
                         return Ok(());
                     }
-                    Reference::Variable(_) | Reference::Private { .. } => {
+                    Reference::Variable(_)
+                    | Reference::Dynamic { .. }
+                    | Reference::Private { .. } => {
                         unreachable!("the parser rejects this")
                     }
                 };
@@ -2189,13 +2517,29 @@ impl<'a, 't> Compiler<'a, 't> {
                 return Ok(());
             }
         };
-        if self.scopes.resolve(inner.span).is_some() {
-            // Declared variables cannot be deleted.
-            self.builder.emit(Op::LoadFalse, &[dst]);
-        } else {
-            let name = self.builder.name(name);
-            self.builder.emit(Op::DeleteGlobal, &[dst, name]);
+        let span = inner.span;
+        let ident = Ident { name, span };
+        let constant = self.builder.name(name);
+        let delete_fixed = |c: &mut Self| {
+            if c.scopes.resolve(span).is_some() {
+                // Declared variables cannot be deleted.
+                c.builder.emit(Op::LoadFalse, &[dst]);
+            } else {
+                c.builder.emit(Op::DeleteGlobal, &[dst, constant]);
+            }
+        };
+        if !self.is_dynamic(ident) {
+            delete_fixed(self);
+            return Ok(());
         }
+        let base = self.lookup_dynamic(ident, None);
+        let key = self.builder.alloc();
+        self.builder.emit(Op::LoadConst, &[key, constant]);
+        let operands = [dst, base, key];
+        let delete = |c: &mut Self| {
+            c.builder.emit_at(span.start, Op::DeleteProperty, &operands);
+        };
+        self.either(base, delete, delete_fixed);
         Ok(())
     }
 
@@ -2390,18 +2734,29 @@ impl<'a, 't> Compiler<'a, 't> {
         twice: bool,
     ) -> Result<Reference<'a>> {
         let Member { object, key, .. } = match target {
-            Target::Ident(name) => return Ok(Reference::Variable(self.place(name))),
+            Target::Ident(name) => return Ok(self.variable(name)),
             Target::Member(member) => member,
         };
         if object.kind == ExprKind::Super {
             return self.super_reference(object.span.start, &key, twice);
         }
         let mark = self.builder.mark();
+        let call = object;
         let object = self.any(object)?;
         let object = self.protect(object, mark, &[key_operand(&key), later]);
         Ok(match key {
             MemberKey::Name(&name) => Reference::Named { object, name },
             MemberKey::Private(&name) => self.private_reference(object, name),
+            MemberKey::Invalid => {
+                let source = call.span.start;
+                self.builder.emit_at(source, Op::ThrowInvalidTarget, &[]);
+                // Nothing gets to use this.
+                Reference::Keyed {
+                    object,
+                    key: object,
+                    source,
+                }
+            }
             MemberKey::Computed(expr) => {
                 let source = expr.span.start;
                 let mark = self.builder.mark();
@@ -2446,6 +2801,7 @@ impl<'a, 't> Compiler<'a, 't> {
         let source = reference.source();
         match reference {
             Reference::Variable(place) => self.read(place, dst),
+            Reference::Dynamic { base, place } => self.read_dynamic(base, place, dst),
             Reference::Named { object, name } => {
                 let name = self.builder.name(name.name);
                 let operands = [dst, object, name];
@@ -2470,6 +2826,7 @@ impl<'a, 't> Compiler<'a, 't> {
         let source = reference.source();
         match reference {
             Reference::Variable(place) => self.write(place, value),
+            Reference::Dynamic { base, place } => self.write_dynamic(base, place, value),
             Reference::Named { object, name } => {
                 let name = self.builder.name(name.name);
                 let operands = [object, value, name];
@@ -2569,6 +2926,13 @@ impl<'a, 't> Compiler<'a, 't> {
     /// Assigns to a variable and returns a register with the value.
     fn assign(&mut self, target: Ident<'a>, value: &Expr<'a>, name_function: bool) -> Result<Reg> {
         let name = if name_function { target.name } else { "" };
+        if self.is_dynamic(target) {
+            let reference = self.variable(target);
+            let result = self.builder.alloc();
+            self.named_expr(value, name, result)?;
+            self.write_reference(reference, result);
+            return Ok(result);
+        }
         let place = self.place(target);
         if let Some(reg) = place.plain_register()
             && writes_only_result(value)
@@ -2670,6 +3034,21 @@ impl<'a, 't> Compiler<'a, 't> {
             rest.next();
             let result = if rest.peek().is_none() { dst } else { temp };
             self.super_method_call(object.span.start, key, args, *optional, result)?;
+            result
+        } else if let Some(Link {
+            kind: LinkKind::Call(args, optional),
+            span,
+        }) = links.first()
+            && let ExprKind::Ident(name) = innermost.kind
+            && let name = (Ident {
+                name,
+                span: innermost.span,
+            })
+            && (self.is_dynamic(name) || self.scopes.eval_at(name.span).is_some())
+        {
+            rest.next();
+            let result = if rest.peek().is_none() { dst } else { temp };
+            self.named_call(name, args, *optional, span.start, result)?;
             result
         } else {
             let left = self.any(&innermost)?;
@@ -2852,6 +3231,7 @@ impl<'a, 't> Compiler<'a, 't> {
         Ok(match *key {
             MemberKey::Name(&name) => Reference::Named { object, name },
             MemberKey::Private(&name) => self.private_reference(object, name),
+            MemberKey::Invalid => unreachable!("only targets have this"),
             MemberKey::Computed(expr) => Reference::Keyed {
                 object,
                 key: self.any(expr)?,
@@ -3038,6 +3418,11 @@ impl JumpTarget<'_> {
 #[derive(Clone, Copy)]
 enum Reference<'a> {
     Variable(Place<'a>),
+    /// `base` is the object that has the variable, or empty.
+    Dynamic {
+        base: Reg,
+        place: Place<'a>,
+    },
     Named {
         object: Reg,
         name: Ident<'a>,
@@ -3072,7 +3457,7 @@ impl Reference<'_> {
     /// The source offset to report for errors.
     fn source(&self) -> u32 {
         match self {
-            Self::Variable(place) => place.name.span.start,
+            Self::Variable(place) | Self::Dynamic { place, .. } => place.name.span.start,
             Self::Named { name, .. } => name.span.start,
             Self::Keyed { source, .. }
             | Self::Private { source, .. }
@@ -3111,6 +3496,7 @@ impl<'a> Link<'a> {
                 mut callee,
                 args,
                 optional,
+                ..
             } => {
                 // `(a.b)()` passes `a` as `this` too.
                 let mut inner = callee;
@@ -3186,7 +3572,7 @@ fn target_start(target: &Target<'_>) -> Option<u32> {
 /// Returns the expression that has to be evaluated for `key`, if any.
 fn key_operand<'k, 'a>(key: &'k MemberKey<'a>) -> &'k [Expr<'a>] {
     match key {
-        MemberKey::Name(_) | MemberKey::Private(_) => &[],
+        MemberKey::Name(_) | MemberKey::Private(_) | MemberKey::Invalid => &[],
         MemberKey::Computed(expr) => std::slice::from_ref(expr),
     }
 }
@@ -3386,6 +3772,9 @@ impl<'a> Compiler<'a, '_> {
         self.open_scope(body);
         for id in &self.scopes.scope(body).bindings {
             let binding = self.scopes.binding(*id);
+            if binding.kind == BindingKind::EvalVars {
+                self.enter_binding(*id);
+            }
             if binding.kind != BindingKind::Var {
                 continue;
             }
@@ -3441,6 +3830,7 @@ impl<'a> Compiler<'a, '_> {
             BindingKind::HomeObject => self.builder.emit(Op::LoadHomeObject, &[reg]),
             BindingKind::NewTarget => self.builder.emit(Op::LoadNewTarget, &[reg]),
             BindingKind::Callee => self.builder.emit(Op::LoadCallee, &[reg]),
+            BindingKind::EvalVars => self.builder.emit(Op::NewScopeObject, &[reg]),
             BindingKind::Arguments => {
                 let env = env.unwrap_or(reg);
                 self.builder.emit(Op::CreateArguments, &[reg, env]);
@@ -3450,6 +3840,7 @@ impl<'a> Compiler<'a, '_> {
             | BindingKind::Function
             | BindingKind::Let
             | BindingKind::Const
+            | BindingKind::WithObject
             | BindingKind::ClassInternal => {
                 self.builder.release(mark);
                 return;

@@ -4,7 +4,9 @@ use std::cell::{Cell, OnceCell};
 use std::ops::Range;
 use std::rc::Rc;
 
-use pwjs_bytecode::{CodeBlock, CodeKind, Constant, Handler, Op, Operand, TemplateStrings};
+use pwjs_bytecode::{
+    CodeBlock, CodeKind, Constant, EvalSite, Handler, Op, Operand, TemplateStrings,
+};
 use pwjs_gc::Gc;
 use pwjs_syntax::ast::FunctionKind;
 use pwjs_syntax::is_line_terminator;
@@ -78,6 +80,7 @@ pub(crate) struct Code {
     pub globals: Box<[u32]>,
     pub functions: Box<[Gc<Code>]>,
     pub templates: Box<[TemplateSite]>,
+    pub evals: Box<[EvalSite]>,
     pub handlers: Box<[Handler]>,
     positions: Box<[(u32, u32)]>,
     source: Rc<Source>,
@@ -185,6 +188,7 @@ impl Vm {
             globals: globals.into(),
             functions,
             templates: templates.collect(),
+            evals: block.evals.into(),
             handlers: block.handlers.into(),
             positions: block.positions.into(),
             source: source.clone(),

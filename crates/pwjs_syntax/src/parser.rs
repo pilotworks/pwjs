@@ -31,6 +31,7 @@ pub enum ParseErrorKind {
     LetInLexicalDeclaration,
     UnaryBeforeExponent,
     ReservedInStrictMode,
+    WithInStrictMode,
     EvalOrArgumentsInStrictMode,
     LegacyOctalInStrictMode,
     DeleteIdentifierInStrictMode,
@@ -94,6 +95,7 @@ impl fmt::Display for ParseError {
             MissingInitializer => "missing initializer in declaration",
             LetInLexicalDeclaration => "`let` is not a valid name in a lexical declaration",
             UnaryBeforeExponent => "parenthesize the unary expression before `**`",
+            WithInStrictMode => "`with` is not allowed in strict mode",
             ReservedInStrictMode => "reserved word in strict mode",
             EvalOrArgumentsInStrictMode => "cannot bind `eval` or `arguments` in strict mode",
             LegacyOctalInStrictMode => "legacy octal syntax in strict mode",
@@ -156,26 +158,53 @@ type Result<T, E = ParseError> = std::result::Result<T, E>;
 /// Conflicting declarations such as `let a; let a;` are accepted here.
 /// [`analyze_scopes`](crate::scope::analyze_scopes) reports them.
 pub fn parse_script<'a>(arena: &'a Arena, source: &'a str) -> Result<Program<'a>> {
-    stack::enter(|| parse_program(arena, source))
+    parse_eval(arena, source, Rules::default(), false)
 }
 
-fn parse_program<'a>(arena: &'a Arena, source: &'a str) -> Result<Program<'a>> {
-    let mut lexer = Lexer::new(source)?;
-    let current = lexer.next_token()?;
-    let mut parser = Parser {
-        arena,
-        source,
-        lexer,
-        current,
-        prev_end: 0,
-        pattern_only: None,
-        rest_with_comma: Vec::new(),
-        context: Context::default(),
-    };
-    let body = parser.parse_body(T::Eof)?;
-    Ok(Program {
-        body,
-        strict: parser.context.strict,
+/// Parses `source` for `eval`. `rules` and `strict` are those of the code around the call.
+pub fn parse_eval<'a>(
+    arena: &'a Arena,
+    source: &'a str,
+    rules: Rules,
+    strict: bool,
+) -> Result<Program<'a>> {
+    stack::enter(|| {
+        let mut parser = Parser::new(arena, source)?;
+        parser.context.rules = rules;
+        parser.context.strict = strict;
+        let body = parser.parse_body(T::Eof)?;
+        let strict = parser.context.strict;
+        Ok(Program { body, strict })
+    })
+}
+
+/// Parses `source` as a function expression, for functions created from strings. Nothing
+/// may follow it.
+pub fn parse_function_expression<'a>(arena: &'a Arena, source: &'a str) -> Result<Program<'a>> {
+    stack::enter(|| {
+        let mut parser = Parser::new(arena, source)?;
+        let start = parser.current.span.start;
+        let expr = parser.parse_primary()?;
+        let ExprKind::Function(function) = expr.kind else {
+            return Err(parser.unexpected(None));
+        };
+        if !parser.at(T::Eof) {
+            return Err(parser.unexpected(Some("the end of the function")));
+        }
+        // Code in the function cannot use the name.
+        let function = arena.alloc(Function {
+            name: None,
+            ..*function
+        });
+        let kind = StmtKind::Expr(Expr {
+            kind: ExprKind::Function(function),
+            ..expr
+        });
+        let span = parser.span_from(start);
+        Ok(Program {
+            body: arena.alloc_slice(&[Stmt { kind, span }]),
+            strict: false,
+        })
     })
 }
 
@@ -208,22 +237,14 @@ struct Context<'a> {
     complex_params: bool,
     /// Set in the head of a `for`, where `in` is not an operator.
     no_in: bool,
+    /// Whether a label may be in front of a function. That is only so where the function
+    /// could also be on its own.
+    allows_labeled_function: bool,
     rules: Rules,
 }
 
-/// What depends on the innermost function that is not an arrow function.
-#[derive(Default, Clone, Copy)]
-struct Rules {
-    new_target: bool,
-    super_property: bool,
-    super_call: bool,
-    /// Set in the fields and static blocks of a class.
-    no_arguments: bool,
-    /// Set in static blocks, but not in the functions there.
-    no_await: bool,
-}
-
 impl Rules {
+    /// The rules of the innermost function that is not an arrow function count.
     fn of_function(kind: FunctionKind) -> Self {
         Self {
             new_target: true,
@@ -240,6 +261,21 @@ struct Label<'a> {
 }
 
 impl<'a> Parser<'a> {
+    fn new(arena: &'a Arena, source: &'a str) -> Result<Self> {
+        let mut lexer = Lexer::new(source)?;
+        let current = lexer.next_token()?;
+        Ok(Self {
+            arena,
+            source,
+            lexer,
+            current,
+            prev_end: 0,
+            pattern_only: None,
+            rest_with_comma: Vec::new(),
+            context: Context::default(),
+        })
+    }
+
     // Tokens
 
     fn at(&self, kind: TokenKind) -> bool {
@@ -547,6 +583,7 @@ impl<'a> Parser<'a> {
             // Parentheses are fine around a name or member.
             ExprKind::Paren(_) if !binds => match self.assignment_target(*expr)? {
                 Target::Ident(name) => Ok(Pattern::Ident(name)),
+                target if is_invalid(&target) => invalid(),
                 Target::Member(member) => Ok(Pattern::Member(member)),
             },
             _ => invalid(),
@@ -560,7 +597,7 @@ impl<'a> Parser<'a> {
                 target,
                 value,
             } => match target {
-                Target::Member(_) if binds => {
+                Target::Member(_) if binds || is_invalid(&target) => {
                     return Err(error_at(expr.span, ParseErrorKind::InvalidPattern));
                 }
                 Target::Ident(name) if binds && name.span.start != expr.span.start => {
@@ -690,7 +727,10 @@ impl<'a> Parser<'a> {
                 self.parse_lexical_declaration(VarKind::Let)?
             }
             T::Class => StmtKind::Class(self.nested(|p| p.parse_class(true))?),
-            _ => return self.parse_statement(),
+            _ => {
+                self.context.allows_labeled_function = true;
+                return self.parse_statement();
+            }
         };
         Ok(Stmt {
             kind,
@@ -765,7 +805,11 @@ impl<'a> Parser<'a> {
             return Err(self.unexpected(None));
         }
         let start = self.current.span.start;
+        if !self.at(T::Identifier) {
+            self.context.allows_labeled_function = false;
+        }
         let kind = self.nested(Self::parse_statement_kind)?;
+        self.context.allows_labeled_function = false;
         Ok(Stmt {
             kind,
             span: self.span_from(start),
@@ -840,7 +884,14 @@ impl<'a> Parser<'a> {
                 Ok(StmtKind::Throw(value))
             }
             T::Try => self.parse_try(),
-            T::With if !self.context.strict => Err(self.unsupported("with")),
+            T::With if self.context.strict => Err(self.error(ParseErrorKind::WithInStrictMode)),
+            T::With => {
+                self.advance()?;
+                let object = self.parse_parenthesized_head()?;
+                let body = self.parse_statement()?;
+                let body = self.arena.alloc(body);
+                Ok(StmtKind::With { object, body })
+            }
             T::Import => Err(self.unsupported("import")),
             T::Export => Err(self.unsupported("export")),
             _ => self.parse_expression_or_labeled_statement(),
@@ -937,7 +988,14 @@ impl<'a> Parser<'a> {
         for label in &mut self.context.labels[outer..] {
             label.is_loop = is_loop;
         }
-        let body = self.parse_branch()?;
+        let body = if self.at(T::Function) && !self.context.strict {
+            if !self.context.allows_labeled_function {
+                return Err(self.error(ParseErrorKind::FunctionInStatementPosition));
+            }
+            self.parse_function_statement()?
+        } else {
+            self.parse_statement()?
+        };
         self.context.labels.truncate(outer);
         Ok(StmtKind::Labeled {
             labels: self.arena.alloc_slice(&labels),
@@ -945,13 +1003,27 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// Parses the statement after a label or in an `if`, where sloppy mode also
-    /// allows a function declaration.
+    /// Parses a branch of an `if`, where sloppy mode also allows a function declaration.
+    /// That works as if it was in a block.
     fn parse_branch(&mut self) -> Result<Stmt<'a>> {
-        if self.at(T::Function) && !self.context.strict {
-            return Err(self.unsupported("function declaration outside a block"));
+        if !self.at(T::Function) || self.context.strict {
+            return self.parse_statement();
         }
-        self.parse_statement()
+        // The block needs a position of its own to have a scope. No other node starts
+        // inside the keyword.
+        let start = self.current.span.start + 1;
+        let function = self.parse_function_statement()?;
+        let kind = StmtKind::Block(self.arena.alloc_slice(&[function]));
+        let span = self.span_from(start);
+        Ok(Stmt { kind, span })
+    }
+
+    fn parse_function_statement(&mut self) -> Result<Stmt<'a>> {
+        let start = self.current.span.start;
+        let function = self.nested(|p| p.parse_function(true))?;
+        let kind = StmtKind::Function(function);
+        let span = self.span_from(start);
+        Ok(Stmt { kind, span })
     }
 
     fn parse_if(&mut self) -> Result<StmtKind<'a>> {
@@ -1027,7 +1099,15 @@ impl<'a> Parser<'a> {
     fn parse_for_in(&mut self, init: &ForInit<'a>, kind: ForInKind) -> Result<StmtKind<'a>> {
         let head = match init {
             ForInit::Var(decl) => {
-                if !matches!(decl.declarators, [Declarator { init: None, .. }]) {
+                // Old scripts have `for (var a = 1 in b)`.
+                let allows_init =
+                    kind == ForInKind::In && decl.kind == VarKind::Var && !self.context.strict;
+                let is_valid = match decl.declarators {
+                    [Declarator { init: None, .. }] => true,
+                    [Declarator { target, .. }] => allows_init && target.as_ident().is_some(),
+                    _ => false,
+                };
+                if !is_valid {
                     return Err(self.error(ParseErrorKind::InvalidForInDeclaration));
                 }
                 ForInHead::Var(*decl)
@@ -1603,6 +1683,9 @@ impl<'a> Parser<'a> {
         };
         if let Some(op) = logical {
             let target = self.assignment_target(left)?;
+            if is_invalid(&target) {
+                return Err(error_at(left.span, ParseErrorKind::InvalidAssignmentTarget));
+            }
             self.advance()?;
             let value = self.parse_assignment()?;
             let value = self.arena.alloc(value);
@@ -1654,6 +1737,19 @@ impl<'a> Parser<'a> {
                 Ok(Target::Ident(target))
             }
             ExprKind::Member(member) => Ok(Target::Member(member)),
+            // Old web pages have such code, usually where it never runs.
+            ExprKind::Call { args, .. }
+                if !self.context.strict
+                    && !args
+                        .first()
+                        .is_some_and(|arg| matches!(arg.kind, ExprKind::TemplateObject(_))) =>
+            {
+                Ok(Target::Member(Member {
+                    object: self.arena.alloc(*inner),
+                    key: MemberKey::Invalid,
+                    optional: false,
+                }))
+            }
             _ => {
                 let kind = ParseErrorKind::InvalidAssignmentTarget;
                 Err(error_at(expr.span, kind))
@@ -1836,11 +1932,13 @@ impl<'a> Parser<'a> {
             let kind = match self.current.kind {
                 T::LParen if calls => {
                     let args = self.with_in(Self::parse_arguments)?;
+                    let is_eval = !optional && expr.kind == ExprKind::Ident("eval");
                     let callee = self.arena.alloc(expr);
                     ExprKind::Call {
                         callee,
                         args,
                         optional,
+                        eval: is_eval.then_some(self.context.rules),
                     }
                 }
                 T::LBracket => {
@@ -1862,6 +1960,7 @@ impl<'a> Parser<'a> {
                         callee,
                         args,
                         optional,
+                        eval: None,
                     }
                 }
                 T::Dot | T::QuestionDot if !optional => {
@@ -2423,6 +2522,14 @@ fn check_params(params: &Params<'_>, strict: bool, must_be_unique: bool) -> Resu
         }
     }
     Ok(())
+}
+
+/// Whether this is a call instead of something that can be assigned.
+fn is_invalid(target: &Target<'_>) -> bool {
+    let Target::Member(member) = target else {
+        return false;
+    };
+    member.key == MemberKey::Invalid
 }
 
 /// Private members cannot be deleted.

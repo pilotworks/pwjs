@@ -17,6 +17,7 @@ mod dates;
 mod elements;
 mod error;
 mod errors;
+mod evals;
 mod gc;
 mod globals;
 mod interpreter;

@@ -8,7 +8,8 @@ mod compiler;
 mod op;
 
 pub use code::{
-    CodeBlock, CodeKind, Constant, Global, GlobalKind, Handler, Instruction, TemplateStrings,
+    CodeBlock, CodeKind, Constant, EvalSite, Global, GlobalKind, Handler, Instruction,
+    TemplateStrings,
 };
-pub use compiler::{CompileError, CompileErrorKind, compile_script};
+pub use compiler::{CompileError, CompileErrorKind, compile_eval, compile_script};
 pub use op::{Op, Operand};

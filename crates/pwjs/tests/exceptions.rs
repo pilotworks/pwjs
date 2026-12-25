@@ -338,9 +338,9 @@ fn uncaught_errors_reach_the_host() {
 
 #[test]
 fn unsupported_features_cannot_be_caught() {
-    let err = eval("try { new Function('a') } catch (e) { 1 }").unwrap_err();
+    let err = eval("try { new Function('/a/') } catch (e) { 1 }").unwrap_err();
     assert_eq!(err.kind, ErrorKind::Unsupported);
     // `finally` must not swallow it either.
-    let err = eval("(() => { try { Function() } finally { return 1 } })()").unwrap_err();
+    let err = eval("(() => { try { eval('/a/') } finally { return 1 } })()").unwrap_err();
     assert_eq!(err.kind, ErrorKind::Unsupported);
 }

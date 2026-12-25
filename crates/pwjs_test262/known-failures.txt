@@ -11,11 +11,8 @@ test/built-ins/Object/seal/seal-uint16array.js: needs typed arrays, M6
 test/built-ins/Object/seal/seal-uint32array.js: needs typed arrays, M6
 test/built-ins/Object/seal/seal-uint8clampedarray.js: needs typed arrays, M6
 test/built-ins/Symbol/prototype/description/this-val-non-symbol.js: needs Proxy, M6
-test/language/expressions/class/elements/private-getter-is-not-a-own-property.js: needs `__lookupGetter__` and `__lookupSetter__`, M4
-test/language/expressions/class/elements/private-setter-is-not-a-own-property.js: needs `__lookupGetter__` and `__lookupSetter__`, M4
 test/language/expressions/typeof/built-in-ordinary-objects-no-call.js: needs Reflect, M6
+test/language/expressions/typeof/native-call.js: needs RegExp, M6
 test/language/identifier-resolution/assign-to-global-undefined.js: finds out that the variable does not exist only after evaluating the value
-test/language/statements/class/elements/private-getter-is-not-a-own-property.js: needs `__lookupGetter__` and `__lookupSetter__`, M4
-test/language/statements/class/elements/private-setter-is-not-a-own-property.js: needs `__lookupGetter__` and `__lookupSetter__`, M4
 test/language/statements/class/elements/public-class-field-initialization-is-visible-to-proxy.js: needs Proxy, M6
 test/language/statements/class/subclass/builtin-objects/Proxy/no-prototype-throws.js: needs Proxy, M6

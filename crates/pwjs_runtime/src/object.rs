@@ -606,6 +606,15 @@ impl Vm {
         Ok(self.own_property(object, key))
     }
 
+    /// <https://tc39.es/ecma262/#sec-hasproperty>
+    pub(crate) fn has_property(
+        &mut self,
+        object: Gc<Object>,
+        key: PropertyKey,
+    ) -> Result<bool, Throw> {
+        Ok(self.find_property(object, key).is_some())
+    }
+
     pub(crate) fn delete_property(
         &mut self,
         object: Gc<Object>,

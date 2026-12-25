@@ -28,6 +28,8 @@ pub enum Operand {
     Function,
     /// An index into the templates.
     Template,
+    /// An index into the direct calls of `eval`.
+    Eval,
     /// The number of slots or arguments.
     Count,
     /// The word offset of an instruction.
@@ -174,6 +176,20 @@ ops! {
     /// The integer is 1 for getters, 2 for setters and otherwise 0.
     NameFunction [Src Src] [Int],
 
+    // Variables that depend on objects, in a `with` or a function with a direct `eval`
+    /// Destination, object. If the object has the variable, loads the object and jumps.
+    LookupScope [Dst Src] [Const Target],
+    /// Loads a variable of an object that `LookupScope` found.
+    GetDynamic [Dst Src] [Const],
+    /// Object, value.
+    SetDynamic [Src Src] [Const],
+    /// Creates the object for the variables that `eval` adds to a function.
+    NewScopeObject [Dst] [],
+    /// Object. Adds a variable, unless it is there already.
+    DeclareDynamic [Src] [Const],
+    ToObject [Dst Src] [],
+    JumpIfEmpty [Src] [Target],
+
     // Classes
     /// Destination, environment, parent class. Creates a constructor, and its
     /// prototype in the register after the destination. The parent is empty if there
@@ -226,6 +242,8 @@ ops! {
     CheckInitialized [Src] [Const],
     ThrowUninitialized [] [Const],
     ThrowConstAssign [] [Const],
+    /// Throws for the assignment to a call.
+    ThrowInvalidTarget [] [],
 
     // Binary operators
     Add [Dst Src Src] [Ic],
@@ -303,6 +321,10 @@ ops! {
     /// Destination, callee, first argument. The arguments are in consecutive
     /// registers.
     Call [Dst Src Src] [Count Ic],
+    /// Destination, callee, environment. `this` and the arguments follow the callee. If the
+    /// callee is the original `eval`, its code can use the variables of this function. A
+    /// count of `u32::MAX` means that the arguments are in an array.
+    CallEval [Dst Src Src] [Count Eval],
     /// Destination, callee, `this`. The arguments follow `this`.
     CallMethod [Dst Src Src] [Count Ic],
     /// Destination, callee, `this`. The arguments are in an array in the register

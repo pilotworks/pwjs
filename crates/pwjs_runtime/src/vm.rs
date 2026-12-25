@@ -62,6 +62,8 @@ pub struct Vm {
     /// The original `Array.prototype.values`, which `arguments` objects use too.
     pub(crate) array_values: Value,
     pub(crate) string_iterator_prototype: Gc<Object>,
+    /// The original `eval`.
+    pub(crate) eval_function: Value,
     /// See [`Self::proto`].
     pub(crate) protos: [Gc<Object>; Proto::COUNT],
     /// The prototypes for `ErrorKind::CLASSES`.
@@ -232,6 +234,7 @@ impl Vm {
             array_iterator_next: Value::UNDEFINED,
             array_values: Value::UNDEFINED,
             string_iterator_prototype,
+            eval_function: Value::UNDEFINED,
             protos,
             error_prototypes,
             top_frame: None,
@@ -344,17 +347,18 @@ impl Vm {
     }
 
     /// <https://tc39.es/ecma262/#sec-globaldeclarationinstantiation>
-    fn declare_globals(&mut self, code: &CodeBlock) -> Result<(), Throw> {
+    pub(crate) fn declare_globals(&mut self, code: &CodeBlock) -> Result<(), Throw> {
         let declarations = code.globals.iter().map(|global| {
             let key = self.key_from_str(&global.name);
             (self.globals.index_of(key), global)
         });
         let declarations: Vec<_> = declarations.collect();
         // Check everything first, so that a failure declares nothing.
+        let is_extensible = self.global_object.is_extensible.get();
         for (index, global) in &declarations {
             let result = match global.kind {
-                GlobalKind::Var => self.globals.check_var(*index, false),
-                GlobalKind::Function => self.globals.check_var(*index, true),
+                GlobalKind::Var => self.globals.check_var(*index, false, is_extensible),
+                GlobalKind::Function => self.globals.check_var(*index, true, is_extensible),
                 GlobalKind::Let | GlobalKind::Const => self.globals.check_lexical(*index),
             };
             if let Err((kind, problem)) = result {
@@ -363,8 +367,12 @@ impl Vm {
         }
         for (index, global) in declarations {
             match global.kind {
-                GlobalKind::Var => self.globals.declare_var(index, false),
-                GlobalKind::Function => self.globals.declare_var(index, true),
+                GlobalKind::Var => {
+                    self.globals.declare_var(index, false, global.is_deletable);
+                }
+                GlobalKind::Function => {
+                    self.globals.declare_var(index, true, global.is_deletable);
+                }
                 GlobalKind::Let => self.globals.declare_lexical(index, false),
                 GlobalKind::Const => self.globals.declare_lexical(index, true),
             }

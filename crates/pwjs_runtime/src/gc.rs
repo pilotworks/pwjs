@@ -82,6 +82,7 @@ impl Vm {
             string_iterator_prototype,
             native_new_target,
             protos,
+            eval_function,
             pending: exception,
             random_state: _,
             top_frame: _,
@@ -102,7 +103,13 @@ impl Vm {
             type_names.all().trace(tracer);
             names.all().trace(tracer);
             null_structure.trace(tracer);
-            [*throw_type_error, *array_iterator_next, *array_values].trace(tracer);
+            let functions = [
+                throw_type_error,
+                array_iterator_next,
+                array_values,
+                eval_function,
+            ];
+            functions.map(|function| *function).trace(tracer);
             for (_, symbol) in symbols.all() {
                 symbol.trace(tracer);
             }

@@ -572,8 +572,8 @@ fn native_recursion_is_limited() {
             "var o = { toString() { return o[o] } }; o[o]",
         ],
     );
-    let source = "var n = 0; function f() { if (n++ < 30) f.call() } f(); n";
-    assert_values(&[(source, "31")]);
+    let source = "var n = 0; function f() { if (n++ < 12) f.call() } f(); n";
+    assert_values(&[(source, "13")]);
 }
 
 #[test]

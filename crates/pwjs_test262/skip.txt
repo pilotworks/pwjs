@@ -42,7 +42,6 @@ feature iterator-includes: not part of the standard yet
 feature joint-iteration: not part of the standard yet
 feature explicit-resource-management: after M6
 feature generators: M5
-feature json-superset: needs eval, M4
 feature resizable-arraybuffer: M6
 feature tail-call-optimization: not decided, see parity.md
 feature top-level-await: M6
@@ -61,7 +60,6 @@ path test/built-ins/FinalizationRegistry/: M6
 path test/built-ins/Generator: M5
 path test/built-ins/Math/f16round/: M6
 path test/built-ins/Math/sumPrecise/: after M6
-path test/built-ins/Object/prototype/__: Annex B, M4
 path test/built-ins/Promise/: M5
 path test/built-ins/Proxy/: M6
 path test/built-ins/Reflect/: M6
@@ -73,4 +71,6 @@ path test/built-ins/Temporal/: after M6
 path test/built-ins/TypedArray: M6
 path test/built-ins/Uint8Array/: after M6
 path test/built-ins/WeakRef/: M6
-path test/annexB/: M4
+path test/annexB/built-ins/RegExp/: M6
+path test/annexB/built-ins/TypedArrayConstructors/: M6
+feature IsHTMLDDA: only browsers have such an object

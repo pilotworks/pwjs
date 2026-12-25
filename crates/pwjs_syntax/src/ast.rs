@@ -39,6 +39,22 @@ pub struct Program<'a> {
     pub strict: bool,
 }
 
+/// What code depends on besides its own text. For `eval`, this comes from the function that
+/// calls it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Rules {
+    /// Whether `new.target` is allowed.
+    pub new_target: bool,
+    /// Whether `super.name` is allowed.
+    pub super_property: bool,
+    /// Whether `super()` is allowed.
+    pub super_call: bool,
+    /// Set in the fields and static blocks of a class.
+    pub no_arguments: bool,
+    /// Set in static blocks, but not in the functions there.
+    pub no_await: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ident<'a> {
     pub name: &'a str,
@@ -82,6 +98,10 @@ pub enum StmtKind<'a> {
     Return(Option<Expr<'a>>),
     Throw(Expr<'a>),
     Try(&'a Try<'a>),
+    With {
+        object: Expr<'a>,
+        body: &'a Stmt<'a>,
+    },
     Break(Option<Ident<'a>>),
     Continue(Option<Ident<'a>>),
     /// All the labels directly in front of one statement.
@@ -495,6 +515,9 @@ pub enum ExprKind<'a> {
         args: &'a [Expr<'a>],
         /// Whether this is `callee?.(args)`.
         optional: bool,
+        /// Set if the code that this runs can use variables from here, as the callee is
+        /// the name `eval`.
+        eval: Option<Rules>,
     },
     Sequence(&'a [Expr<'a>]),
     Function(&'a Function<'a>),
@@ -577,6 +600,9 @@ pub enum MemberKey<'a> {
     Computed(&'a Expr<'a>),
     /// The name starts with `#`.
     Private(&'a Ident<'a>),
+    /// Only in assignments: the object is a call, which cannot be assigned. In sloppy code
+    /// that is an error at run time, after the call.
+    Invalid,
 }
 
 /// One entry of an object literal.

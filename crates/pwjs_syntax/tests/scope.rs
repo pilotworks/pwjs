@@ -14,6 +14,7 @@ fn describe(tree: &ScopeTree<'_>) -> String {
             ScopeKind::Function(FunctionKind::Constructor) => "constructor",
             ScopeKind::Function(FunctionKind::DerivedConstructor) => "derived",
             ScopeKind::Class => "class",
+            ScopeKind::With => "with",
             ScopeKind::Block => "block",
             ScopeKind::Body => "body",
             ScopeKind::For => "for",
@@ -37,6 +38,8 @@ fn describe(tree: &ScopeTree<'_>) -> String {
                 BindingKind::NewTarget => "new",
                 BindingKind::Callee => "callee",
                 BindingKind::ClassInternal => "internal",
+                BindingKind::WithObject => "object",
+                BindingKind::EvalVars => "eval",
             };
             let star = if binding.captured { "*" } else { "" };
             line += &format!(" {}:{kind}{star}", binding.name);
@@ -101,7 +104,7 @@ fn declarations_by_scope() {
     );
     assert_scopes(
         "{ let a; function f() {} }",
-        &["script", "block a:let f:function", "function"],
+        &["script f:var", "block a:let f:function", "function"],
     );
     assert_scopes("for (let i = 0;;) ;", &["script", "for i:let"]);
     assert_scopes("for (var i = 0;;) ;", &["script i:var"]);
@@ -483,11 +486,54 @@ fn allowed_redeclarations() {
 }
 
 #[test]
-fn duplicate_functions_in_sloppy_blocks_are_unsupported() {
-    let arena = Arena::new();
-    let program = parse_script(&arena, "{ function a() {} function a() {} }").unwrap();
-    let err = analyze_scopes(&program).unwrap_err();
-    assert!(matches!(err.kind, ParseErrorKind::Unsupported(_)));
+fn functions_in_blocks_are_visible_outside() {
+    assert_accepted("{ function a() {} function a() {} }");
+    assert_scopes(
+        "{ function a() {} }",
+        &["script a:var", "block a:function", "function"],
+    );
+    // Not where a `var` would be an error, nor in strict code.
+    assert_scopes(
+        "let a; { function a() {} }",
+        &["script a:let", "block a:function", "function"],
+    );
+    assert_scopes(
+        "'use strict'; { function a() {} }",
+        &["script", "block a:function", "function"],
+    );
+}
+
+#[test]
+fn eval_captures_everything_around_it() {
+    assert_scopes(
+        "function f(a) { let b; { let c; eval('') } }",
+        &[
+            "script f:function",
+            "function a:param* b:let* this:this* arguments:arguments* new.target:new* var:eval*",
+            "block c:let*",
+        ],
+    );
+    // Strict code keeps its variables to itself.
+    assert_scopes(
+        "function f() { 'use strict'; eval('') }",
+        &[
+            "script f:function",
+            "function this:this* arguments:arguments* new.target:new*",
+        ],
+    );
+}
+
+#[test]
+fn with_objects_come_before_variables() {
+    assert_scopes(
+        "function f(a) { with (a) { b; () => c } }",
+        &[
+            "script f:function",
+            "function a:param",
+            "with with:object*",
+            "arrow",
+        ],
+    );
 }
 
 #[test]

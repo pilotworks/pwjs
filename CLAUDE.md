@@ -2,7 +2,7 @@
 
 pwjs is a JavaScript engine written in Rust, modeled on the architecture of JavaScriptCore.
 
-**Status: M3 is done. Scripts run with objects, arrays, exceptions, basic builtins and GC, and test262 is in CI.** M4 is in progress: destructuring, spread, `Symbol`, iterators and classes are done, template literals and the remaining builtins are next. Update this line at each new milestone.
+**Status: M4 is done. All syntax up to classes, template literals, `eval` and `with` works, along with the core builtins, and test262 is in CI.** M5 is next: generators, Promises and async functions. Update this line at each new milestone.
 
 ## Read before changing things
 

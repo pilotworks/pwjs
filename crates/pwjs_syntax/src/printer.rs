@@ -122,6 +122,7 @@ impl Display for Stmt<'_> {
                 }
                 f.write_char(')')
             }
+            StmtKind::With { object, body } => write!(f, "(with {object} {body})"),
             StmtKind::Break(label) => {
                 f.write_str("(break")?;
                 spaced(f, label)?;
@@ -268,6 +269,7 @@ impl Display for Expr<'_> {
                         MemberKey::Computed(_) if optional => "[] ",
                         MemberKey::Name(_) | MemberKey::Private(_) => "(. ",
                         MemberKey::Computed(_) => "([] ",
+                        MemberKey::Invalid => unreachable!("only targets have this"),
                     })?;
                     object
                 }
@@ -286,6 +288,7 @@ impl Display for Expr<'_> {
                 ExprKind::Member(Member { key, .. }) => match key {
                     MemberKey::Name(name) | MemberKey::Private(name) => write!(f, " {name}")?,
                     MemberKey::Computed(key) => write!(f, " {key}")?,
+                    MemberKey::Invalid => {}
                 },
                 _ => unreachable!("only chain links are pushed"),
             }
@@ -402,6 +405,7 @@ impl Display for Target<'_> {
                     write!(f, "(. {object} {name})")
                 }
                 MemberKey::Computed(key) => write!(f, "([] {object} {key})"),
+                MemberKey::Invalid => object.fmt(f),
             },
         }
     }

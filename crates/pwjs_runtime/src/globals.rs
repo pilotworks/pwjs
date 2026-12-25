@@ -93,7 +93,13 @@ impl Globals {
 
     /// Checks whether a script may declare this name with `var`, or as a
     /// function.
-    pub fn check_var(&self, index: u32, is_function: bool) -> Result<(), Failure> {
+    /// `is_extensible` is whether new properties are possible.
+    pub fn check_var(
+        &self,
+        index: u32,
+        is_function: bool,
+        is_extensible: bool,
+    ) -> Result<(), Failure> {
         let global = self.get(index);
         if global.lexical.is_some() {
             return Err((ErrorKind::SyntaxError, "is already declared"));
@@ -109,6 +115,7 @@ impl Globals {
                     Err((ErrorKind::TypeError, "cannot be redefined"))
                 }
             }
+            None if !is_extensible => Err((ErrorKind::TypeError, "cannot be added")),
             _ => Ok(()),
         }
     }
@@ -125,7 +132,7 @@ impl Globals {
 
     /// Declares a `var` or function. A function replaces what is there, while a
     /// `var` keeps its value.
-    pub fn declare_var(&mut self, index: u32, is_function: bool) {
+    pub fn declare_var(&mut self, index: u32, is_function: bool, is_deletable: bool) {
         let global = self.get(index);
         let keeps_attributes = |slot: Slot| !slot.attributes.has(Attributes::CONFIGURABLE);
         let keep = match global.property {
@@ -134,7 +141,9 @@ impl Globals {
         };
         if !keep {
             let value = Value::UNDEFINED;
-            let attributes = Attributes::WRITABLE | Attributes::ENUMERABLE;
+            let attributes = Attributes::WRITABLE
+                | Attributes::ENUMERABLE
+                | Attributes::when(is_deletable, Attributes::CONFIGURABLE);
             self.set_property_at(index, Some(Slot { value, attributes }));
         }
     }

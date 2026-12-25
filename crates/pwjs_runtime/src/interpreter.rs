@@ -479,6 +479,35 @@ impl Vm {
                     // SAFETY: as above.
                     check!(unsafe { self.class_op(op, frame, [a, b, c], word) });
                 }
+                Op::GetDynamic
+                | Op::SetDynamic
+                | Op::NewScopeObject
+                | Op::DeclareDynamic
+                | Op::ToObject => {
+                    let has_word = !op.word_operands().is_empty();
+                    let word = if has_word { word!() } else { 0 };
+                    // SAFETY: as above.
+                    check!(unsafe { self.scope_op(op, frame, [a, b], word) });
+                }
+                Op::LookupScope => {
+                    let (word, target) = (word!(), word!());
+                    // SAFETY: as above.
+                    if check!(unsafe { self.scope_op(op, frame, [a, b], word) }) {
+                        pc = target;
+                    }
+                }
+                Op::JumpIfEmpty => {
+                    let target = word!();
+                    if get!(a).is_empty() {
+                        pc = target;
+                    }
+                }
+                Op::CallEval => {
+                    let (count, site) = (word!(), word!());
+                    // SAFETY: as above.
+                    let result = unsafe { self.call_eval(frame, [b, c], count, site) };
+                    set!(a, check!(result));
+                }
                 Op::InitializeInstance => {
                     let (this, class) = (get!(b), object(get!(c)));
                     if let Some(function) = check!(self.start_instance(object(this), class)) {
@@ -547,6 +576,11 @@ impl Vm {
                 Op::ThrowConstAssign => {
                     let name = word!();
                     check!(Err(self.throw_const_assign(&code, name)));
+                }
+
+                Op::ThrowInvalidTarget => {
+                    let message = "cannot assign to the result of a call";
+                    check!(Err(self.throw(ErrorKind::ReferenceError, message)));
                 }
 
                 Op::Add => arithmetic!(i32::checked_add, |x: f64, y: f64| x + y),
@@ -816,6 +850,50 @@ impl Vm {
             _ => unreachable!("{op:?} is not one of these"),
         }
         Ok(())
+    }
+
+    /// Calls what `eval` stands for.
+    ///
+    /// # Safety
+    ///
+    /// `frame` must be on the stack, and the operands must be from an instruction of its
+    /// code.
+    #[inline(never)]
+    unsafe fn call_eval(
+        &mut self,
+        frame: Frame,
+        [callee, env]: [u32; 2],
+        count: u32,
+        site: u32,
+    ) -> Result<Value, Throw> {
+        let first = callee + 2;
+        // SAFETY: `CodeBlock::verify` checked the registers, including `this` and the
+        // arguments.
+        let (callee, this, env) =
+            unsafe { (frame.get(callee), frame.get(callee + 1), frame.get(env)) };
+        // SAFETY: the frame is on the stack.
+        let code = unsafe { frame.code() };
+        let (array, elements);
+        let args = if count == u32::MAX {
+            // As for `CallSpread`.
+            // SAFETY: as above.
+            array = object(unsafe { frame.get(first) });
+            elements = array.elements.borrow();
+            elements.dense_values()
+        } else {
+            // SAFETY: as above, and as for `Call`.
+            unsafe { frame.slice(first, count) }
+        };
+        if callee != self.eval_function {
+            return self.call(callee, this, args);
+        }
+        let argument = args.first().copied().unwrap_or(Value::UNDEFINED);
+        let Some(text) = argument.downcast::<JsString>() else {
+            return Ok(argument);
+        };
+        let site = &code.evals[site as usize];
+        let function = self.compile_eval(text, site, optional_env(env))?;
+        self.call(Value::from_cell(function), Value::UNDEFINED, &[])
     }
 
     fn type_of(&self, value: Value) -> Value {

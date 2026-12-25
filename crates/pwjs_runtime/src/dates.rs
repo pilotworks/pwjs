@@ -781,8 +781,8 @@ fn set(vm: &mut Vm, this: Value, args: &[Value], first: Part, local: bool) -> Re
 /// <https://tc39.es/ecma262/#sec-date.prototype.setyear>
 fn set_year(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let date = this_date(vm, this)?;
-    let year = vm.to_number(arg(args, 0))?;
     let time = cell(&date).get();
+    let year = vm.to_number(arg(args, 0))?;
     let time = if time.is_nan() { 0.0 } else { to_local(time) };
     let fields = Fields::new(time);
     let day = make_day(make_full_year(year), fields.month, fields.day);

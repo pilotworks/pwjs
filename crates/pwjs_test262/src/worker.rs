@@ -11,14 +11,18 @@ use crate::runner::Outcome;
 
 /// What test262 expects from the host, as far as it is possible in JS.
 const HOST: &str = "
-var $262 = {
-    global: globalThis,
-    gc: function () {},
-    // Calling `eval` reports these as unsupported.
-    createRealm: function () { eval() },
-    evalScript: function () { eval() },
-    detachArrayBuffer: function () { eval() },
-};
+var $262 = (function (evalScript, unsupported) {
+    // Nothing else is left on the global object.
+    delete globalThis.evalScript;
+    delete globalThis.unsupported;
+    return {
+        global: globalThis,
+        gc: function () {},
+        createRealm: unsupported,
+        evalScript: evalScript,
+        detachArrayBuffer: unsupported,
+    };
+})(evalScript, unsupported);
 ";
 
 /// Reads tests from the standard input and writes the outcomes to the standard
@@ -48,6 +52,7 @@ fn run_test(
     let metadata = Metadata::parse(source);
     let mut runtime = Runtime::new();
     runtime.define_print("print", |_| {});
+    runtime.define_test_functions();
     runtime.eval(HOST).expect("the host script is valid");
     if !metadata.has_flag("raw") {
         let standard = ["assert.js", "sta.js"].into_iter();

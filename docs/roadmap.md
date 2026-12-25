@@ -8,7 +8,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 | M1 | Core language | Done |
 | M2 | Objects and prototypes | Done |
 | M3 | GC, exceptions, test262 | Done |
-| M4 | ES2015+ and core builtins | In progress |
+| M4 | ES2015+ and core builtins | Done |
 | M5 | Generators, Promises, async | Not started |
 | M6 | Modules, RegExp, Proxy, TypedArray | Not started |
 | M7 | Fast interpreter | Not started |
@@ -61,8 +61,6 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 
 - Destructuring, spread, default parameters, template literals, full classes, `Symbol`, the iterator protocol.
 - Complete `Object`, `Array`, `String`, `Number`, `Math`, `JSON`, `Date`, `Map`, `Set`, `WeakMap`, `WeakSet` and `BigInt`.
-
-Done so far: destructuring, spread, default and rest parameters, `Symbol`, the iterator protocol, `for...of`, and classes with `super`, `new.target`, private members and static blocks.
 
 **Done when:** the matching test262 directories have no failure without a recorded reason.
 

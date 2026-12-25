@@ -125,15 +125,7 @@ fn assignment_conditional_and_sequence() {
     ]);
     assert_errors(
         InvalidAssignmentTarget,
-        &[
-            "1 = 2",
-            "a + b = c",
-            "f() = 1",
-            "a++ = 1",
-            "(a, b) = 1",
-            "++1",
-            "f()++",
-        ],
+        &["1 = 2", "a + b = c", "a++ = 1", "(a, b) = 1", "++1"],
     );
 }
 
@@ -178,7 +170,7 @@ fn property_access() {
     ]);
     assert_errors(
         InvalidAssignmentTarget,
-        &["this = 1", "new A = 1", "a.b() = 1", "({}) = 1"],
+        &["this = 1", "new A = 1", "({}) = 1"],
     );
     assert_unexpected(&[("if (a) let[b] = c", "let")]);
 }
@@ -212,6 +204,35 @@ fn templates() {
     ]);
     assert_errors(Lex(LexErrorKind::InvalidEscape), &[r"`\u`", r"`a${b}\x`"]);
     assert_errors(Lex(LexErrorKind::UnterminatedTemplate), &["`a${b}"]);
+}
+
+#[test]
+fn old_web_features() {
+    assert_trees(&[
+        ("with (a) b", "(with a b)"),
+        (
+            "if (a) function f() {}",
+            "(if a (block (function f () { })))",
+        ),
+        ("a: function f() {}", "(label a (function f () { }))"),
+        ("<!-- b\na\n --> c", "a"),
+        ("f() = 1", "(= (call f) 1)"),
+        ("for (var a = 1 in b);", "(for-in (var (a 1)) b (empty))"),
+    ]);
+    assert_errors(WithInStrictMode, &["'use strict'; with (a) b"]);
+    assert_errors(
+        InvalidAssignmentTarget,
+        &[
+            "'use strict'; f() = 1",
+            "f() &&= 1",
+            "a`b` = 1",
+            "f?.() = 1",
+        ],
+    );
+    assert_errors(
+        FunctionInStatementPosition,
+        &["while (a) b: function f() {}", "if (a) b: function f() {}"],
+    );
 }
 
 #[test]
@@ -669,8 +690,9 @@ fn in_operator_inside_for_heads() {
             "(for (var (f (=> () { (in a b) }))) _ _ (empty))",
         ),
     ]);
-    // The body of a concise arrow is still part of the head.
-    assert_errors(InvalidForInDeclaration, &["for (var f = () => a in b;;) ;"]);
+    // The body of a concise arrow is still part of the head, which makes this a `for...in`
+    // with an initializer.
+    assert_errors(InvalidForInDeclaration, &["for (let f = () => a in b;;) ;"]);
 }
 
 #[test]
@@ -886,7 +908,6 @@ fn syntax_for_later_milestones_is_reported_as_unsupported() {
         ("({async a() {}})", "async functions"),
         ("class A { *a() {} }", "generators"),
         ("class A { async a() {} }", "async functions"),
-        ("with (a) b", "with"),
         ("/a/g", "regular expressions"),
         ("a = /=/", "regular expressions"),
         ("function* f() {}", "generators"),
@@ -895,10 +916,6 @@ fn syntax_for_later_milestones_is_reported_as_unsupported() {
         ("async (a) => b", "async functions"),
         ("import 'a'", "import"),
         ("export var a", "export"),
-        (
-            "if (a) function f() {}",
-            "function declaration outside a block",
-        ),
     ] {
         assert_eq!(error(source).0, Unsupported(feature), "{source:?}");
     }

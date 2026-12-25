@@ -82,6 +82,12 @@ impl Runtime {
         self.vm.define_print(name, print);
     }
 
+    /// Defines functions that only test262 needs.
+    #[doc(hidden)]
+    pub fn define_test_functions(&mut self) {
+        self.vm.define_test_functions();
+    }
+
     /// Defines a global function that calls `call`. In JS it returns
     /// `undefined`.
     pub fn define_function(&mut self, name: &str, call: impl Fn(&[Value]) + 'static) {

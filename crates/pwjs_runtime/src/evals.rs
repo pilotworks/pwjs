@@ -1,0 +1,280 @@
+//! Code from strings: `eval` and `Function`, and variables that depend on objects.
+
+use std::rc::Rc;
+
+use pwjs_bytecode::{CodeBlock, CompileErrorKind, EvalSite, Op, compile_eval, compile_script};
+use pwjs_gc::Gc;
+use pwjs_syntax::ast::Rules;
+use pwjs_syntax::scope::{OuterScope, ScopeKind, analyze_eval, analyze_scopes};
+use pwjs_syntax::{
+    Arena, ParseError, ParseErrorKind, parse_eval, parse_function_expression, parse_script,
+};
+
+use crate::builtins::{Builtin, Result, arg};
+use crate::cells::{Environment, JsString};
+use crate::code::Source;
+use crate::convert::to_boolean;
+use crate::error::{ErrorKind, Throw};
+use crate::object::{Function, Object, ObjectKind};
+use crate::property::{Attributes, PropertyKey};
+use crate::stack::Frame;
+use crate::value::Value;
+use crate::vm::Vm;
+
+/// Why some code cannot run.
+enum Failure {
+    Parse(ParseError),
+    Compile(CompileErrorKind),
+}
+
+impl From<ParseError> for Failure {
+    fn from(err: ParseError) -> Self {
+        Self::Parse(err)
+    }
+}
+
+impl From<pwjs_bytecode::CompileError> for Failure {
+    fn from(err: pwjs_bytecode::CompileError) -> Self {
+        Self::Compile(err.kind)
+    }
+}
+
+impl Vm {
+    fn throw_failure(&mut self, failure: Failure) -> Throw {
+        let (kind, message) = match failure {
+            Failure::Parse(err) => match err.kind {
+                ParseErrorKind::Unsupported(feature) => {
+                    (ErrorKind::Unsupported, feature.to_owned())
+                }
+                ParseErrorKind::TooDeep => (ErrorKind::RangeError, err.to_string()),
+                _ => (ErrorKind::SyntaxError, err.to_string()),
+            },
+            Failure::Compile(CompileErrorKind::Unsupported(feature)) => {
+                (ErrorKind::Unsupported, feature.to_owned())
+            }
+            Failure::Compile(_) => {
+                let message = "the code is too large or nested too deeply";
+                (ErrorKind::RangeError, message.to_owned())
+            }
+        };
+        self.throw(kind, message)
+    }
+
+    fn load_string(&mut self, code: CodeBlock, text: &str) -> Gc<crate::code::Code> {
+        debug_assert_eq!(code.verify(), Ok(()));
+        let source = Rc::new(Source::new("<eval>", text));
+        // Constants and nested functions are in vectors until this is done.
+        self.without_gc(|vm| vm.load(code, &source))
+    }
+
+    /// Compiles code for `eval` to a function without parameters.
+    /// <https://tc39.es/ecma262/#sec-performeval>
+    pub(crate) fn compile_eval(
+        &mut self,
+        text: Gc<JsString>,
+        site: &EvalSite,
+        env: Option<Gc<Environment>>,
+    ) -> Result<Gc<Object>> {
+        let text = text.to_string_lossy();
+        let arena = Arena::new();
+        let compile = || -> std::result::Result<CodeBlock, Failure> {
+            let program = parse_eval(&arena, &text, site.rules, site.strict)?;
+            let (scopes, scope) = analyze_eval(&program, &site.scopes)?;
+            Ok(compile_eval(&program, &scopes, scope)?)
+        };
+        let code = compile().map_err(|failure| self.throw_failure(failure))?;
+        self.declare_globals(&code)?;
+        let code = self.load_string(code, &text);
+        let structure = self.root_structure(Some(self.function_prototype));
+        let function = ObjectKind::Function(Function::new(code, env));
+        Ok(self.alloc(Object::new(structure, function)))
+    }
+
+    /// Defines the global functions that test262 expects from its host: `evalScript` runs a
+    /// script, and `unsupported` fails with an error that scripts cannot catch.
+    pub fn define_test_functions(&mut self) {
+        let methods: [(&str, u32, Builtin); 2] = [
+            ("evalScript", 1, |vm, _, args| {
+                let text = vm.to_js_string(arg(args, 0))?.to_string_lossy();
+                let arena = Arena::new();
+                let compile = || -> std::result::Result<CodeBlock, Failure> {
+                    let program = parse_script(&arena, &text)?;
+                    let scopes = analyze_scopes(&program)?;
+                    Ok(compile_script(&program, &scopes)?)
+                };
+                let code = compile().map_err(|failure| vm.throw_failure(failure))?;
+                vm.declare_globals(&code)?;
+                let code = vm.load_string(code, &text);
+                let structure = vm.null_structure;
+                let script = ObjectKind::Function(Function::new(code, None));
+                let script = vm.alloc(Object::new(structure, script));
+                vm.execute(script, Value::UNDEFINED, &[], Value::UNDEFINED)
+            }),
+            ("unsupported", 0, |vm, _, _| {
+                Err(vm.throw(ErrorKind::Unsupported, "this function of the host"))
+            }),
+        ];
+        self.define_methods(self.global_object, &methods);
+    }
+
+    /// Whether a scope with this object has the variable `key`.
+    /// <https://tc39.es/ecma262/#sec-object-environment-records-hasbinding-n>
+    fn has_binding(&mut self, object: Gc<Object>, key: PropertyKey) -> Result<bool> {
+        if !self.has_property(object, key)? {
+            return Ok(false);
+        }
+        let hidden = self.get(object, self.symbols.unscopables)?;
+        match hidden.downcast::<Object>() {
+            Some(hidden) => Ok(!to_boolean(self.get(hidden, key)?)),
+            None => Ok(true),
+        }
+    }
+
+    /// Runs one of the instructions for variables that depend on objects. Returns whether to
+    /// jump.
+    ///
+    /// # Safety
+    ///
+    /// `frame` must be on the stack, and the operands must be from an instruction of its
+    /// code.
+    #[inline(never)]
+    pub(crate) unsafe fn scope_op(
+        &mut self,
+        op: Op,
+        frame: Frame,
+        [a, b]: [u32; 2],
+        word: u32,
+    ) -> Result<bool> {
+        // SAFETY: `CodeBlock::verify` checked the registers.
+        let get = |register| unsafe { frame.get(register) };
+        // SAFETY: as above.
+        let set = |register, value| unsafe { frame.set(register, value) };
+        // SAFETY: the frame is on the stack.
+        let code = unsafe { frame.code() };
+        let object = |value: Value| {
+            let object = value.downcast::<Object>();
+            object.expect("the register holds an object")
+        };
+        if op == Op::ToObject {
+            let object = self.to_object(get(b))?;
+            set(a, Value::from_cell(object));
+            return Ok(false);
+        }
+        if op == Op::NewScopeObject {
+            let object = self.new_object(None);
+            set(a, Value::from_cell(object));
+            return Ok(false);
+        }
+        // SAFETY: as above. The caller saved the position.
+        let strict = code.is_strict_at(unsafe { frame.saved_pc() });
+        let key = code.keys[word as usize].expect("the constant is a name");
+        match op {
+            Op::LookupScope => {
+                if self.has_binding(object(get(b)), key)? {
+                    set(a, get(b));
+                    return Ok(true);
+                }
+            }
+            Op::GetDynamic => {
+                let scope = object(get(b));
+                let value = if self.has_property(scope, key)? {
+                    self.get(scope, key)?
+                } else if strict {
+                    return Err(self.throw_missing(key));
+                } else {
+                    Value::UNDEFINED
+                };
+                set(a, value);
+            }
+            Op::SetDynamic => {
+                let scope = object(get(a));
+                if !self.has_property(scope, key)? && strict {
+                    return Err(self.throw_missing(key));
+                }
+                self.set_value(get(a), key, get(b), strict)?;
+            }
+            Op::DeclareDynamic => {
+                let scope = object(get(a));
+                if self.own_property(scope, key).is_none() {
+                    self.define(scope, key, Value::UNDEFINED, Attributes::DEFAULT);
+                }
+            }
+            _ => unreachable!("{op:?} is not one of these"),
+        }
+        Ok(false)
+    }
+
+    #[cold]
+    fn throw_missing(&mut self, key: PropertyKey) -> Throw {
+        let message = format!("`{}` is not defined", key.to_string_lossy());
+        self.throw(ErrorKind::ReferenceError, message)
+    }
+}
+
+/// An indirect call, whose code only sees global variables.
+/// <https://tc39.es/ecma262/#sec-eval-x>
+pub(crate) fn eval(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    let Some(text) = arg(args, 0).downcast::<JsString>() else {
+        return Ok(arg(args, 0));
+    };
+    let site = EvalSite {
+        scopes: vec![OuterScope {
+            kind: ScopeKind::Script,
+            bindings: Vec::new(),
+            has_param_expressions: false,
+        }],
+        rules: Rules::default(),
+        strict: false,
+    };
+    let function = vm.compile_eval(text, &site, None)?;
+    vm.call(Value::from_cell(function), Value::UNDEFINED, &[])
+}
+
+/// <https://tc39.es/ecma262/#sec-createdynamicfunction>
+pub(crate) fn function_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let new_target = vm.take_new_target(this);
+    let mut params = String::new();
+    let (body, param_args) = args.split_last().unzip();
+    for (i, param) in param_args.unwrap_or(&[]).iter().enumerate() {
+        if i > 0 {
+            params.push(',');
+        }
+        params.push_str(&vm.to_js_string(*param)?.to_string_lossy());
+    }
+    let body = match body {
+        Some(body) => vm.to_js_string(*body)?.to_string_lossy(),
+        None => String::new(),
+    };
+    let text = format!("function anonymous({params}\n) {{\n{body}\n}}");
+    // Each part has to be valid by itself, so that neither can end the other.
+    let parts = [
+        format!("function anonymous({params}\n) {{\n}}"),
+        format!("function anonymous(\n) {{\n{body}\n}}"),
+    ];
+    let compile = || -> std::result::Result<CodeBlock, Failure> {
+        for part in &parts {
+            parse_function_expression(&Arena::new(), part)?;
+        }
+        let arena = Arena::new();
+        let program = parse_function_expression(&arena, &text)?;
+        let scopes = analyze_scopes(&program)?;
+        Ok(compile_script(&program, &scopes)?)
+    };
+    let code = compile().map_err(|failure| vm.throw_failure(failure))?;
+    let code = vm.load_string(code, &text);
+    let structure = vm.null_structure;
+    let script = ObjectKind::Function(Function::new(code, None));
+    let script = vm.alloc(Object::new(structure, script));
+    // Runs nothing but the function expression.
+    let function = vm.execute(script, Value::UNDEFINED, &[], Value::UNDEFINED)?;
+    let object = function
+        .downcast::<Object>()
+        .expect("the code is a function");
+    let name = vm.new_string_from("anonymous");
+    if let Some(function) = object.as_function() {
+        function.name.set(Some(name));
+    }
+    let prototype = vm.prototype_for(new_target, vm.function_prototype)?;
+    vm.set_prototype(object, Some(prototype));
+    Ok(function)
+}

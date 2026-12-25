@@ -4,7 +4,7 @@
 //! The syntax tree stays untouched. Results are keyed by the source position of
 //! identifiers and scopes, which is unique for each of them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::*;
 use crate::parser::{ParseError, ParseErrorKind};
@@ -29,6 +29,8 @@ pub enum ScopeKind {
     /// The name of a class as seen from inside, or the private names in its body and
     /// the keys of its fields.
     Class,
+    /// The body of a `with`, whose object can have any variable.
+    With,
     /// The head of a `for` or `for...in` that declares with `let` or `const`. Each iteration
     /// needs its own copy of the captured bindings.
     For,
@@ -67,6 +69,10 @@ pub enum BindingKind {
     CatchParam,
     /// The implicit `arguments` object, also when `var arguments` names it.
     Arguments,
+    /// The object of a `with`. Its name is `with`.
+    WithObject,
+    /// An object with the variables that `eval` adds to a function. Its name is `var`.
+    EvalVars,
     /// The value of `this` in a function, if anything uses it. Its name is
     /// `this`, which no other binding can have.
     This,
@@ -108,6 +114,28 @@ pub struct ScopeTree<'a> {
     bodies: HashMap<ScopeId, ScopeId>,
     /// Bindings by the start of each identifier that refers to them.
     resolved: HashMap<u32, BindingId>,
+    /// The objects that can have the variable, by the start of the identifier.
+    dynamic: HashMap<u32, Vec<BindingId>>,
+    /// The scope around each direct call of `eval`, by where the name starts, with whether
+    /// the call is in strict code.
+    evals: HashMap<u32, (ScopeId, Rules, bool)>,
+    /// For functions in blocks that are visible outside of them too, the variable there.
+    /// By the start of the function.
+    block_functions: HashMap<u32, BindingId>,
+    /// Such functions in `eval` code, where the variable is one that `eval` adds.
+    eval_block_functions: HashSet<u32>,
+    /// The names that `eval` code declares in the scope around it, in order. The flag is set
+    /// for functions.
+    eval_names: Vec<(&'a str, bool)>,
+}
+
+/// A scope around a direct call of `eval`, without references to the syntax tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OuterScope {
+    pub kind: ScopeKind,
+    /// Those that are captured, which is how `eval` gets at them.
+    pub bindings: Vec<(String, BindingKind)>,
+    pub has_param_expressions: bool,
 }
 
 impl<'a> ScopeTree<'a> {
@@ -156,31 +184,100 @@ impl<'a> ScopeTree<'a> {
     pub fn resolve(&self, span: Span) -> Option<BindingId> {
         self.resolved.get(&span.start).copied()
     }
+
+    /// Returns the bindings with the objects to look at before the result of
+    /// [`Self::resolve`], from the inside out. Usually there are none.
+    pub fn dynamic(&self, span: Span) -> &[BindingId] {
+        self.dynamic.get(&span.start).map_or(&[], Vec::as_slice)
+    }
+
+    /// Returns the variable outside the block that the function at `span` also sets.
+    pub fn block_function(&self, span: Span) -> Option<BindingId> {
+        self.block_functions.get(&span.start).copied()
+    }
+
+    /// Like [`Self::block_function`], where the variable is one of [`Self::eval_names`].
+    pub fn is_eval_block_function(&self, span: Span) -> bool {
+        self.eval_block_functions.contains(&span.start)
+    }
+
+    /// Returns the scope, rules and strictness for the direct call of `eval` whose name is
+    /// at `span`, if there is one.
+    pub fn eval_at(&self, span: Span) -> Option<(ScopeId, Rules, bool)> {
+        self.evals.get(&span.start).copied()
+    }
+
+    pub fn eval_names(&self) -> &[(&'a str, bool)] {
+        &self.eval_names
+    }
+
+    /// Describes the scopes around the direct call of `eval` at `span`, from the outside
+    /// in.
+    pub fn outer_scopes(&self, span: Span) -> Vec<OuterScope> {
+        let mut scopes = Vec::new();
+        let mut current = self.eval_at(span).map(|(scope, ..)| scope);
+        while let Some(id) = current {
+            let scope = self.scope(id);
+            let bindings = scope.bindings.iter().map(|id| self.binding(*id));
+            let bindings = bindings.filter(|binding| binding.captured);
+            scopes.push(OuterScope {
+                kind: scope.kind,
+                bindings: bindings
+                    .map(|binding| (binding.name.to_owned(), binding.kind))
+                    .collect(),
+                has_param_expressions: scope.has_param_expressions,
+            });
+            current = scope.parent;
+        }
+        scopes.reverse();
+        scopes
+    }
 }
 
 /// Analyzes a parsed script. Fails on conflicting declarations, which are syntax
 /// errors.
 pub fn analyze_scopes<'a>(program: &Program<'a>) -> Result<ScopeTree<'a>, ParseError> {
-    let mut analyzer = Analyzer {
-        tree: ScopeTree {
-            scopes: Vec::new(),
-            bindings: Vec::new(),
-            names: HashMap::new(),
-            scope_starts: HashMap::new(),
-            bodies: HashMap::new(),
-            resolved: HashMap::new(),
-        },
-        references: Vec::new(),
-        sloppy_functions: Vec::new(),
-        current: ScopeTree::SCRIPT,
-        strict: program.strict,
-    };
+    let mut analyzer = Analyzer::new(program.strict);
     analyzer.push_scope(ScopeKind::Script, None);
     analyzer.hoist(program.body)?;
     stack::enter(|| analyzer.visit_stmts(program.body))?;
-    analyzer.resolve_references()?;
-    analyzer.map_arguments();
+    analyzer.finish()?;
     Ok(analyzer.tree)
+}
+
+/// Analyzes code for `eval`. `outer` has the scopes around the call, starting with the one
+/// of the script. Returns the scope of the code as well.
+pub fn analyze_eval<'a>(
+    program: &Program<'a>,
+    outer: &'a [OuterScope],
+) -> Result<(ScopeTree<'a>, ScopeId), ParseError> {
+    let mut analyzer = Analyzer::new(program.strict);
+    let mut parent = None;
+    for scope in outer {
+        let id = analyzer.push_scope(scope.kind, parent);
+        analyzer.tree.scopes[id.0 as usize].has_param_expressions = scope.has_param_expressions;
+        for (name, kind) in &scope.bindings {
+            let binding = analyzer.add_binding(id, name, *kind);
+            analyzer.capture(binding);
+        }
+        parent = Some(id);
+    }
+    analyzer.outer_count = outer.len();
+    let kind = if program.strict {
+        ScopeKind::Body
+    } else {
+        ScopeKind::Block
+    };
+    let scope = analyzer.push_scope(kind, parent);
+    analyzer.current = scope;
+    if program.strict {
+        analyzer.hoist(program.body)?;
+    } else {
+        analyzer.hoist_eval(program.body)?;
+    }
+    stack::enter(|| analyzer.visit_stmts(program.body))?;
+    analyzer.finish()?;
+    Ok((analyzer.tree, scope))
 }
 
 struct Analyzer<'a> {
@@ -189,6 +286,12 @@ struct Analyzer<'a> {
     /// further down can still declare them.
     references: Vec<(ScopeId, Ident<'a>)>,
     sloppy_functions: Vec<ScopeId>,
+    /// The direct calls of `eval`: where, and what [`ScopeTree::eval_at`] returns.
+    evals: Vec<(Span, (ScopeId, Rules, bool))>,
+    /// Functions declared in blocks of sloppy code, with the scope of the block.
+    block_functions: Vec<(ScopeId, Ident<'a>, Span)>,
+    /// How many scopes belong to the code around an `eval`.
+    outer_count: usize,
     current: ScopeId,
     strict: bool,
 }
@@ -196,6 +299,40 @@ struct Analyzer<'a> {
 type Result<T, E = ParseError> = std::result::Result<T, E>;
 
 impl<'a> Analyzer<'a> {
+    fn new(strict: bool) -> Self {
+        Self {
+            tree: ScopeTree {
+                scopes: Vec::new(),
+                bindings: Vec::new(),
+                names: HashMap::new(),
+                scope_starts: HashMap::new(),
+                bodies: HashMap::new(),
+                resolved: HashMap::new(),
+                dynamic: HashMap::new(),
+                evals: HashMap::new(),
+                block_functions: HashMap::new(),
+                eval_block_functions: HashSet::new(),
+                eval_names: Vec::new(),
+            },
+            references: Vec::new(),
+            sloppy_functions: Vec::new(),
+            evals: Vec::new(),
+            block_functions: Vec::new(),
+            outer_count: 0,
+            current: ScopeTree::SCRIPT,
+            strict,
+        }
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        self.prepare_evals();
+        self.resolve_references()?;
+        // After resolving, as that creates more bindings.
+        self.capture_for_evals();
+        self.map_arguments();
+        Ok(())
+    }
+
     // Scopes and bindings
 
     fn push_scope(&mut self, kind: ScopeKind, parent: Option<ScopeId>) -> ScopeId {
@@ -257,11 +394,15 @@ impl<'a> Analyzer<'a> {
     /// `stmts`, which are visible in the whole scope.
     fn hoist(&mut self, stmts: &[Stmt<'a>]) -> Result<()> {
         for stmt in stmts {
-            match stmt.kind {
+            match unlabeled(stmt).kind {
                 StmtKind::Var(decl) => self.hoist_lexical(&decl)?,
                 StmtKind::Function(function) => {
                     let name = function.name.expect("declarations have a name");
                     self.declare_function(name)?;
+                    if !self.strict && !self.holds_vars(self.current) {
+                        self.block_functions
+                            .push((self.current, name, function.span));
+                    }
                 }
                 StmtKind::Class(class) => {
                     let name = class.name.expect("declarations have a name");
@@ -271,6 +412,53 @@ impl<'a> Analyzer<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Like [`Self::hoist`], for the top level of sloppy `eval` code. Functions there belong
+    /// to the scope around it, like a `var`.
+    fn hoist_eval(&mut self, stmts: &[Stmt<'a>]) -> Result<()> {
+        for stmt in stmts {
+            match unlabeled(stmt).kind {
+                StmtKind::Var(decl) => self.hoist_lexical(&decl)?,
+                StmtKind::Class(class) => {
+                    let name = class.name.expect("declarations have a name");
+                    self.declare_lexical(name, BindingKind::Let)?;
+                }
+                _ => {}
+            }
+        }
+        for stmt in stmts {
+            if let StmtKind::Function(function) = unlabeled(stmt).kind {
+                let name = function.name.expect("declarations have a name");
+                self.declare_var(name)?;
+                if self.is_from_outside(self.var_scope()) {
+                    self.add_eval_name(name.name, true);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the scope belongs to the code around an `eval`.
+    fn is_from_outside(&self, scope: ScopeId) -> bool {
+        (scope.0 as usize) < self.outer_count
+    }
+
+    fn add_eval_name(&mut self, name: &'a str, is_function: bool) {
+        let names = &mut self.tree.eval_names;
+        match names.iter_mut().find(|(other, _)| *other == name) {
+            Some((_, old)) => *old |= is_function,
+            None => names.push((name, is_function)),
+        }
+    }
+
+    /// Returns the scope that a `var` ends up in.
+    fn var_scope(&self) -> ScopeId {
+        let mut scope = self.current;
+        while !self.holds_vars(scope) {
+            scope = self.parent(scope);
+        }
+        scope
     }
 
     /// Does nothing for `var`, which [`Self::declare_var`] handles on the way.
@@ -343,11 +531,8 @@ impl<'a> Analyzer<'a> {
                 self.add_binding(self.current, name.name, Function);
                 Ok(())
             }
-            // Annex B allows this one.
-            Some(Function) if !self.strict => Err(ParseError {
-                kind: ParseErrorKind::Unsupported("duplicate function declarations in a block"),
-                span: name.span,
-            }),
+            // Annex B allows this one. The last one counts.
+            Some(Function) if !self.strict => Ok(()),
             Some(_) => Err(redeclaration(name)),
         }
     }
@@ -368,7 +553,17 @@ impl<'a> Analyzer<'a> {
         }
         match self.declared(scope, name.name) {
             Some(BindingKind::Let | BindingKind::Const) => Err(redeclaration(name)),
+            // `eval` in a parameter list cannot add a variable that hides a parameter.
+            Some(BindingKind::Param | BindingKind::Arguments)
+                if self.is_from_outside(scope) && self.tree.scope(scope).has_param_expressions =>
+            {
+                Err(redeclaration(name))
+            }
             Some(_) => Ok(()),
+            None if self.is_from_outside(scope) => {
+                self.add_eval_name(name.name, false);
+                Ok(())
+            }
             None => {
                 if self.tree.scope(scope).kind == ScopeKind::Body && name.name == "arguments" {
                     // The variable starts with the value of the implicit one.
@@ -386,6 +581,51 @@ impl<'a> Analyzer<'a> {
                 Ok(())
             }
         }
+    }
+
+    /// Makes a function in a block visible in the whole function around it, unless a `var`
+    /// with its name would be an error there.
+    /// <https://tc39.es/ecma262/#sec-block-level-function-declarations-web-legacy-compatibility-semantics>
+    fn declare_block_function(&mut self, name: Ident<'a>, span: Span) {
+        let mut scope = self.parent(self.current);
+        while !self.holds_vars(scope) {
+            if !matches!(
+                self.declared(scope, name.name),
+                None | Some(BindingKind::CatchParam)
+            ) {
+                return;
+            }
+            scope = self.parent(scope);
+        }
+        // With a scope of its own for the body, the parameters are further out.
+        let parent = self.tree.scope(scope).parent;
+        let hides_param = self.tree.scope(scope).kind == ScopeKind::Body
+            && parent
+                .is_some_and(|parent| self.declared(parent, name.name) == Some(BindingKind::Param));
+        let id = match self.declared(scope, name.name) {
+            _ if hides_param => return,
+            Some(BindingKind::Var | BindingKind::Function) => {
+                self.tree.lookup(scope, name.name).expect("it is declared")
+            }
+            Some(BindingKind::Arguments) => {
+                self.tree.lookup(scope, name.name).expect("it is declared")
+            }
+            // `eval` code does not look at the parameters around it.
+            Some(BindingKind::Param) if self.is_from_outside(scope) => {
+                self.tree.lookup(scope, name.name).expect("it is declared")
+            }
+            Some(_) => return,
+            None if self.is_from_outside(scope) => {
+                self.add_eval_name(name.name, false);
+                self.tree.eval_block_functions.insert(span.start);
+                return;
+            }
+            None if name.name == "arguments" && self.has_this(scope) => {
+                self.add_binding(scope, name.name, BindingKind::Arguments)
+            }
+            None => self.add_binding(scope, name.name, BindingKind::Var),
+        };
+        self.tree.block_functions.insert(span.start, id);
     }
 
     fn has_this(&self, scope: ScopeId) -> bool {
@@ -406,6 +646,7 @@ impl<'a> Analyzer<'a> {
     /// Fails if a private name is not declared.
     fn resolve_references(&mut self) -> Result<()> {
         for (scope, name) in std::mem::take(&mut self.references) {
+            self.find_dynamic(scope, name);
             if let Some((id, captured)) = self.find(scope, name.name) {
                 self.tree.resolved.insert(name.span.start, id);
                 if captured {
@@ -417,6 +658,58 @@ impl<'a> Analyzer<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Gives functions with a direct call of `eval` everything that its code can refer to,
+    /// and sloppy ones an object for new variables.
+    fn prepare_evals(&mut self) {
+        for (span, eval) in self.evals.clone() {
+            let (scope, rules, strict) = eval;
+            self.tree.evals.insert(span.start, eval);
+            for (name, is_allowed) in [
+                ("this", true),
+                ("arguments", !rules.no_arguments),
+                ("new.target", rules.new_target),
+                ("super", rules.super_property),
+                ("function", rules.super_call),
+            ] {
+                if is_allowed {
+                    self.find(scope, name);
+                }
+            }
+            if strict {
+                continue;
+            }
+            let mut var_scope = scope;
+            while !self.holds_vars(var_scope) {
+                var_scope = self.parent(var_scope);
+            }
+            let is_script = self.tree.scope(var_scope).kind == ScopeKind::Script;
+            if !is_script && self.declared(var_scope, "var").is_none() {
+                self.add_binding(var_scope, "var", BindingKind::EvalVars);
+            }
+        }
+    }
+
+    /// Code in `eval` can use every variable around it.
+    fn capture_for_evals(&mut self) {
+        for (_, (scope, ..)) in std::mem::take(&mut self.evals) {
+            let mut current = Some(scope);
+            while let Some(id) = current {
+                let Scope {
+                    kind,
+                    parent,
+                    bindings,
+                    ..
+                } = self.tree.scope(id).clone();
+                current = parent;
+                if kind != ScopeKind::Script {
+                    bindings
+                        .into_iter()
+                        .for_each(|binding| self.capture(binding));
+                }
+            }
+        }
     }
 
     fn capture(&mut self, id: BindingId) {
@@ -437,6 +730,39 @@ impl<'a> Analyzer<'a> {
                     self.tree.scopes[id.0 as usize].maps_arguments = true;
                 }
             }
+        }
+    }
+
+    /// Finds the objects that can have the variable `name` before anything else does.
+    fn find_dynamic(&mut self, mut scope: ScopeId, name: Ident<'a>) {
+        let is_hidden = matches!(name.name, "this" | "super" | "new.target" | "function")
+            || name.name.starts_with('#');
+        if is_hidden {
+            return;
+        }
+        let mut found = Vec::new();
+        let mut crossed = false;
+        loop {
+            // The variables of a function come before those that `eval` added to it.
+            if self.tree.lookup(scope, name.name).is_some() {
+                break;
+            }
+            let object = self.tree.lookup(scope, "with");
+            if let Some(object) = object.or_else(|| self.tree.lookup(scope, "var")) {
+                found.push(object);
+                if crossed {
+                    self.capture(object);
+                }
+            }
+            let Scope { kind, parent, .. } = self.tree.scope(scope);
+            crossed |= matches!(kind, ScopeKind::Function(_));
+            match parent {
+                Some(parent) => scope = *parent,
+                None => break,
+            }
+        }
+        if !found.is_empty() {
+            self.tree.dynamic.insert(name.span.start, found);
         }
     }
 
@@ -485,9 +811,21 @@ impl<'a> Analyzer<'a> {
                 self.visit_expr(&expr)
             }
             StmtKind::Try(try_) => self.visit_try(try_),
+            StmtKind::With { object, body } => {
+                self.visit_expr(&object)?;
+                self.in_scope(ScopeKind::With, stmt.span, |a| {
+                    a.add_binding(a.current, "with", BindingKind::WithObject);
+                    a.visit_stmt(body)
+                })
+            }
             StmtKind::Var(decl) => self.visit_var_decl(&decl),
             StmtKind::Function(function) => {
-                self.refer(function.name.expect("declarations have a name"));
+                let name = function.name.expect("declarations have a name");
+                self.refer(name);
+                let block = (self.current, name, function.span);
+                if self.block_functions.contains(&block) {
+                    self.declare_block_function(name, function.span);
+                }
                 self.visit_function(function)
             }
             StmtKind::Class(class) => {
@@ -890,7 +1228,13 @@ impl<'a> Analyzer<'a> {
                     self.visit_expr(right)?;
                     left
                 }
-                ExprKind::Call { callee, args, .. } => {
+                ExprKind::Call {
+                    callee, args, eval, ..
+                } => {
+                    if let Some(rules) = eval {
+                        let eval = (self.current, rules, self.strict);
+                        self.evals.push((callee.span, eval));
+                    }
                     self.visit_exprs(args)?;
                     callee
                 }
@@ -978,7 +1322,7 @@ impl<'a> Analyzer<'a> {
 
     fn visit_member_key(&mut self, key: &MemberKey<'a>) -> Result<()> {
         match key {
-            MemberKey::Name(_) => Ok(()),
+            MemberKey::Name(_) | MemberKey::Invalid => Ok(()),
             MemberKey::Computed(key) => self.visit_expr(key),
             MemberKey::Private(name) => {
                 self.refer(**name);
@@ -992,8 +1336,17 @@ impl<'a> Analyzer<'a> {
     }
 }
 
+/// Returns the statement after any labels, which can be in front of functions.
+pub fn unlabeled<'s, 'a>(stmt: &'s Stmt<'a>) -> &'s Stmt<'a> {
+    let mut stmt = stmt;
+    while let StmtKind::Labeled { body, .. } = stmt.kind {
+        stmt = body;
+    }
+    stmt
+}
+
 fn declares_lexically(stmts: &[Stmt<'_>]) -> bool {
-    stmts.iter().any(|stmt| match stmt.kind {
+    stmts.iter().any(|stmt| match unlabeled(stmt).kind {
         StmtKind::Var(decl) => decl.kind != VarKind::Var,
         StmtKind::Function(_) | StmtKind::Class(_) => true,
         _ => false,

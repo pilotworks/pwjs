@@ -34,8 +34,8 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | Classes, `super`, private members, static blocks | M4 | 🟡 | test262 passes, apart from tests that need later features. Private members cannot be added to a non-extensible object, which is still a [proposal](https://github.com/tc39/proposal-nonextensible-applies-to-private) but in test262 |
 | `for...of`, the iterator protocol | M4 | 🟡 | test262 passes, apart from tests that need later features |
 | BigInt | M4 | 🟡 | test262 passes, apart from tests that need later features |
-| `with`, direct `eval` | M4 | ⬜ | forces scopes onto the heap |
-| Annex B | M4 | ⬜ | needed for old web code; the lexer does not accept HTML-like comments yet (`<!--`, `-->`), and functions declared in a block are not visible outside it |
+| `with`, direct `eval` | M4 | 🟡 | test262 passes, apart from tests that need later features |
+| Annex B | M4 | 🟡 | test262 passes, apart from `document.all` and tests that need later features |
 | Generators | M5 | ⬜ | |
 | `async`/`await`, async generators | M5 | ⬜ | |
 | ES modules, `import()`, top-level `await` | M6 | ⬜ | |
@@ -45,7 +45,7 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 
 | Group | Milestone | pwjs | Notes |
 |---|---|---|---|
-| `Object`, `Function` | M2–M4 | 🟡 | missing `Object.prototype.__proto__` and creating functions from strings |
+| `Object`, `Function` | M2–M4 | 🟡 | complete; test262 passes, apart from tests that need later features |
 | `Array` | M2–M4 | 🟡 | complete; test262 passes, apart from tests that need later features |
 | `Error` and its subclasses, `cause` | M3 | 🟡 | `AggregateError` comes with `Promise`, M5 |
 | `Symbol` | M4 | 🟡 | complete, but nothing uses the symbols for RegExp and async iteration yet |
@@ -132,5 +132,6 @@ Each update adds a row, including the commit of the test262 suite because the nu
 | 2026-12-25 | M4: classes | `3bdf15a6` | 103,970 | 33,930 (32.6%) | 179 | 5,235 | 64,626 |
 | 2026-12-25 | M4: templates, methods of String, Number and Array | `3bdf15a6` | 103,970 | 36,940 (35.5%) | 45 | 5,203 | 61,782 |
 | 2026-12-25 | M4: BigInt, collections, JSON, Date, iterator helpers | `3bdf15a6` | 103,970 | 41,619 (40.0%) | 33 | 5,125 | 57,193 |
+| 2026-12-25 | end of M4 | `3bdf15a6` | 103,970 | 44,952 (43.2%) | 27 | 3,041 | 55,950 |
 
 Report the pass rate over all tests, skipped ones included, so that skipping tests does not improve the number.

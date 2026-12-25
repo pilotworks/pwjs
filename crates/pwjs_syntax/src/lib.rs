@@ -14,5 +14,5 @@ pub use ast::Arena;
 pub use lexer::{
     LexError, LexErrorKind, Lexer, is_line_terminator, is_whitespace, parse_power_of_two_radix,
 };
-pub use parser::{ParseError, ParseErrorKind, parse_script};
+pub use parser::{ParseError, ParseErrorKind, parse_eval, parse_function_expression, parse_script};
 pub use token::{Span, Token, TokenKind, TokenValue};

@@ -1,7 +1,8 @@
 use std::fmt::{self, Display, Formatter, Write};
 use std::ops::Range;
 
-use pwjs_syntax::ast::FunctionKind;
+use pwjs_syntax::ast::{FunctionKind, Rules};
+use pwjs_syntax::scope::OuterScope;
 
 use crate::op::{Op, Operand};
 
@@ -40,6 +41,7 @@ pub struct CodeBlock {
     pub constants: Vec<Constant>,
     pub functions: Vec<CodeBlock>,
     pub templates: Vec<TemplateStrings>,
+    pub evals: Vec<EvalSite>,
     /// What a script declares globally, to set up before it runs.
     pub globals: Vec<Global>,
     /// Where to continue after an exception. The first one that covers the
@@ -75,6 +77,14 @@ pub enum Constant {
     String(Box<[u16]>),
 }
 
+/// What the code for a direct call of `eval` can use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvalSite {
+    pub scopes: Vec<OuterScope>,
+    pub rules: Rules,
+    pub strict: bool,
+}
+
 /// The text of a template with a tag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TemplateStrings {
@@ -92,6 +102,8 @@ pub struct TemplatePart {
 pub struct Global {
     pub name: String,
     pub kind: GlobalKind,
+    /// Whether `delete` works, which is so for what `eval` declares.
+    pub is_deletable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,6 +213,7 @@ impl CodeBlock {
                 Operand::Const => (value as usize) < self.constants.len(),
                 Operand::Function => (value as usize) < self.functions.len(),
                 Operand::Template => (value as usize) < self.templates.len(),
+                Operand::Eval => (value as usize) < self.evals.len(),
                 Operand::Ic => value < self.ics,
                 Operand::Target => {
                     let backward = value <= instruction.offset;
@@ -218,6 +231,8 @@ impl CodeBlock {
                 Op::NewClass | Op::SetSuper => (a, 2),
                 Op::GetSuper => (b, 2),
                 Op::Concat => (b, count),
+                Op::CallEval if count == u32::MAX => (b, 3),
+                Op::CallEval => (b, count.saturating_add(2)),
                 Op::GetIterator | Op::IteratorClose | Op::IteratorAbandon => (a, 3),
                 Op::IteratorNext | Op::IteratorStep | Op::IteratorRest => (b, 3),
                 _ => (0, 0),
@@ -272,7 +287,7 @@ impl CodeBlock {
         let (params, registers, ics) = (self.params, self.registers, self.ics);
         write!(f, " (params {params}, registers {registers}, ics {ics}")?;
         f.write_str(if self.strict { ", strict)\n" } else { ")\n" })?;
-        for Global { name, kind } in &self.globals {
+        for Global { name, kind, .. } in &self.globals {
             let kind = match kind {
                 GlobalKind::Var => "var",
                 GlobalKind::Function => "function",
@@ -321,6 +336,7 @@ impl CodeBlock {
                 Operand::Function => write!(f, "#{}", nested_path(path, value as usize))?,
                 Operand::Count => write!(f, "{value}")?,
                 Operand::Template => write!(f, "template {value}")?,
+                Operand::Eval => write!(f, "eval {value}")?,
                 Operand::Target => write!(f, "-> {value}")?,
                 Operand::Ic => write!(f, "ic{value}")?,
             }

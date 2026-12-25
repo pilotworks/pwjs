@@ -175,8 +175,14 @@ impl<'a> Lexer<'a> {
             self.skip_line();
         }
         let mut newline = false;
+        let is_at_start = self.pos == 0;
         while let Some(c) = self.peek() {
             match c {
+                // Comments like in HTML, for old scripts.
+                '<' if self.source[self.pos..].starts_with("<!--") => self.skip_line(),
+                '-' if (newline || is_at_start) && self.source[self.pos..].starts_with("-->") => {
+                    self.skip_line();
+                }
                 '/' if self.byte_at(1) == Some(b'/') => self.skip_line(),
                 '/' if self.byte_at(1) == Some(b'*') => newline |= self.skip_block_comment()?,
                 _ if is_line_terminator(c) => {
