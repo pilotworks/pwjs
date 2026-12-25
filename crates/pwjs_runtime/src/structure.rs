@@ -177,7 +177,7 @@ impl Vm {
             return structure;
         }
         let structure = self.alloc(Structure::root(prototype));
-        object.structure_for_children.set(Some(structure));
+        object.set_structure_for_children(structure);
         structure
     }
 

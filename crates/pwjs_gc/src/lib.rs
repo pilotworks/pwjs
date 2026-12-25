@@ -7,5 +7,5 @@ mod heap;
 mod stack;
 
 pub use cell::{AnyGc, Cell, Gc, Trace};
-pub use heap::{Heap, Tracer};
+pub use heap::{Collection, Heap, Tracer, remember};
 pub use stack::StackBase;

@@ -1,7 +1,7 @@
 //! What the garbage collector needs to know about the runtime: the roots, and the
 //! pointers in each type of cell.
 
-use pwjs_gc::{Cell, Gc, Trace, Tracer};
+use pwjs_gc::{Cell, Collection, Gc, Trace, Tracer};
 
 use crate::cells::{Accessor, Environment, JsBigInt, JsString, KeyIterator, Symbol};
 use crate::code::Code;
@@ -21,7 +21,8 @@ impl Vm {
     #[inline]
     pub(crate) fn alloc<T: Cell>(&mut self, value: T) -> Gc<T> {
         if self.heap.should_collect() && self.gc_pauses == 0 && self.stack_base.is_some() {
-            self.collect(&value);
+            let collection = self.heap.next_collection();
+            self.collect(collection, &value);
         }
         // SAFETY: the documentation of `Vm` passes the condition about dropping
         // it on. `collect` finds all cells that this crate still uses, as long
@@ -33,7 +34,7 @@ impl Vm {
     /// from a host function.
     pub fn collect_garbage(&mut self) {
         assert!(self.stack_base.is_none(), "a script is running");
-        self.collect(&Value::UNDEFINED);
+        self.collect(Collection::Major, &Value::UNDEFINED);
     }
 
     /// Runs `f` without collections, for code that keeps cells where the GC does
@@ -48,7 +49,7 @@ impl Vm {
     /// `pending` is a value on its way to the heap.
     #[cold]
     #[inline(never)]
-    fn collect(&mut self, pending: &dyn Trace) {
+    fn collect(&mut self, collection: Collection, pending: &dyn Trace) {
         // Without `..`, so that new fields are not forgotten.
         let Self {
             heap,
@@ -97,6 +98,7 @@ impl Vm {
             async_modules: _,
             identity: _,
             prototype_epoch: _,
+            logs_gc,
             jit_compiler: _,
             jobs,
             rejections,
@@ -176,9 +178,14 @@ impl Vm {
                 }
             }
         };
+        let start = std::time::Instant::now();
         // SAFETY: these are all roots, together with what native code holds on
         // the stack.
-        unsafe { heap.collect(trace_roots, clear_weak) };
+        unsafe { heap.collect(collection, trace_roots, clear_weak) };
+        if *logs_gc {
+            let (time, bytes) = (start.elapsed(), heap.bytes());
+            eprintln!("{collection:?} collection: {time:?}, {bytes} bytes left");
+        }
     }
 }
 
@@ -240,7 +247,7 @@ unsafe impl Trace for Globals {
 // SAFETY: reports the property key, and the parts of a rope.
 unsafe impl Trace for JsString {
     fn trace(&self, tracer: &mut Tracer<'_>) {
-        self.key.get().trace(tracer);
+        self.key().trace(tracer);
         if let Some((first, last)) = self.parts() {
             first.trace(tracer);
             last.trace(tracer);
@@ -283,7 +290,7 @@ unsafe impl Trace for KeyIterator {
 unsafe impl Trace for Environment {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         self.parent.trace(tracer);
-        self.slots.iter().for_each(|value| value.trace(tracer));
+        self.slots.trace(tracer);
     }
 }
 
@@ -311,7 +318,7 @@ unsafe impl Trace for Object {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         self.structure.get().trace(tracer);
         self.structure_for_children.get().trace(tracer);
-        self.slots.iter().for_each(|value| value.trace(tracer));
+        self.slots.trace(tracer);
         self.elements.borrow().trace(tracer);
         match &self.kind {
             ObjectKind::Ordinary

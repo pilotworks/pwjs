@@ -77,17 +77,21 @@ The borrow checker accepts this, since `string` is still in scope, but the compi
 - The `Trace` implementation of each type must visit every `Value` and `Gc<T>` field. Prefer a derive macro to writing it by hand.
 - Types in the heap do not rely on `Drop` to run JS logic. Finalizers only release native resources and must not touch other cells.
 
-## Write barrier
+## Generations and the write barrier
 
-Every pointer write into a heap object goes through one API:
+A cell that survives a collection is old, and stays where it is. Minor collections only free cells that are not old. They start from the roots and from old cells that may have got a pointer to a new one. Major collections look at everything. One is due once the old cells take up twice as much as after the last one.
 
-```rust
-object.slot(offset).set(cx, value);
-```
+How a minor collection finds the old cells to look at depends on the type:
 
-The barrier is empty until M9. Having the API from the start means that adding a generational GC does not require another pass over the whole codebase. The JIT has to emit barriers as well.
+- **Objects and environments** keep their values in `Slots`. The first change since the last collection puts the address in a list, through `pwjs_gc::remember`. `Slots` does that by itself. Code that changes another part of an object goes through a method of `Object` such as `set_structure` or `elements_mut`, or calls `mark_dirty`.
+- **Objects of rarer kinds**, such as promises, maps and coroutines, have no barrier. Every minor collection traces them, see `ObjectKind::can_change`. A new kind counts as one of these unless it is added to the list there.
+- **Strings** get remembered when they get a property key.
+- **Cells with weak pointers** are always looked at, to clear those.
+- Other cells do not change.
 
-Generations will use *sticky mark bits*: an object that survives a collection keeps its mark bit and counts as old. This does not require moving objects.
+Machine code only changes a slot if the flag of the slots says that they are in the list already. Otherwise it leaves the instruction to the interpreter.
+
+A missing barrier frees a cell that is still in use, which can go unnoticed for long. `PWJS_GC_VERIFY=1` makes every minor collection check that no cell it keeps leads to one that it frees. Use it together with `PWJS_GC_STRESS`. `PWJS_GC_LOG=1` prints how long each collection took.
 
 ## Rules for unsafe
 

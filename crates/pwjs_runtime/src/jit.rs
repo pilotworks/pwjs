@@ -20,6 +20,7 @@ use crate::ic::PropertyIc;
 use crate::object::Object;
 use crate::operators::strict_equals;
 use crate::property::Attributes;
+use crate::slots::Slots;
 use crate::value::Value;
 use crate::vm::Vm;
 
@@ -55,6 +56,9 @@ pub type Compiler = fn(&Request<'_>) -> Option<CompiledCode>;
 pub struct Helpers {
     /// The start of the values, in an object and in an environment. Both begin with it.
     pub object_slots: usize,
+    /// The write barrier: machine code must only change a slot if this byte is not 0.
+    pub object_dirty: usize,
+    pub environment_dirty: usize,
     pub environment_slots: usize,
     pub object_structure: usize,
     /// Where the byte is that tells the kind of a cell, and its value for objects.
@@ -75,6 +79,10 @@ pub struct Helpers {
 
 pub(crate) static HELPERS: Helpers = Helpers {
     object_slots: Gc::<Object>::VALUE_OFFSET + offset_of!(Object, slots),
+    object_dirty: Gc::<Object>::VALUE_OFFSET + offset_of!(Object, slots) + Slots::DIRTY,
+    environment_dirty: Gc::<Environment>::VALUE_OFFSET
+        + offset_of!(Environment, slots)
+        + Slots::DIRTY,
     environment_slots: Gc::<Environment>::VALUE_OFFSET + offset_of!(Environment, slots),
     object_structure: Gc::<Object>::VALUE_OFFSET + offset_of!(Object, structure),
     cell_kind: Gc::<Object>::KIND_OFFSET,
@@ -117,12 +125,7 @@ extern "C" fn set_element(base: Value, key: Value, value: Value) -> u64 {
     let (Some(object), Some(index)) = (base.downcast::<Object>(), index_of(key)) else {
         return 0;
     };
-    // The write barrier goes here.
-    object
-        .elements
-        .borrow_mut()
-        .replace_dense(index, value)
-        .into()
+    object.elements_mut().replace_dense(index, value).into()
 }
 
 /// # Safety

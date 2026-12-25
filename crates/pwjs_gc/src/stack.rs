@@ -178,7 +178,13 @@ mod tests {
     #[inline(never)]
     fn collect(heap: &mut Heap, base: StackBase) {
         // SAFETY: the tests hold all cells they use in local variables.
-        unsafe { heap.collect(|tracer| tracer.mark_native_stack(base), |_| {}) };
+        unsafe {
+            heap.collect(
+                crate::Collection::Major,
+                |tracer: &mut Tracer<'_>| tracer.mark_native_stack(base),
+                |_| {},
+            )
+        };
     }
 
     #[inline(never)]

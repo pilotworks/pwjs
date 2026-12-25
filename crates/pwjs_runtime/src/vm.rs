@@ -93,6 +93,8 @@ pub struct Vm {
     /// See `ic.rs`.
     pub(crate) prototype_epoch: u32,
     pub(crate) jit_compiler: Option<(Compiler, u32)>,
+    /// Whether to write how long each collection takes to the standard error output.
+    pub(crate) logs_gc: bool,
     /// The microtasks to run once the current script or job is done.
     pub(crate) jobs: Jobs,
     /// Promises that nothing had handled when they were rejected.
@@ -189,7 +191,7 @@ impl Vm {
         let mut atom = |text: &str| {
             let units: Box<[u16]> = text.encode_utf16().collect();
             let string = alloc(&mut heap, JsString::new(units.clone()));
-            string.key.set(Some(PropertyKey::String(string)));
+            string.set_key(PropertyKey::String(string));
             atoms.insert(units, string);
             string
         };
@@ -222,7 +224,7 @@ impl Vm {
         let object_prototype = Object::new(null_structure, ObjectKind::Ordinary);
         let object_prototype = alloc(&mut heap, object_prototype);
         let structure = alloc(&mut heap, Structure::root(Some(object_prototype)));
-        object_prototype.structure_for_children.set(Some(structure));
+        object_prototype.set_structure_for_children(structure);
         let mut object = |kind| alloc(&mut heap, Object::new(structure, kind));
         // The spec makes this one a function, for old code that calls it.
         let function_prototype = object(ObjectKind::Native(NativeFunction {
@@ -242,16 +244,14 @@ impl Vm {
         // All others inherit from the first one.
         let error_prototype = object(ObjectKind::Ordinary);
         let structure = alloc(&mut heap, Structure::root(Some(error_prototype)));
-        error_prototype.structure_for_children.set(Some(structure));
+        error_prototype.set_structure_for_children(structure);
         let mut error_prototypes = [error_prototype; 7];
         for prototype in &mut error_prototypes[1..] {
             *prototype = alloc(&mut heap, Object::new(structure, ObjectKind::Ordinary));
         }
 
         let structure = alloc(&mut heap, Structure::root(Some(iterator_prototype)));
-        iterator_prototype
-            .structure_for_children
-            .set(Some(structure));
+        iterator_prototype.set_structure_for_children(structure);
         let [array_iterator_prototype, string_iterator_prototype] =
             [(); 2].map(|()| alloc(&mut heap, Object::new(structure, ObjectKind::Ordinary)));
 
@@ -301,6 +301,7 @@ impl Vm {
             identity: Rc::new(()),
             prototype_epoch: 0,
             jit_compiler: None,
+            logs_gc: false,
             jobs: Jobs::default(),
             rejections: Vec::new(),
             eval_function: Value::UNDEFINED,
@@ -316,6 +317,10 @@ impl Vm {
         // For debugging: collect before every Nth allocation.
         let stress = std::env::var("PWJS_GC_STRESS").ok();
         vm.set_gc_stress(stress.and_then(|interval| interval.parse().ok()));
+        // Looks for missing write barriers.
+        vm.logs_gc = std::env::var_os("PWJS_GC_LOG").is_some();
+        vm.heap
+            .set_verify(std::env::var_os("PWJS_GC_VERIFY").is_some());
         vm
     }
 

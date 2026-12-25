@@ -1,7 +1,7 @@
 //! Objects and their internal methods:
 //! <https://tc39.es/ecma262/#sec-ordinary-and-exotic-objects-behaviours>
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, RefCell, RefMut};
 use std::collections::HashSet;
 
 use pwjs_gc::Gc;
@@ -193,7 +193,52 @@ pub(crate) struct NativeFunction {
     pub call: NativeCall,
 }
 
+impl ObjectKind {
+    /// Whether this part of an object can get a new pointer without marking the slots as
+    /// dirty. The GC always traces such objects, which are not that many.
+    pub fn can_change(&self) -> bool {
+        match self {
+            Self::Ordinary
+            | Self::Native(_)
+            | Self::Bound(_)
+            | Self::Array(_)
+            | Self::Primitive(_)
+            | Self::Date(_)
+            | Self::RawJson
+            | Self::Global
+            | Self::ArrayBuffer(_)
+            | Self::TypedArray(_)
+            | Self::DataView(_) => false,
+            Self::Function(function) => function.class.is_some(),
+            _ => true,
+        }
+    }
+}
+
 impl Object {
+    pub(crate) fn set_structure(&self, structure: Gc<Structure>) {
+        self.slots.mark_dirty();
+        self.structure.set(structure);
+    }
+
+    pub(crate) fn set_structure_for_children(&self, structure: Gc<Structure>) {
+        self.slots.mark_dirty();
+        self.structure_for_children.set(Some(structure));
+    }
+
+    pub(crate) fn elements_mut(&self) -> RefMut<'_, Elements> {
+        self.slots.mark_dirty();
+        self.elements.borrow_mut()
+    }
+
+    /// Sets the name of a function that was created without one.
+    pub(crate) fn set_function_name(&self, name: Value) {
+        self.slots.mark_dirty();
+        if let ObjectKind::Function(function) = &self.kind {
+            function.name.set(Some(name));
+        }
+    }
+
     pub(crate) fn new(structure: Gc<Structure>, kind: ObjectKind) -> Self {
         let is_incomplete = matches!(
             kind,
@@ -459,7 +504,7 @@ impl Vm {
                 _ => {}
             }
             let slot = Slot { value, attributes };
-            let mut elements = object.elements.borrow_mut();
+            let mut elements = object.elements_mut();
             let before = elements.bytes();
             elements.set(index, slot);
             self.heap.add_bytes(elements.bytes().saturating_sub(before));
@@ -474,7 +519,7 @@ impl Vm {
         let Some((slot, old_attributes)) = structure.lookup(key) else {
             self.note_prototype_change(&object);
             let next = self.extend_structure(structure, key, attributes);
-            object.structure.set(next);
+            object.set_structure(next);
             object.slots.push(value);
             self.heap.add_bytes(size_of::<Value>());
             return;
@@ -491,7 +536,7 @@ impl Vm {
         let mut structure = object.structure.get();
         if !structure.is_dictionary {
             structure = self.dictionary(structure, structure.prototype);
-            object.structure.set(structure);
+            object.set_structure(structure);
         }
         structure
     }
@@ -511,7 +556,7 @@ impl Vm {
             if let ObjectKind::Arguments(mapped) = &object.kind {
                 mapped.unmap(index);
             }
-            object.elements.borrow_mut().remove(index);
+            object.elements_mut().remove(index);
         } else if matches!(object.kind, ObjectKind::Global) {
             self.globals.set_property(key, None);
         } else {
@@ -654,7 +699,7 @@ impl Vm {
         } else {
             self.dictionary(structure, prototype)
         };
-        object.structure.set(structure);
+        object.set_structure(structure);
         true
     }
 }
@@ -1427,7 +1472,7 @@ fn set_array_length(object: Gc<Object>, new: u32) -> bool {
     let ObjectKind::Array(length) = &object.kind else {
         unreachable!("only arrays have this kind of length");
     };
-    let result = object.elements.borrow_mut().truncate(new);
+    let result = object.elements_mut().truncate(new);
     length.value.set(match result {
         Ok(()) => new,
         Err(index) => index + 1,

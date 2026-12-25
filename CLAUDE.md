@@ -34,7 +34,7 @@ Breaking any of these is a bug, even if the tests still pass:
 
 1. **JS-to-JS calls do not recurse in Rust.** The interpreter pushes a new frame onto the VM stack.
 2. **The interpreter and the JIT share one frame layout.** Changing the layout changes every tier.
-3. **Every write of a `Value` or `Gc<T>` into a heap object goes through the write barrier**, even while the barrier is empty.
+3. **Every write of a `Value` or `Gc<T>` into a heap object goes through the write barrier**, see `docs/memory.md`.
 4. **Do not keep a `Value` or `Gc<T>` in a `Vec`, `Box` or `HashMap`** outside the GC heap, unless the container is registered as a root. The GC cannot see them. Use `RootedVec`.
 5. **Never create a `&mut` to an object in the GC heap.** Use `Cell` or `UnsafeCell`.
 6. **The bit patterns of `Value` appear only in the `value` module and `pwjs_jit`.** Everything else uses the API.

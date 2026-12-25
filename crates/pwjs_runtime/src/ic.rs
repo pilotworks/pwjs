@@ -153,7 +153,6 @@ impl PropertyIc {
         let entry = self.first.get();
         match entry.found {
             Found::Own(slot) if entry.structure == Some(object.structure.get()) => {
-                // The write barrier goes here.
                 object.slots.set(slot as usize, value);
                 true
             }
@@ -402,7 +401,6 @@ impl Vm {
         let structure = object.structure.get();
         match ic.find(structure) {
             Some(Found::Own(slot)) => {
-                // The write barrier goes here.
                 object.slots.set(slot as usize, value);
                 return Ok(());
             }
@@ -479,8 +477,7 @@ impl Vm {
     /// Adds the property that leads to the structure `next`.
     #[inline]
     fn push_slot(&mut self, object: &Object, next: Gc<Structure>, value: Value) {
-        // The write barrier goes here.
-        object.structure.set(next);
+        object.set_structure(next);
         object.slots.push(value);
         self.heap.add_bytes(size_of::<Value>());
     }

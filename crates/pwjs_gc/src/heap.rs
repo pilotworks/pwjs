@@ -1,8 +1,9 @@
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::ptr::NonNull;
 
-use crate::cell::{AnyGc, Cell, CellInfo, FREE, Gc, GcBox, Header};
+use crate::cell::{Age, AnyGc, Cell, CellInfo, FREE, Gc, GcBox, Header};
 
 /// Blocks are aligned to their size, so that masking an address finds the block.
 const BLOCK_SIZE: usize = 16 * 1024;
@@ -13,13 +14,20 @@ const CELL_SIZES: [usize; 10] = [32, 48, 64, 96, 128, 192, 256, 384, 512, 1024];
 /// How much gets allocated at least between two collections.
 const MIN_BUDGET: usize = 8 * 1024 * 1024;
 
+/// See [`Heap::next_collection`].
+const MAJOR_FACTOR: usize = 2;
+const MAX_MINOR_FACTOR: usize = 32;
+
 const BLOCK_LAYOUT: Layout = match Layout::from_size_align(BLOCK_SIZE, BLOCK_SIZE) {
     Ok(layout) => layout,
     Err(_) => panic!("the block layout is valid"),
 };
 
 struct BlockHeader {
-    cell_size: usize,
+    cell_size: u32,
+    /// Whether all cells were in use and old after the last collection. Then a minor one
+    /// has nothing to free here.
+    is_full: bool,
 }
 
 /// What a cell holds while it is not in use, after its header.
@@ -33,9 +41,31 @@ static FREE_INFO: CellInfo = CellInfo {
     trace: |_, _| unreachable!("a free cell was traced"),
     clear_weak: None,
     trace_ephemerons: None,
+    can_change: None,
     extra_bytes: |_| 0,
     drop: |_| unreachable!("a free cell was dropped"),
 };
+
+thread_local! {
+    /// Addresses in old cells that changed, of all heaps of this thread.
+    static REMEMBERED: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The write barrier. Must be called when a cell that was traced before gets a pointer to
+/// another cell, with any address inside the cell.
+#[cold]
+pub fn remember(address: usize) {
+    REMEMBERED.with_borrow_mut(|remembered| remembered.push(address));
+}
+
+/// How much of the heap a collection looks at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Collection {
+    /// Only frees cells from after the last collection. Cells that survived one count as
+    /// old, and stay whether anything uses them or not.
+    Minor,
+    Major,
+}
 
 /// Owns all cells, and frees the ones that nothing reaches.
 pub struct Heap {
@@ -49,6 +79,17 @@ pub struct Heap {
     budget: usize,
     /// Bytes in use after the last collection.
     live: usize,
+    /// Bytes allocated since the last major collection, up to the last collection.
+    since_major: usize,
+    /// How many of those make a major collection due.
+    major_budget: usize,
+    collections: u32,
+    /// The sizes of old cells that changed since the last major collection, by address.
+    grown: HashMap<usize, usize>,
+    /// The old cells that every collection has to look at.
+    watched: Vec<NonNull<Header>>,
+    /// Whether to look for cells that lack a write barrier, for testing.
+    verifies: bool,
     /// Collect after this many allocations, for testing.
     stress: Option<u32>,
     allocations: u32,
@@ -69,6 +110,12 @@ impl Heap {
             allocated: 0,
             budget: MIN_BUDGET,
             live: 0,
+            since_major: 0,
+            major_budget: MIN_BUDGET * MAJOR_FACTOR,
+            collections: 0,
+            grown: HashMap::new(),
+            watched: Vec::new(),
+            verifies: false,
             stress: None,
             allocations: 0,
         }
@@ -78,6 +125,25 @@ impl Heap {
     /// allocation. Slow, but it finds missing roots.
     pub fn set_stress(&mut self, interval: Option<u32>) {
         self.stress = interval;
+    }
+
+    /// Makes every minor collection check that no old cell leads to one it did not reach.
+    pub fn set_verify(&mut self, verifies: bool) {
+        self.verifies = verifies;
+    }
+
+    /// Returns what the next collection should be. A major one is due once old cells take up
+    /// twice as much as after the last one. In case that misses something, one is also due
+    /// after the program has allocated many times as much.
+    pub fn next_collection(&self) -> Collection {
+        let is_due = self.live >= self.major_budget
+            || self.since_major >= self.major_budget.saturating_mul(MAX_MINOR_FACTOR);
+        let for_stress = self.stress.is_some() && self.collections.is_multiple_of(16);
+        if is_due || for_stress {
+            Collection::Major
+        } else {
+            Collection::Minor
+        }
     }
 
     /// Whether to collect before the next allocation.
@@ -136,7 +202,10 @@ impl Heap {
         let cell_size = CELL_SIZES[class];
         // SAFETY: the block is new, and all of this is inside it.
         unsafe {
-            block.write(BlockHeader { cell_size });
+            block.write(BlockHeader {
+                cell_size: cell_size as u32,
+                is_full: false,
+            });
             for index in (0..cells_per_block(cell_size)).rev() {
                 self.add_free_cell(class, cell_at(block, cell_size, index));
             }
@@ -154,7 +223,7 @@ impl Heap {
             header: Header {
                 info: &FREE_INFO,
                 kind: FREE,
-                is_marked: std::cell::Cell::new(false),
+                age: std::cell::Cell::new(Age::Young),
             },
             next: self.free[class],
         };
@@ -174,7 +243,7 @@ impl Heap {
         let block = NonNull::new(block)?;
         // SAFETY: this is one of our blocks, and `index` is checked before use.
         unsafe {
-            let cell_size = block.as_ref().cell_size;
+            let cell_size = block.as_ref().cell_size as usize;
             let index = (word % BLOCK_SIZE).checked_sub(FIRST_CELL)? / cell_size;
             if index >= cells_per_block(cell_size) {
                 return None;
@@ -192,41 +261,132 @@ impl Heap {
     /// The roots must include every cell that is still going to be used.
     pub unsafe fn collect(
         &mut self,
+        collection: Collection,
         trace_roots: impl FnOnce(&mut Tracer<'_>),
         clear_weak: impl FnOnce(&Tracer<'_>),
     ) {
+        let remembered = self.take_remembered();
+        let mut growth = 0;
+        for address in &remembered {
+            if let Some(cell) = self.find_cell(*address) {
+                // SAFETY: nothing was freed since the last collection, and the function comes
+                // from the header.
+                let size = unsafe { (cell.0.as_ref().info.extra_bytes)(cell.0) };
+                let before = self.grown.insert(cell.addr(), size);
+                growth += size.saturating_sub(before.unwrap_or(0));
+            }
+        }
+        self.live += growth;
         let mut tracer = Tracer {
             heap: self,
             pending: Vec::new(),
             weak: Vec::new(),
             ephemerons: Vec::new(),
+            verifies: false,
         };
+        if collection == Collection::Major {
+            for cell in self.cells() {
+                // SAFETY: the cell is in one of our blocks.
+                unsafe { cell.as_ref() }.age.set(Age::Young);
+            }
+        } else {
+            for &cell in &self.watched {
+                tracer.add_weak(cell);
+                // SAFETY: old cells are only freed by a major collection, which starts the
+                // list again. The function comes from the header.
+                let can_change = unsafe {
+                    let can_change = cell.as_ref().info.can_change;
+                    can_change.is_some_and(|can_change| can_change(cell))
+                };
+                if can_change {
+                    tracer.pending.push(cell);
+                }
+            }
+            let is_old = |cell: &AnyGc| {
+                // SAFETY: nothing was freed since the last collection.
+                unsafe { cell.0.as_ref() }.age.get() == Age::Old
+            };
+            let cells = remembered
+                .iter()
+                .filter_map(|address| self.find_cell(*address));
+            tracer
+                .pending
+                .extend(cells.filter(is_old).map(|cell| cell.0));
+        }
         trace_roots(&mut tracer);
         tracer.trace_all();
+        if self.verifies {
+            tracer.verifies = true;
+            for cell in self.cells() {
+                // SAFETY: as above.
+                unsafe {
+                    if cell.as_ref().age.get() != Age::Young {
+                        (cell.as_ref().info.trace)(cell, &mut tracer);
+                    }
+                }
+            }
+        }
         clear_weak(&tracer);
         for (cell, clear) in &tracer.weak {
             // SAFETY: the cell is marked, and the function comes from its header.
             unsafe { clear(*cell, &tracer) };
         }
         // SAFETY: all cells to keep are marked.
-        unsafe { self.sweep() };
+        unsafe { self.sweep(collection) };
+        self.collections = self.collections.wrapping_add(1);
+        self.since_major += self.allocated;
+        if collection == Collection::Major {
+            self.since_major = 0;
+            self.grown.clear();
+            self.major_budget = self.live.max(MIN_BUDGET).saturating_mul(MAJOR_FACTOR);
+        }
         self.allocated = 0;
         self.allocations = 0;
-        self.budget = self.live.max(MIN_BUDGET);
+        // Minor collections are cheap, but not free if the heap is big.
+        self.budget = (self.live / 4).max(MIN_BUDGET);
     }
 
-    /// Frees the cells that are not marked, and removes the marks.
+    /// Returns the addresses that [`remember`] got for this heap.
+    fn take_remembered(&self) -> Vec<usize> {
+        let is_ours = |address: &mut usize| {
+            let block = *address & !(BLOCK_SIZE - 1);
+            self.block_addrs.contains(&block)
+        };
+        REMEMBERED.with_borrow_mut(|all| all.extract_if(.., is_ours).collect())
+    }
+
+    /// Returns all places for cells, used or not.
+    fn cells(&self) -> impl Iterator<Item = NonNull<Header>> {
+        self.blocks.iter().flat_map(|block| {
+            // SAFETY: `block` is one of ours, and the indices are in bounds.
+            let cell_size = unsafe { block.as_ref() }.cell_size as usize;
+            let cells = 0..cells_per_block(cell_size);
+            // SAFETY: as above.
+            cells.map(move |index| unsafe { cell_at(*block, cell_size, index) })
+        })
+    }
+
+    /// Frees the cells that were not reached. The others are old from now on.
     ///
     /// # Safety
     ///
     /// Cells without a mark must not be used again.
-    unsafe fn sweep(&mut self) {
-        self.live = 0;
+    unsafe fn sweep(&mut self, collection: Collection) {
+        let is_major = collection == Collection::Major;
+        if is_major {
+            self.live = 0;
+            self.watched.clear();
+        }
         self.free = [None; CELL_SIZES.len()];
-        for block in std::mem::take(&mut self.blocks) {
+        for mut block in std::mem::take(&mut self.blocks) {
+            // SAFETY: `block` is one of ours.
+            if !is_major && unsafe { block.as_ref() }.is_full {
+                self.blocks.push(block);
+                continue;
+            }
             // SAFETY: `block` is one of ours, and the indices are in bounds.
             unsafe {
-                let cell_size = block.as_ref().cell_size;
+                let cell_size = block.as_ref().cell_size as usize;
                 let class = size_class(cell_size);
                 let cells = (0..cells_per_block(cell_size)).rev();
                 let cells = cells.map(|index| cell_at(block, cell_size, index));
@@ -234,8 +394,21 @@ impl Heap {
                 let free = self.free[class];
                 for cell in cells {
                     let header = cell.as_ref();
-                    if header.is_marked.replace(false) {
+                    let age = header.age.replace(Age::Old);
+                    if age != Age::Young {
                         in_use += 1;
+                        if age == Age::Old {
+                            // Counted before.
+                            continue;
+                        }
+                        let info = header.info;
+                        // SAFETY: the function comes from the header.
+                        if info.clear_weak.is_some()
+                            || info.trace_ephemerons.is_some()
+                            || info.can_change.is_some_and(|can_change| can_change(cell))
+                        {
+                            self.watched.push(cell);
+                        }
                         self.live += cell_size + (header.info.extra_bytes)(cell);
                         continue;
                     }
@@ -245,6 +418,7 @@ impl Heap {
                     }
                     self.add_free_cell(class, cell);
                 }
+                block.as_mut().is_full = in_use == cells_per_block(cell_size);
                 if in_use > 0 {
                     self.blocks.push(block);
                 } else {
@@ -260,9 +434,14 @@ impl Heap {
 
 impl Drop for Heap {
     fn drop(&mut self) {
-        // SAFETY: nothing is marked, so this frees everything. The caller of
+        self.take_remembered();
+        for cell in self.cells() {
+            // SAFETY: the cell is in one of our blocks.
+            unsafe { cell.as_ref() }.age.set(Age::Young);
+        }
+        // SAFETY: nothing counts as reached, so this frees everything. The caller of
         // `alloc` promised not to use the cells anymore.
-        unsafe { self.sweep() };
+        unsafe { self.sweep(Collection::Major) };
     }
 }
 
@@ -311,6 +490,8 @@ pub struct Tracer<'h> {
     pending: Vec<NonNull<Header>>,
     weak: Vec<(NonNull<Header>, ClearWeak)>,
     ephemerons: Vec<(NonNull<Header>, TraceEphemerons)>,
+    /// Whether everything should be marked already.
+    verifies: bool,
 }
 
 impl Tracer<'_> {
@@ -320,15 +501,28 @@ impl Tracer<'_> {
         // most cases where that went wrong before.
         let header = unsafe { cell.0.as_ref() };
         assert!(header.kind != FREE, "a pointer to a freed cell was found");
-        if header.is_marked.replace(true) {
+        if header.age.get() != Age::Young {
             return;
         }
+        assert!(
+            !self.verifies,
+            "a write barrier is missing: kind {}",
+            header.kind
+        );
+        header.age.set(Age::Reached);
         self.pending.push(cell.0);
-        if let Some(clear) = header.info.clear_weak {
-            self.weak.push((cell.0, clear));
+        self.add_weak(cell.0);
+    }
+
+    /// Notes a cell that will be kept, if it has weak pointers.
+    fn add_weak(&mut self, cell: NonNull<Header>) {
+        // SAFETY: the cell is alive.
+        let info = unsafe { cell.as_ref() }.info;
+        if let Some(clear) = info.clear_weak {
+            self.weak.push((cell, clear));
         }
-        if let Some(trace) = header.info.trace_ephemerons {
-            self.ephemerons.push((cell.0, trace));
+        if let Some(trace) = info.trace_ephemerons {
+            self.ephemerons.push((cell, trace));
         }
     }
 
@@ -343,7 +537,7 @@ impl Tracer<'_> {
     /// nothing led to it yet.
     pub fn is_marked(&self, cell: AnyGc) -> bool {
         // SAFETY: nothing is freed before the weak pointers are cleared.
-        unsafe { cell.0.as_ref() }.is_marked.get()
+        unsafe { cell.0.as_ref() }.age.get() != Age::Young
     }
 
     fn trace_pending(&mut self) {
@@ -397,6 +591,11 @@ mod tests {
     unsafe impl Cell for Node {
         const KIND: u8 = 1;
         const HAS_WEAK: bool = true;
+        const HAS_CHANGING: bool = true;
+
+        fn can_change(&self) -> bool {
+            true
+        }
 
         fn clear_weak(&self, tracer: &Tracer<'_>) {
             let weak = self.weak.get();
@@ -425,7 +624,7 @@ mod tests {
 
     fn collect(heap: &mut Heap, roots: &[Gc<Node>]) {
         // SAFETY: as above.
-        unsafe { heap.collect(|tracer| roots.trace(tracer), |_| {}) };
+        unsafe { heap.collect(Collection::Major, |tracer| roots.trace(tracer), |_| {}) };
     }
 
     #[test]
@@ -543,5 +742,58 @@ mod tests {
         assert!(!heap.should_collect());
         node(&mut heap, &token);
         assert!(heap.should_collect());
+    }
+
+    #[test]
+    fn minor_collections_keep_old_cells() {
+        let token = Rc::new(());
+        let mut heap = Heap::new();
+        heap.set_verify(true);
+        let minor = |heap: &mut Heap, roots: &[Gc<Node>]| {
+            // SAFETY: as in `collect`.
+            unsafe { heap.collect(Collection::Minor, |tracer| roots.trace(tracer), |_| {}) };
+        };
+        let (root, old) = (node(&mut heap, &token), node(&mut heap, &token));
+        root.next.set(Some(old));
+        minor(&mut heap, &[root]);
+        // Garbage that is old stays, and an old cell keeps a new one alive.
+        root.next.set(None);
+        let new = node(&mut heap, &token);
+        old.next.set(Some(new));
+        old.weak.set(Some(node(&mut heap, &token)));
+        node(&mut heap, &token);
+        minor(&mut heap, &[root]);
+        assert_eq!(Rc::strong_count(&token), 4);
+        assert!(old.weak.get().is_none());
+        collect(&mut heap, &[root]);
+        assert_eq!(Rc::strong_count(&token), 2);
+    }
+
+    struct Forgetful(StdCell<Option<Gc<Number>>>);
+
+    // SAFETY: reports the pointer.
+    unsafe impl Trace for Forgetful {
+        fn trace(&self, tracer: &mut Tracer<'_>) {
+            self.0.get().trace(tracer);
+        }
+    }
+    // SAFETY: the kinds differ. That it has no write barrier is what the test is about.
+    unsafe impl Cell for Forgetful {
+        const KIND: u8 = 3;
+    }
+
+    #[test]
+    #[should_panic(expected = "a write barrier is missing")]
+    fn missing_barriers_are_found() {
+        let mut heap = Heap::new();
+        heap.set_verify(true);
+        // SAFETY: nothing outlives `heap`.
+        let cell = unsafe { heap.alloc(Forgetful(StdCell::new(None))) };
+        for _ in 0..2 {
+            // SAFETY: the pointer in the cell is not used after this.
+            unsafe { heap.collect(Collection::Minor, |tracer| cell.trace(tracer), |_| {}) };
+            // SAFETY: as above.
+            cell.0.set(Some(unsafe { heap.alloc(Number(1)) }));
+        }
     }
 }

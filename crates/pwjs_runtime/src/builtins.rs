@@ -57,7 +57,7 @@ impl Vm {
         // Its variables are elsewhere, so inline caches must not take it for an ordinary
         // object.
         let structure = self.dictionary(global.structure.get(), global.prototype());
-        global.structure.set(structure);
+        global.set_structure(structure);
         for (name, value) in [
             ("undefined", Value::UNDEFINED),
             ("NaN", Value::from_f64(f64::NAN)),

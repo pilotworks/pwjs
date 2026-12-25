@@ -3,7 +3,7 @@
 use std::cell::{Cell as StdCell, OnceCell};
 
 use num_bigint::BigInt;
-use pwjs_gc::{Cell, Gc, Tracer};
+use pwjs_gc::{Cell, Gc, Tracer, remember};
 
 use crate::code::Code;
 use crate::collections::WeakTable;
@@ -25,7 +25,7 @@ pub struct JsString {
     units: OnceCell<Box<[u16]>>,
     parts: StdCell<Option<(Gc<JsString>, Gc<JsString>)>>,
     /// This string as a property key, once something needed that.
-    pub(crate) key: StdCell<Option<PropertyKey>>,
+    key: StdCell<Option<PropertyKey>>,
 }
 
 thread_local! {
@@ -100,6 +100,15 @@ impl JsString {
         FLATTENED.set(FLATTENED.get() + size_of_val(&*units));
         self.parts.set(None);
         self.units.get_or_init(|| units.into())
+    }
+
+    pub(crate) fn key(&self) -> Option<PropertyKey> {
+        self.key.get()
+    }
+
+    pub(crate) fn set_key(&self, key: PropertyKey) {
+        remember((&raw const *self).addr());
+        self.key.set(Some(key));
     }
 
     /// Returns both parts of a rope, for the GC.
@@ -190,7 +199,6 @@ impl Environment {
         self.slots.get(slot)
     }
 
-    // The write barrier goes here.
     pub fn set(&self, slot: usize, value: Value) {
         self.slots.set(slot, value);
     }
@@ -217,6 +225,12 @@ cells! {
         }
     }
     Object = 1 {
+        const HAS_CHANGING: bool = true;
+
+        fn can_change(&self) -> bool {
+            self.kind.can_change()
+        }
+
         fn extra_bytes(&self) -> usize {
             self.storage_bytes()
         }
@@ -229,6 +243,11 @@ cells! {
     }
     Code = 4 {
         const HAS_WEAK: bool = true;
+        const HAS_CHANGING: bool = true;
+
+        fn can_change(&self) -> bool {
+            !self.templates.is_empty()
+        }
 
         fn clear_weak(&self, tracer: &Tracer<'_>) {
             self.ics.iter().for_each(|ic| ic.clear_dead(tracer));
@@ -240,6 +259,11 @@ cells! {
     }
     Structure = 5 {
         const HAS_WEAK: bool = true;
+        const HAS_CHANGING: bool = true;
+
+        fn can_change(&self) -> bool {
+            self.is_dictionary
+        }
 
         fn clear_weak(&self, tracer: &Tracer<'_>) {
             self.clear_transitions(tracer);

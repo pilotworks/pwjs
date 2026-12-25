@@ -40,6 +40,15 @@ pub unsafe trait Cell: Trace + 'static {
     /// whenever more cells were marked.
     fn trace_ephemerons(&self, _tracer: &mut Tracer<'_>) {}
 
+    /// Whether [`Self::can_change`] can be true.
+    const HAS_CHANGING: bool = false;
+
+    /// Whether the cell can get a pointer to another cell without a call of [`remember`].
+    /// Every minor collection traces such cells. Must not become true later.
+    fn can_change(&self) -> bool {
+        false
+    }
+
     /// How much memory outside the heap belongs to this cell, roughly.
     fn extra_bytes(&self) -> usize {
         0
@@ -54,14 +63,26 @@ pub(crate) struct CellInfo {
     pub trace: unsafe fn(NonNull<Header>, &mut Tracer<'_>),
     pub clear_weak: Option<unsafe fn(NonNull<Header>, &Tracer<'_>)>,
     pub trace_ephemerons: Option<unsafe fn(NonNull<Header>, &mut Tracer<'_>)>,
+    pub can_change: Option<unsafe fn(NonNull<Header>) -> bool>,
     pub extra_bytes: unsafe fn(NonNull<Header>) -> usize,
     pub drop: unsafe fn(NonNull<Header>),
+}
+
+/// What the last collections found out about a cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Age {
+    /// Allocated since the last collection, or not reached so far by this one.
+    Young,
+    /// Reached by the current collection.
+    Reached,
+    /// Survived a collection. Only a major one looks at it again.
+    Old,
 }
 
 pub(crate) struct Header {
     pub info: &'static CellInfo,
     pub kind: u8,
-    pub is_marked: std::cell::Cell<bool>,
+    pub age: std::cell::Cell<Age>,
 }
 
 /// The header comes first, so that a pointer to the cell is one to the header.
@@ -97,6 +118,14 @@ impl<T: Cell> GcBox<T> {
         } else {
             None
         },
+        can_change: if T::HAS_CHANGING {
+            Some(|cell| {
+                // SAFETY: as above.
+                unsafe { cell.cast::<Self>().as_ref() }.value.can_change()
+            })
+        } else {
+            None
+        },
         extra_bytes: |cell| {
             // SAFETY: as above.
             unsafe { cell.cast::<Self>().as_ref() }.value.extra_bytes()
@@ -113,7 +142,7 @@ impl<T: Cell> GcBox<T> {
             header: Header {
                 info: &Self::INFO,
                 kind: T::KIND,
-                is_marked: std::cell::Cell::new(false),
+                age: std::cell::Cell::new(Age::Young),
             },
             value,
         }

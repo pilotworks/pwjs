@@ -112,7 +112,7 @@ impl Vm {
 
     pub(crate) fn array_from(&mut self, values: &RootedVec) -> Gc<Object> {
         let array = self.new_array(values.len() as u32);
-        *array.elements.borrow_mut() = Elements::Dense(values.values().to_vec());
+        *array.elements_mut() = Elements::Dense(values.values().to_vec());
         array
     }
 
@@ -375,7 +375,7 @@ fn shift(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
     if let ObjectKind::Array(own) = &object.kind
         && !own.is_read_only.get()
         && object.elements.borrow().dense_len() == Some(length as usize)
-        && let Some(first) = object.elements.borrow_mut().shift()
+        && let Some(first) = object.elements_mut().shift()
     {
         own.value.set(own.value.get() - 1);
         return Ok(first);

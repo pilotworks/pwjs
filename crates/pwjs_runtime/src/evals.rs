@@ -329,9 +329,7 @@ fn create_function(vm: &mut Vm, this: Value, args: &[Value], flow: Flow) -> Resu
         .downcast::<Object>()
         .expect("the code is a function");
     let name = vm.new_string_from("anonymous");
-    if let Some(function) = object.as_function() {
-        function.name.set(Some(name));
-    }
+    object.set_function_name(name);
     let prototype = vm.prototype_for(new_target, default)?;
     vm.set_prototype(object, Some(prototype));
     Ok(function)

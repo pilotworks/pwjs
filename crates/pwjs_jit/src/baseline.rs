@@ -319,8 +319,10 @@ impl Compiler<'_> {
                 self.set(a, Reg(9));
             }
             Op::SetEnv => {
+                let exit = self.exit(i);
                 self.get(Reg(9), a);
                 self.get(Reg(10), c);
+                self.check_dirty(Reg(9), helpers.environment_dirty, exit);
                 self.asm.load(Reg(9), Reg(9), helpers.environment_slots);
                 self.asm.store(Reg(10), Reg(9), register(b));
             }
@@ -366,6 +368,13 @@ impl Compiler<'_> {
             _ => return false,
         }
         true
+    }
+
+    /// The write barrier: leaves the first change since a collection to the interpreter.
+    fn check_dirty(&mut self, cell: Reg, offset: usize, exit: Label) {
+        self.asm.load8(Reg(12), cell, offset);
+        self.asm.cmp(Reg(12), ZERO);
+        self.asm.jump_if(Cond::Eq, exit);
     }
 
     fn compare_constant(&mut self, a: Reg, value: Value) {
@@ -493,7 +502,7 @@ impl Compiler<'_> {
             self.set(a, Reg(9));
         } else {
             self.get(Reg(9), b);
-            // The write barrier goes here.
+            self.check_dirty(base, helpers.object_dirty, exit);
             self.asm.store_indexed(Reg(9), slots, slot);
         }
         self.asm.jump(done);

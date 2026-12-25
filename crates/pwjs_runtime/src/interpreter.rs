@@ -460,7 +460,7 @@ impl Vm {
                     pc += 1;
                     let (base, key, value) = (get!(a), get!(b), get!(c));
                     if let (Some(object), Some(index)) = (base.downcast::<Object>(), index_of(key))
-                        && object.elements.borrow_mut().replace_dense(index, value)
+                        && object.elements_mut().replace_dense(index, value)
                     {
                         continue;
                     }
@@ -712,9 +712,7 @@ impl Vm {
                         _ => "",
                     };
                     let name = check!(self.function_name(prefix, get!(b)));
-                    let function = object(get!(a));
-                    let function = function.as_function().expect("the value is a function");
-                    function.name.set(Some(name));
+                    object(get!(a)).set_function_name(name);
                 }
 
                 Op::CheckInitialized => {

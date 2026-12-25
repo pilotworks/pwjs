@@ -211,7 +211,7 @@ impl Vm {
         let units: Box<[u16]> = units.into();
         let string = self.alloc(JsString::new(units.clone()));
         let key = PropertyKey::String(string);
-        string.key.set(Some(key));
+        string.set_key(key);
         self.atoms.insert(units, string);
         key
     }
@@ -222,11 +222,11 @@ impl Vm {
     }
 
     pub(crate) fn key_from_string(&mut self, string: Gc<JsString>) -> PropertyKey {
-        if let Some(key) = string.key.get() {
+        if let Some(key) = string.key() {
             return key;
         }
         let key = self.key(string.units());
-        string.key.set(Some(key));
+        string.set_key(key);
         key
     }
 

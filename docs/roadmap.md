@@ -13,7 +13,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 | M6 | Modules, RegExp, Proxy, TypedArray | Done |
 | M7 | Fast interpreter | Done, except for a comparison with QuickJS |
 | M8 | Baseline JIT | In progress: works on ARM64, but calls still go through the interpreter, and x86-64 is missing |
-| M9 | Generational GC | Not started |
+| M9 | Generational GC | Done, the complete checks are still to come |
 | M10 | Optimizing JIT | Not started |
 
 **The first usable version is the end of M6.** From M7 on, the work is performance.

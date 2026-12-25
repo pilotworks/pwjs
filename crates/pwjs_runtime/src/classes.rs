@@ -51,6 +51,7 @@ impl Vm {
             }
             Op::SetHomeObject => {
                 let function = object(get(a));
+                function.slots.mark_dirty();
                 let function = function.as_function().expect("methods are functions");
                 function.set_home(object(get(b)));
             }
@@ -323,8 +324,8 @@ impl Vm {
     }
 }
 
-// The write barrier goes into the methods that store something here.
 impl Function {
+    /// The caller has to mark the slots of the object as dirty, if this is not a class.
     pub fn set_home(&self, home: Gc<Object>) {
         self.home.set(Some(home));
     }

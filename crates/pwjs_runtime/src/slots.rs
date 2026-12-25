@@ -4,6 +4,8 @@ use std::alloc::{Layout, alloc, dealloc, handle_alloc_error, realloc};
 use std::cell::Cell;
 use std::ptr::NonNull;
 
+use pwjs_gc::{Trace, Tracer, remember};
+
 use crate::value::Value;
 
 /// A list of values that only grows at the end. Machine code reads and writes it directly,
@@ -13,9 +15,15 @@ pub(crate) struct Slots {
     values: Cell<NonNull<Cell<Value>>>,
     length: Cell<u32>,
     capacity: Cell<u32>,
+    /// The write barrier of the cell with these slots: whether the GC has not traced it
+    /// yet, or knows already that it changed since.
+    dirty: Cell<bool>,
 }
 
 impl Slots {
+    /// Where the flag is, for machine code.
+    pub const DIRTY: usize = std::mem::offset_of!(Self, dirty);
+
     const FIRST_CAPACITY: u32 = 4;
 
     pub const fn new() -> Self {
@@ -23,7 +31,22 @@ impl Slots {
             values: Cell::new(NonNull::dangling()),
             length: Cell::new(0),
             capacity: Cell::new(0),
+            dirty: Cell::new(true),
         }
+    }
+
+    /// Must be called when another part of the cell changes.
+    #[inline(always)]
+    pub fn mark_dirty(&self) {
+        if !self.dirty.get() {
+            self.dirty.set(true);
+            remember((&raw const *self).addr());
+        }
+    }
+
+    pub fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.dirty.set(false);
+        self.iter().for_each(|value| value.trace(tracer));
     }
 
     pub fn len(&self) -> usize {
@@ -41,15 +64,15 @@ impl Slots {
         self.values()[slot].get()
     }
 
-    // The write barrier goes here.
     #[inline(always)]
     pub fn set(&self, slot: usize, value: Value) {
+        self.mark_dirty();
         self.values()[slot].set(value);
     }
 
-    // The write barrier goes here too.
     #[inline]
     pub fn push(&self, value: Value) {
+        self.mark_dirty();
         let length = self.length.get();
         if length == self.capacity.get() {
             self.grow();
