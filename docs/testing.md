@@ -82,11 +82,13 @@ Every bug found by fuzzing is reduced and added as a regression test.
 
 ## JIT modes
 
-- Force compilation of every function on its first call.
-- Force a deopt at every guard.
-- Turn the JIT off completely.
+| Variable | Effect |
+|---|---|
+| `PWJS_JIT=0` | runs everything in the interpreter |
+| `PWJS_JIT=1` | compiles every function before its first call |
+| `PWJS_JIT_GIVE_UP=1` | makes the optimized code for each loop give up at another instruction |
 
-test262 must give the same results in every mode.
+The tests and test262 must give the same results in every mode. Loops with random arithmetic are a good way to compare the modes with each other and with Node, as the types of variables change in ways that nobody would write.
 
 ## Benchmarks
 
@@ -115,3 +117,23 @@ Measured on 2026-12-25 on a Mac with 8 ARM64 cores that was busy with other prog
 | sort | 53 | 53 | 36 |
 | strings | 297 | 34 | 23 |
 | tree | 368 | 82 | 67 |
+
+### M8 to M10
+
+Measured on 2026-12-25 on the same machine, with 5 runs each. `m6` is commit `c9639d9`, `nojit` and `now` are `82cd4b0` with and without `PWJS_JIT=0`.
+
+| Program | m6 | nojit | now | jsc-nojit | jsc | nojit speed | now speed | jsc-nojit speed | jsc speed |
+|---|---|---|---|---|---|---|---|---|---|
+| arrays | 60 | 57 | 30 | 45 | 22 | 1.07x | 2.00x | 1.34x | 2.80x |
+| closures | 39 | 34 | 27 | 35 | 20 | 1.17x | 1.48x | 1.12x | 1.96x |
+| fib | 112 | 112 | 84 | 74 | 16 | 1.00x | 1.33x | 1.52x | 7.16x |
+| garbage | 520 | 323 | 282 | 162 | 55 | 1.61x | 1.84x | 3.21x | 9.38x |
+| nbody | 345 | 69 | 36 | 61 | 17 | 4.98x | 9.62x | 5.64x | 20.21x |
+| numeric | 269 | 270 | 55 | 219 | 50 | 0.99x | 4.88x | 1.23x | 5.36x |
+| polymorphic | 86 | 46 | 31 | 47 | 19 | 1.90x | 2.80x | 1.84x | 4.62x |
+| properties | 225 | 41 | 26 | 34 | 15 | 5.44x | 8.55x | 6.58x | 15.28x |
+| regexp | 23 | 25 | 23 | 11 | 12 | 0.91x | 0.99x | 2.09x | 1.95x |
+| sort | 42 | 44 | 42 | 27 | 23 | 0.96x | 0.99x | 1.55x | 1.87x |
+| strings | 262 | 30 | 25 | 17 | 15 | 8.88x | 10.32x | 15.20x | 17.92x |
+| tree | 270 | 72 | 46 | 61 | 22 | 3.73x | 5.86x | 4.40x | 12.36x |
+| geometric mean |  |  |  |  |  | 1.95x | 2.98x | 2.67x | 6.02x |
