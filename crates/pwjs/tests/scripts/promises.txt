@@ -1,0 +1,9 @@
+true true false
+try 3
+with 8
+once 1
+param ReferenceError
+self TypeError
+thenable
+order 12345678
+[{"value":1,"done":false},{"done":true},{"value":4,"done":true}]

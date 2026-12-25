@@ -1,8 +1,10 @@
 //! The child process that runs the tests.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::path::Path;
+use std::rc::Rc;
 
 use pwjs::{Error, ErrorKind, Runtime};
 
@@ -51,11 +53,18 @@ fn run_test(
 ) -> Outcome {
     let metadata = Metadata::parse(source);
     let mut runtime = Runtime::new();
-    runtime.define_print("print", |_| {});
+    // Asynchronous tests report how they ended this way.
+    let printed = Rc::new(RefCell::new(None));
+    let sink = printed.clone();
+    runtime.define_print("print", move |line| {
+        sink.borrow_mut().get_or_insert_with(|| line.to_owned());
+    });
     runtime.define_test_functions();
     runtime.eval(HOST).expect("the host script is valid");
     if !metadata.has_flag("raw") {
+        let is_async = metadata.has_flag("async");
         let standard = ["assert.js", "sta.js"].into_iter();
+        let standard = standard.chain(is_async.then_some("doneprintHandle.js"));
         for name in standard.chain(metadata.includes.iter().map(String::as_str)) {
             let script = harness.entry(name.to_owned()).or_insert_with(|| {
                 std::fs::read_to_string(root.join("harness").join(name)).unwrap_or_default()
@@ -74,24 +83,45 @@ fn run_test(
     } else {
         runtime.eval(source)
     };
-    judge(&metadata, result.err())
+    let error = result.err();
+    if error.is_none() && metadata.has_flag("async") {
+        return match printed.borrow().as_deref() {
+            Some("Test262:AsyncTestComplete") => Outcome::Passed,
+            Some(line) => {
+                let message = line.trim_start_matches("Test262:AsyncTestFailure:");
+                match message.split_once(": ") {
+                    Some((_, name)) if is_missing(name) => {
+                        Outcome::Unsupported(format!("global {name}"))
+                    }
+                    _ => Outcome::Failed(message.to_owned()),
+                }
+            }
+            None => Outcome::Failed("the test never called `$DONE`".to_owned()),
+        };
+    }
+    judge(&metadata, error)
 }
 
 /// The globals of the standard that pwjs does not have yet. Remove them from here
 /// once they exist.
-const MISSING_GLOBALS: [&str; 11] = [
-    "AggregateError",
+const MISSING_GLOBALS: [&str; 9] = [
     "ArrayBuffer",
     "DataView",
     "Float64Array",
     "Int32Array",
     "Int8Array",
-    "Promise",
     "Proxy",
     "Reflect",
     "RegExp",
     "Uint8Array",
 ];
+
+/// Whether an error message is about one of [`MISSING_GLOBALS`].
+fn is_missing(message: &str) -> bool {
+    let name = message.strip_prefix('`');
+    let name = name.and_then(|name| name.strip_suffix("` is not defined"));
+    name.is_some_and(|name| MISSING_GLOBALS.contains(&name))
+}
 
 /// Returns the name if a test ended because one of [`MISSING_GLOBALS`] is missing.
 fn missing_global(err: &Error) -> Option<&'static str> {

@@ -78,6 +78,7 @@ impl Display for Stmt<'_> {
                 f.write_str(match for_.kind {
                     ForInKind::In => "(for-in ",
                     ForInKind::Of => "(for-of ",
+                    ForInKind::AwaitOf => "(for-await-of ",
                 })?;
                 match for_.head {
                     ForInHead::Var(decl) => decl.fmt(f)?,
@@ -160,12 +161,18 @@ impl Display for VarDecl<'_> {
 
 impl Display for Function<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self.flow {
+            Flow::Normal => "(",
+            Flow::Generator => "(*",
+            Flow::Async => "(async ",
+            Flow::AsyncGenerator => "(async *",
+        })?;
         match self.kind {
-            FunctionKind::Normal => write!(f, "(function {} (", Optional(self.name))?,
-            FunctionKind::Arrow => f.write_str("(=> (")?,
-            FunctionKind::Method => f.write_str("(method (")?,
+            FunctionKind::Normal => write!(f, "function {} (", Optional(self.name))?,
+            FunctionKind::Arrow => f.write_str("=> (")?,
+            FunctionKind::Method => f.write_str("method (")?,
             FunctionKind::Constructor | FunctionKind::DerivedConstructor => {
-                f.write_str("(constructor (")?;
+                f.write_str("constructor (")?;
             }
         }
         let items = self.params.items.iter().map(ToString::to_string);
@@ -349,6 +356,12 @@ fn fmt_unchained(expr: &Expr<'_>, f: &mut Formatter<'_>) -> fmt::Result {
             f.write_char(')')
         }
         ExprKind::NewTarget => f.write_str("new.target"),
+        ExprKind::Yield { value, delegates } => {
+            f.write_str(if delegates { "(yield*" } else { "(yield" })?;
+            spaced(f, value)?;
+            f.write_char(')')
+        }
+        ExprKind::Await(value) => write!(f, "(await {value})"),
         ExprKind::Template(template) => {
             f.write_str("(template")?;
             for (i, part) in template.parts.iter().enumerate() {

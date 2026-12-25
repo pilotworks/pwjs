@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use pwjs_bytecode::{CodeBlock, CompileErrorKind, EvalSite, Op, compile_eval, compile_script};
 use pwjs_gc::Gc;
-use pwjs_syntax::ast::Rules;
+use pwjs_syntax::ast::{Flow, Rules};
 use pwjs_syntax::scope::{OuterScope, ScopeKind, analyze_eval, analyze_scopes};
 use pwjs_syntax::{
     Arena, ParseError, ParseErrorKind, parse_eval, parse_function_expression, parse_script,
@@ -15,11 +15,11 @@ use crate::cells::{Environment, JsString};
 use crate::code::Source;
 use crate::convert::to_boolean;
 use crate::error::{ErrorKind, Throw};
-use crate::object::{Function, Object, ObjectKind};
+use crate::object::{Function, NativeFunction, Object, ObjectKind};
 use crate::property::{Attributes, PropertyKey};
 use crate::stack::Frame;
 use crate::value::Value;
-use crate::vm::Vm;
+use crate::vm::{Proto, Vm};
 
 /// Why some code cannot run.
 enum Failure {
@@ -88,6 +88,24 @@ impl Vm {
         let structure = self.root_structure(Some(self.function_prototype));
         let function = ObjectKind::Function(Function::new(code, env));
         Ok(self.alloc(Object::new(structure, function)))
+    }
+
+    /// Defines the constructor for generator functions and the like, which is not global.
+    pub(crate) fn install_function_class(&mut self, prototype: Gc<Object>, name: &str, flow: Flow) {
+        let function = self.new_native(NativeFunction {
+            name: name.to_owned(),
+            length: 1,
+            is_constructor: true,
+            call: Box::new(move |vm, this, args| create_function(vm, this, args, flow)),
+        });
+        let key = self.key_from_str("Function");
+        let base = self.own_property(self.global_object, key);
+        let base = base.expect("`Function` exists").value.downcast();
+        self.set_prototype(function, base);
+        let value = Value::from_cell(prototype);
+        self.define(function, self.names.prototype, value, Attributes::NONE);
+        let (key, value) = (self.names.constructor, Value::from_cell(function));
+        self.define(prototype, key, value, Attributes::CONFIGURABLE);
     }
 
     /// Defines the global functions that test262 expects from its host: `evalScript` runs a
@@ -232,6 +250,17 @@ pub(crate) fn eval(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
 
 /// <https://tc39.es/ecma262/#sec-createdynamicfunction>
 pub(crate) fn function_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    create_function(vm, this, args, Flow::Normal)
+}
+
+fn create_function(vm: &mut Vm, this: Value, args: &[Value], flow: Flow) -> Result {
+    let (start, proto) = match flow {
+        Flow::Normal => ("function", None),
+        Flow::Generator => ("function*", Some(Proto::GeneratorFunction)),
+        Flow::Async => ("async function", Some(Proto::AsyncFunction)),
+        Flow::AsyncGenerator => ("async function*", Some(Proto::AsyncGeneratorFunction)),
+    };
+    let default = proto.map_or(vm.function_prototype, |proto| vm.proto(proto));
     let new_target = vm.take_new_target(this);
     let mut params = String::new();
     let (body, param_args) = args.split_last().unzip();
@@ -245,11 +274,11 @@ pub(crate) fn function_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> 
         Some(body) => vm.to_js_string(*body)?.to_string_lossy(),
         None => String::new(),
     };
-    let text = format!("function anonymous({params}\n) {{\n{body}\n}}");
+    let text = format!("{start} anonymous({params}\n) {{\n{body}\n}}");
     // Each part has to be valid by itself, so that neither can end the other.
     let parts = [
-        format!("function anonymous({params}\n) {{\n}}"),
-        format!("function anonymous(\n) {{\n{body}\n}}"),
+        format!("{start} anonymous({params}\n) {{\n}}"),
+        format!("{start} anonymous(\n) {{\n{body}\n}}"),
     ];
     let compile = || -> std::result::Result<CodeBlock, Failure> {
         for part in &parts {
@@ -274,7 +303,7 @@ pub(crate) fn function_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> 
     if let Some(function) = object.as_function() {
         function.name.set(Some(name));
     }
-    let prototype = vm.prototype_for(new_target, vm.function_prototype)?;
+    let prototype = vm.prototype_for(new_target, default)?;
     vm.set_prototype(object, Some(prototype));
     Ok(function)
 }

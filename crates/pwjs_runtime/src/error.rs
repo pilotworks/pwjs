@@ -41,6 +41,7 @@ pub enum ErrorKind {
     SyntaxError,
     TypeError,
     URIError,
+    AggregateError,
     /// The script threw a value that is not an error object. `message` is the
     /// value as a string.
     Exception,
@@ -69,6 +70,7 @@ impl ErrorKind {
             Self::SyntaxError => "SyntaxError",
             Self::TypeError => "TypeError",
             Self::URIError => "URIError",
+            Self::AggregateError => "AggregateError",
             Self::Exception => "uncaught exception",
             Self::Unsupported => "not supported yet",
         }

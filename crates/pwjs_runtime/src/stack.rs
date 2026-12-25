@@ -142,6 +142,46 @@ impl Stack {
 }
 
 impl Stack {
+    /// Creates a frame with the contents that [`Frame::all_values`] returned before. The
+    /// frame belongs to native code.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::push`], and the other arguments must be from a frame of `code`.
+    pub unsafe fn push_saved(
+        &self,
+        at: NonNull<u64>,
+        (function, code): (Gc<Object>, Gc<Code>),
+        this: Value,
+        argument_count: u32,
+        values: &[Value],
+        caller: Option<Frame>,
+    ) -> Option<Frame> {
+        // SAFETY: both point into the stack, or right after it.
+        let used = unsafe { at.offset_from(self.bottom()) } as usize;
+        if used + HEADER_WORDS + values.len() > self.words.len() {
+            return None;
+        }
+        // SAFETY: that is in bounds, as just checked.
+        let frame = Frame(unsafe { at.add(HEADER_WORDS) });
+        let caller = caller.map_or(0, |frame| frame.0.as_ptr().expose_provenance());
+        // SAFETY: the header and all values are in bounds, and the values are not on the
+        // stack.
+        unsafe {
+            frame.set_header(ARGUMENT_COUNT, u64::from(argument_count) | FROM_NATIVE);
+            frame.set_value(NEW_TARGET, Value::UNDEFINED);
+            frame.set_value(THIS, this);
+            frame.set_value(CALLEE, Value::from_cell(function));
+            frame.set_value(CODE, Value::from_cell(code));
+            frame.set_header(RETURN, 0);
+            frame.set_header(CALLER, caller as u64);
+            frame.set_header(SAVED_PC, 0);
+            let first = frame.0.cast::<Value>();
+            first.copy_from_nonoverlapping(NonNull::from(values).cast(), values.len());
+        }
+        Some(frame)
+    }
+
     /// Traces all frames below `top`.
     ///
     /// Registers hold values, and the headers either values or numbers that do
@@ -223,6 +263,20 @@ impl Frame {
         unsafe {
             let first = self.0.cast::<Value>().add(first as usize);
             std::slice::from_raw_parts(first.as_ptr(), count as usize)
+        }
+    }
+
+    /// Returns the registers and the arguments beyond the parameters.
+    ///
+    /// # Safety
+    ///
+    /// The frame must be on the stack. The values must not change while the result is in
+    /// use.
+    pub unsafe fn all_values<'a>(self) -> &'a [Value] {
+        // SAFETY: everything up to the end of the frame is initialized.
+        unsafe {
+            let count = self.end().offset_from(self.0) as usize;
+            std::slice::from_raw_parts(self.0.cast::<Value>().as_ptr(), count)
         }
     }
 

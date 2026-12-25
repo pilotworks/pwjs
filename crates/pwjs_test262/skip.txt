@@ -5,24 +5,20 @@
 path test/intl402: Intl is deferred, see D-09
 path test/staging: not part of the standard yet
 
-flag async: needs Promise, M5
 flag module: M6
 
-feature AggregateError: comes with Promise, M5
 feature ArrayBuffer: M6
 feature Atomics: M6
 feature DataView: M6
 feature Float16Array: M6
 feature FinalizationRegistry: M6
 feature Intl.Era-monthcode: Intl is deferred, see D-09
-feature Promise: M5
 feature Proxy: M6
 feature Reflect: M6
 feature Reflect.construct: M6
 feature Reflect.set: M6
 feature Reflect.setPrototypeOf: M6
 feature SharedArrayBuffer: M6
-feature Symbol.asyncIterator: M5
 feature Symbol.match: M6
 feature Symbol.matchAll: M6
 feature Symbol.replace: M6
@@ -31,8 +27,7 @@ feature Symbol.split: M6
 feature Temporal: after M6
 feature TypedArray: M6
 feature WeakRef: M6
-feature async-functions: M5
-feature async-iteration: M5
+feature await-dictionary: not part of the standard yet
 feature cross-realm: only one realm per runtime so far
 feature decorators: not scheduled
 feature error-stack-accessor: not part of the standard yet
@@ -41,26 +36,21 @@ feature iterator-chunking: not part of the standard yet
 feature iterator-includes: not part of the standard yet
 feature joint-iteration: not part of the standard yet
 feature explicit-resource-management: after M6
-feature generators: M5
 feature resizable-arraybuffer: M6
 feature tail-call-optimization: not decided, see parity.md
 feature top-level-await: M6
 
 # Builtins that do not exist yet
 path test/built-ins/AbstractModuleSource/: after M6
-path test/built-ins/AggregateError/: comes with Promise, M5
 path test/built-ins/Array/fromAsync/: after M6
 path test/built-ins/ArrayBuffer/: M6
-path test/built-ins/Async: M5
 path test/built-ins/Atomics/: M6
 path test/built-ins/DataView/: M6
 path test/built-ins/DisposableStack/: after M6
 path test/built-ins/Error/isError/: after M6
 path test/built-ins/FinalizationRegistry/: M6
-path test/built-ins/Generator: M5
 path test/built-ins/Math/f16round/: M6
 path test/built-ins/Math/sumPrecise/: after M6
-path test/built-ins/Promise/: M5
 path test/built-ins/Proxy/: M6
 path test/built-ins/Reflect/: M6
 path test/built-ins/RegExp: M6

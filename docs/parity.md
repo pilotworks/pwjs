@@ -36,8 +36,8 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | BigInt | M4 | 🟡 | test262 passes, apart from tests that need later features |
 | `with`, direct `eval` | M4 | 🟡 | test262 passes, apart from tests that need later features |
 | Annex B | M4 | 🟡 | test262 passes, apart from `document.all` and tests that need later features |
-| Generators | M5 | ⬜ | |
-| `async`/`await`, async generators | M5 | ⬜ | |
+| Generators | M5 | 🟡 | test262 passes, apart from tests that need later features |
+| `async`/`await`, async generators | M5 | 🟡 | test262 passes, apart from tests that need later features |
 | ES modules, `import()`, top-level `await` | M6 | ⬜ | |
 | Import attributes, JSON modules | M6 | ⬜ | |
 
@@ -47,7 +47,7 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 |---|---|---|---|
 | `Object`, `Function` | M2–M4 | 🟡 | complete; test262 passes, apart from tests that need later features |
 | `Array` | M2–M4 | 🟡 | complete; test262 passes, apart from tests that need later features |
-| `Error` and its subclasses, `cause` | M3 | 🟡 | `AggregateError` comes with `Promise`, M5 |
+| `Error` and its subclasses, `cause` | M3 | 🟡 | complete; test262 passes, apart from tests that need later features |
 | `Symbol` | M4 | 🟡 | complete, but nothing uses the symbols for RegExp and async iteration yet |
 | `String` | M4 | 🟡 | the methods that create regular expressions need M6. `localeCompare` uses a simple order of its own, as there is no `Intl` |
 | `Number`, `Math` | M4 | 🟡 | complete. `toLocaleString` always uses the English format |
@@ -57,7 +57,7 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | `Object.groupBy`, `Map.groupBy` | M4 | ✅ | |
 | Iterator helpers | M4 | 🟡 | complete, with `Iterator.concat`; test262 passes, apart from tests that need later features |
 | `Set` operations | M4 | 🟡 | complete; test262 passes, apart from tests that need later features |
-| `Promise` | M5 | ⬜ | including `withResolvers`, `try` |
+| `Promise` | M5 | 🟡 | complete, including `withResolvers`, `try` and `AggregateError`; test262 passes, apart from tests that need later features |
 | `RegExp` | M6 | ⬜ | `v` flag, named groups, lookbehind |
 | `RegExp.escape`, pattern modifiers | M6 | ⬜ | ES2025 |
 | `Proxy`, `Reflect` | M6 | ⬜ | |

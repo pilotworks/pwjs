@@ -780,7 +780,7 @@ fn error_positions() {
 
 #[test]
 fn unsupported_features_are_not_js_errors() {
-    assert_errors(ErrorKind::Unsupported, &["/a/", "function* f() {}"]);
+    assert_errors(ErrorKind::Unsupported, &["/a/", "import('a')"]);
 }
 
 #[test]

@@ -8,7 +8,7 @@ use pwjs_bytecode::{
     CodeBlock, CodeKind, Constant, EvalSite, Handler, Op, Operand, TemplateStrings,
 };
 use pwjs_gc::Gc;
-use pwjs_syntax::ast::FunctionKind;
+use pwjs_syntax::ast::{Flow, FunctionKind};
 use pwjs_syntax::is_line_terminator;
 
 use crate::bigints::parse_literal;
@@ -61,6 +61,7 @@ pub(crate) struct Code {
     pub name: String,
     /// `None` for scripts.
     pub kind: Option<FunctionKind>,
+    pub flow: Flow,
     pub strict: bool,
     /// See `CodeBlock::strict_parts`.
     strict_parts: Box<[(u32, u32)]>,
@@ -96,6 +97,11 @@ pub(crate) struct TemplateSite {
 }
 
 impl Code {
+    /// Whether `new` accepts the function.
+    pub fn is_constructor(&self) -> bool {
+        self.flow == Flow::Normal && self.kind.is_some_and(FunctionKind::is_constructor)
+    }
+
     /// Whether the instruction at `pc` is strict code.
     #[inline(always)]
     pub fn is_strict_at(&self, pc: u32) -> bool {
@@ -174,6 +180,7 @@ impl Vm {
         self.alloc(Code {
             name: block.name,
             kind,
+            flow: block.flow,
             strict: block.strict,
             strict_parts: block.strict_parts.into(),
             params: block.params,

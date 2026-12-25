@@ -57,6 +57,11 @@ pub enum ParseErrorKind {
     NewTargetOutsideFunction,
     ArgumentsInInitializer,
     AwaitInStaticBlock,
+    /// `yield` or `await` as a name, where it is a keyword.
+    ReservedInFlow,
+    /// `yield` or `await` in a list of parameters.
+    SuspendInParams,
+    ForAwaitOutsideAsync,
     DuplicateConstructor,
     InvalidConstructor,
     InvalidMemberName,
@@ -127,6 +132,9 @@ impl fmt::Display for ParseError {
             ArgumentsInInitializer => {
                 "`arguments` is not allowed in a field or static block of a class"
             }
+            ReservedInFlow => "`yield` and `await` are not names in this kind of function",
+            SuspendInParams => "`yield` and `await` are not allowed in parameters",
+            ForAwaitOutsideAsync => "`for await` outside an async function",
             AwaitInStaticBlock => "`await` is not allowed in a static block",
             DuplicateConstructor => "a class can only have one constructor",
             InvalidConstructor => {
@@ -222,13 +230,23 @@ struct Parser<'a> {
     /// Where the `...` elements start that have a comma after them. That is fine
     /// in a literal, but not in a pattern.
     rest_with_comma: Vec<u32>,
+    /// Where the last `yield` or `await` expression of the current function started, and
+    /// the last use of `await` as a name. Neither can be in the parameters of an arrow
+    /// function, which are read as an expression first.
+    last_suspend: Option<u32>,
+    last_await_name: Option<u32>,
+    /// Where `async (` turned out to be a call.
+    async_calls: HashSet<u32>,
     context: Context<'a>,
 }
 
 /// State that every function starts afresh.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Context<'a> {
     strict: bool,
+    /// Decides whether `yield` and `await` are keywords.
+    flow: Flow,
+    in_params: bool,
     in_function: bool,
     loops: u32,
     switches: u32,
@@ -255,6 +273,7 @@ impl Rules {
     }
 }
 
+#[derive(Clone)]
 struct Label<'a> {
     name: &'a str,
     is_loop: bool,
@@ -272,6 +291,9 @@ impl<'a> Parser<'a> {
             prev_end: 0,
             pattern_only: None,
             rest_with_comma: Vec::new(),
+            last_suspend: None,
+            last_await_name: None,
+            async_calls: HashSet::new(),
             context: Context::default(),
         })
     }
@@ -404,7 +426,24 @@ impl<'a> Parser<'a> {
         if self.context.rules.no_await && ident.name == "await" {
             return Err(error_at(ident.span, ParseErrorKind::AwaitInStaticBlock));
         }
+        self.check_flow_name(ident)?;
         Ok(ident)
+    }
+
+    fn check_flow_name(&mut self, ident: Ident<'a>) -> Result<()> {
+        let flow = self.context.flow;
+        let is_reserved = match ident.name {
+            "yield" => flow.is_generator(),
+            "await" => {
+                self.last_await_name = Some(ident.span.start);
+                flow.is_async()
+            }
+            _ => false,
+        };
+        if is_reserved {
+            return Err(error_at(ident.span, ParseErrorKind::ReservedInFlow));
+        }
+        Ok(())
     }
 
     /// Checks a name that refers to a variable.
@@ -722,6 +761,9 @@ impl<'a> Parser<'a> {
                 self.advance()?;
                 self.parse_lexical_declaration(VarKind::Const)?
             }
+            T::Identifier if self.at_async_function()? => {
+                StmtKind::Function(self.nested(|p| p.parse_function(true))?)
+            }
             T::Identifier if self.at_let_declaration()? => {
                 self.advance()?;
                 self.parse_lexical_declaration(VarKind::Let)?
@@ -736,6 +778,14 @@ impl<'a> Parser<'a> {
             kind,
             span: self.span_from(start),
         })
+    }
+
+    fn at_async_function(&self) -> Result<bool> {
+        if !self.at_word("async") {
+            return Ok(false);
+        }
+        let next = self.peek()?;
+        Ok(next.kind == T::Function && !next.newline_before)
     }
 
     /// `let` is also a valid identifier in sloppy mode.
@@ -803,6 +853,9 @@ impl<'a> Parser<'a> {
         // expression.
         if self.at_word("let") && self.peek()?.kind == T::LBracket {
             return Err(self.unexpected(None));
+        }
+        if self.at_async_function()? {
+            return Err(self.error(ParseErrorKind::FunctionInStatementPosition));
         }
         let start = self.current.span.start;
         if !self.at(T::Identifier) {
@@ -1021,6 +1074,10 @@ impl<'a> Parser<'a> {
     fn parse_function_statement(&mut self) -> Result<Stmt<'a>> {
         let start = self.current.span.start;
         let function = self.nested(|p| p.parse_function(true))?;
+        if function.flow != Flow::Normal {
+            let kind = ParseErrorKind::FunctionInStatementPosition;
+            return Err(error_at(function.span, kind));
+        }
         let kind = StmtKind::Function(function);
         let span = self.span_from(start);
         Ok(Stmt { kind, span })
@@ -1058,8 +1115,13 @@ impl<'a> Parser<'a> {
 
     fn parse_for(&mut self) -> Result<StmtKind<'a>> {
         self.advance()?;
-        if self.at_word("await") {
-            return Err(self.unsupported("for await"));
+        let is_await = self.at_word("await");
+        if is_await {
+            if !self.context.flow.is_async() {
+                return Err(self.error(ParseErrorKind::ForAwaitOutsideAsync));
+            }
+            self.note_suspend()?;
+            self.advance()?;
         }
         self.expect(T::LParen, "`(`")?;
 
@@ -1068,12 +1130,20 @@ impl<'a> Parser<'a> {
         self.context.no_in = false;
         let init = init?;
         if let Some(init) = &init {
-            if self.at(T::In) {
+            if self.at(T::In) && !is_await {
                 return self.parse_for_in(init, ForInKind::In);
             }
             if self.at_word("of") {
-                return self.parse_for_in(init, ForInKind::Of);
+                let kind = if is_await {
+                    ForInKind::AwaitOf
+                } else {
+                    ForInKind::Of
+                };
+                return self.parse_for_in(init, kind);
             }
+        }
+        if is_await {
+            return Err(self.unexpected(Some("`of`")));
         }
         self.reject_pattern_only()?;
         if let Some(ForInit::Var(decl)) = &init {
@@ -1135,7 +1205,7 @@ impl<'a> Parser<'a> {
         self.advance()?;
         let object = match kind {
             ForInKind::In => self.parse_expression()?,
-            ForInKind::Of => self.parse_assignment()?,
+            ForInKind::Of | ForInKind::AwaitOf => self.parse_assignment()?,
         };
         self.expect(T::RParen, "`)`")?;
         let body = self.parse_loop_body()?;
@@ -1250,22 +1320,29 @@ impl<'a> Parser<'a> {
 
     // Functions
 
+    /// Parses from `function`, or `async` in front of it.
     fn parse_function(&mut self, is_declaration: bool) -> Result<&'a Function<'a>> {
-        let start = self.advance()?.span.start;
-        if self.at(T::Star) {
-            return Err(self.unsupported("generators"));
+        let start = self.current.span.start;
+        let is_async = !self.at(T::Function);
+        if is_async {
+            self.advance()?;
         }
-        let rules = self.context.rules;
-        // The name of an expression belongs to the function itself.
-        self.context.rules.no_await &= is_declaration;
+        self.advance()?;
+        let flow = Flow::new(is_async, self.eat(T::Star)?);
+        let (rules, outer_flow) = (self.context.rules, self.context.flow);
+        if !is_declaration {
+            // The name of an expression belongs to the function itself.
+            self.context.rules.no_await = false;
+            self.context.flow = flow;
+        }
         let name = if is_declaration || self.at(T::Identifier) {
             Some(self.parse_binding()?)
         } else {
             None
         };
-        self.context.rules = rules;
+        (self.context.rules, self.context.flow) = (rules, outer_flow);
 
-        self.parse_function_rest(start, FunctionKind::Normal, name)
+        self.parse_function_rest(start, FunctionKind::Normal, flow, name)
     }
 
     /// Parses from the parameters on. `start` is where the function starts.
@@ -1273,10 +1350,14 @@ impl<'a> Parser<'a> {
         &mut self,
         start: u32,
         kind: FunctionKind,
+        flow: Flow,
         name: Option<Ident<'a>>,
     ) -> Result<&'a Function<'a>> {
         // These hold for the parameters too.
         let rules = std::mem::replace(&mut self.context.rules, Rules::of_function(kind));
+        let outer_flow = std::mem::replace(&mut self.context.flow, flow);
+        let in_params = std::mem::replace(&mut self.context.in_params, true);
+        let suspends = (self.last_suspend, self.last_await_name);
         self.expect(T::LParen, "`(`")?;
         let mut items = Vec::new();
         let mut rest = None;
@@ -1297,8 +1378,11 @@ impl<'a> Parser<'a> {
         let items = self.arena.alloc_slice(&items);
         let params = Params { items, rest };
 
-        let (body, strict) = self.parse_function_block(&params)?;
+        let (body, strict) = self.parse_function_block(&params, flow)?;
         self.context.rules = rules;
+        self.context.flow = outer_flow;
+        self.context.in_params = in_params;
+        (self.last_suspend, self.last_await_name) = suspends;
         if strict && let Some(name) = name {
             // The body may have turned strict mode on after this was read.
             check_strict_binding(name)?;
@@ -1306,6 +1390,7 @@ impl<'a> Parser<'a> {
         check_params(&params, strict, kind != FunctionKind::Normal)?;
         Ok(self.arena.alloc(Function {
             kind,
+            flow,
             name,
             params,
             body,
@@ -1315,10 +1400,14 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses a braced function body. Returns it with whether it is strict.
-    fn parse_function_block(&mut self, params: &Params<'a>) -> Result<(FunctionBody<'a>, bool)> {
+    fn parse_function_block(
+        &mut self,
+        params: &Params<'a>,
+        flow: Flow,
+    ) -> Result<(FunctionBody<'a>, bool)> {
         self.expect(T::LBrace, "`{`")?;
         let complex_params = !params.is_simple();
-        let (body, strict) = self.in_function_context(|p| {
+        let (body, strict) = self.in_function_context(flow, |p| {
             p.context.complex_params = complex_params;
             let body = p.parse_body(T::RBrace)?;
             Ok((FunctionBody::Block(body), p.context.strict))
@@ -1327,10 +1416,15 @@ impl<'a> Parser<'a> {
         Ok((body, strict))
     }
 
-    fn in_function_context<R>(&mut self, parse: impl FnOnce(&mut Self) -> Result<R>) -> Result<R> {
+    fn in_function_context<R>(
+        &mut self,
+        flow: Flow,
+        parse: impl FnOnce(&mut Self) -> Result<R>,
+    ) -> Result<R> {
         let context = Context {
             strict: self.context.strict,
             in_function: true,
+            flow,
             rules: Rules {
                 no_await: false,
                 ..self.context.rules
@@ -1338,7 +1432,9 @@ impl<'a> Parser<'a> {
             ..Context::default()
         };
         let outer = std::mem::replace(&mut self.context, context);
+        let suspends = (self.last_suspend, self.last_await_name);
         let result = parse(self);
+        (self.last_suspend, self.last_await_name) = suspends;
         self.context = outer;
         result
     }
@@ -1439,6 +1535,7 @@ impl<'a> Parser<'a> {
         };
         Ok(self.arena.alloc(Function {
             kind: FunctionKind::Method,
+            flow: Flow::Normal,
             name: None,
             params,
             body: FunctionBody::Block(self.arena.alloc_slice(&body)),
@@ -1480,13 +1577,13 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
+        let mut flow = Flow::Normal;
         if kind == MethodKind::Method {
-            if self.at_modifier("async")? && !self.peek()?.newline_before {
-                return Err(self.unsupported("async functions"));
+            let is_async = self.at_modifier("async")? && !self.peek()?.newline_before;
+            if is_async {
+                self.advance()?;
             }
-            if self.at(T::Star) {
-                return Err(self.unsupported("generators"));
-            }
+            flow = Flow::new(is_async, self.eat(T::Star)?);
         }
 
         let key_span = self.current.span;
@@ -1511,7 +1608,7 @@ impl<'a> Parser<'a> {
             return Err(error_at(key_span, ParseErrorKind::InvalidMemberName));
         }
         if is_named("constructor") && !(is_static && is_method) {
-            if !is_method || kind != MethodKind::Method {
+            if !is_method || kind != MethodKind::Method || flow != Flow::Normal {
                 return Err(error_at(key_span, ParseErrorKind::InvalidConstructor));
             }
             let kind = if is_derived {
@@ -1519,12 +1616,13 @@ impl<'a> Parser<'a> {
             } else {
                 FunctionKind::Constructor
             };
-            let function = self.parse_function_rest(start.start, kind, None)?;
+            let function = self.parse_function_rest(start.start, kind, flow, None)?;
             return Ok(ClassMemberKind::Constructor(function));
         }
 
-        if is_method || kind != MethodKind::Method {
-            let function = self.parse_function_rest(start.start, FunctionKind::Method, None)?;
+        if is_method || kind != MethodKind::Method || flow != Flow::Normal {
+            let method = FunctionKind::Method;
+            let function = self.parse_function_rest(start.start, method, flow, None)?;
             check_accessor(kind, function)?;
             return Ok(ClassMemberKind::Method {
                 kind,
@@ -1558,15 +1656,20 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses from the `=>`. `head` is what was read as an expression before it.
-    fn parse_arrow_function(&mut self, head: Expr<'a>) -> Result<Expr<'a>> {
+    /// `start` is where the function starts, which is before the head for `async`.
+    fn parse_arrow_function(&mut self, head: Expr<'a>, flow: Flow, start: u32) -> Result<Expr<'a>> {
         self.pattern_only = None;
+        let is_in_head = |position: Option<u32>| position.is_some_and(|p| p >= head.span.start);
+        if is_in_head(self.last_suspend) || (flow.is_async() && is_in_head(self.last_await_name)) {
+            return Err(error_at(head.span, ParseErrorKind::SuspendInParams));
+        }
         let params = self.arrow_params(head)?;
         self.advance()?;
         let (body, strict) = if self.at(T::LBrace) {
-            self.parse_function_block(&params)?
+            self.parse_function_block(&params, flow)?
         } else {
             let no_in = self.context.no_in;
-            self.in_function_context(|p| {
+            self.in_function_context(flow, |p| {
                 p.context.no_in = no_in;
                 let body = p.parse_assignment()?;
                 Ok((FunctionBody::Expr(body), p.context.strict))
@@ -1575,13 +1678,14 @@ impl<'a> Parser<'a> {
         check_params(&params, strict, true)?;
         let function = self.arena.alloc(Function {
             kind: FunctionKind::Arrow,
+            flow,
             name: None,
             params,
             body,
             strict,
-            span: self.span_from(head.span.start),
+            span: self.span_from(start),
         });
-        Ok(self.expr(head.span.start, ExprKind::Function(function)))
+        Ok(self.expr(start, ExprKind::Function(function)))
     }
 
     /// Reinterprets an expression as arrow function parameters.
@@ -1658,19 +1762,20 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_assignment_inner(&mut self) -> Result<Expr<'a>> {
-        if self.at_word("async") {
-            let next = self.peek()?;
-            if matches!(next.kind, T::Function | T::Identifier) && !next.newline_before {
-                return Err(self.unsupported("async functions"));
-            }
+        if self.context.flow.is_generator() && self.at_word("yield") {
+            return self.parse_yield();
+        }
+        if self.at_word("async")
+            && let Some(function) = self.parse_async_arrow()?
+        {
+            return Ok(function);
         }
         let start = self.current.span.start;
         let left = self.parse_conditional()?;
         if self.at(T::Arrow) && !self.current.newline_before {
             return match left.kind {
-                ExprKind::Ident(_) | ExprKind::Paren(_) => self.parse_arrow_function(left),
-                ExprKind::Call { callee, .. } if callee.kind == ExprKind::Ident("async") => {
-                    Err(self.unsupported("async functions"))
+                ExprKind::Ident(_) | ExprKind::Paren(_) => {
+                    self.parse_arrow_function(left, Flow::Normal, start)
                 }
                 _ => Err(self.unexpected(None)),
             };
@@ -1723,6 +1828,109 @@ impl<'a> Parser<'a> {
         let value = self.parse_assignment()?;
         let value = self.arena.alloc(value);
         Ok(self.expr(start, ExprKind::Assign { op, target, value }))
+    }
+
+    /// Parses from `async`. Returns `None`, without having read anything, if this is not an
+    /// arrow function.
+    #[inline(never)]
+    fn parse_async_arrow(&mut self) -> Result<Option<Expr<'a>>> {
+        let start = self.current.span.start;
+        let next = self.peek()?;
+        if next.newline_before {
+            return Ok(None);
+        }
+        if next.kind == T::Identifier {
+            let mut lexer = self.lexer.clone();
+            lexer.next_token()?;
+            if lexer.next_token()?.kind != T::Arrow {
+                // Such as `for await (async of a)`.
+                return Ok(None);
+            }
+            self.advance()?;
+            let ident = self.parse_identifier()?;
+            if !self.at(T::Arrow) || self.current.newline_before {
+                return Err(self.unexpected(Some("`=>`")));
+            }
+            let (kind, span) = (ExprKind::Ident(ident.name), ident.span);
+            let head = Expr { kind, span };
+            return self
+                .parse_arrow_function(head, Flow::Async, start)
+                .map(Some);
+        }
+        if next.kind != T::LParen || self.async_calls.contains(&start) {
+            return Ok(None);
+        }
+        // Either parameters or the arguments of a function called `async`. Remembering the
+        // latter keeps nested calls from being read over and over.
+        let lexer = self.lexer.clone();
+        let current = self.current.clone();
+        let context = self.context.clone();
+        let (prev_end, commas) = (self.prev_end, self.rest_with_comma.len());
+        let pattern_only = self.pattern_only.clone();
+        let suspends = (self.last_suspend, self.last_await_name);
+        self.advance()?;
+        if let Ok(head) = self.with_in(Self::parse_paren)
+            && self.at(T::Arrow)
+            && !self.current.newline_before
+        {
+            return self
+                .parse_arrow_function(head, Flow::Async, start)
+                .map(Some);
+        }
+        (self.lexer, self.current, self.context) = (lexer, current, context);
+        (self.prev_end, self.pattern_only) = (prev_end, pattern_only);
+        (self.last_suspend, self.last_await_name) = suspends;
+        self.rest_with_comma.truncate(commas);
+        self.async_calls.insert(start);
+        Ok(None)
+    }
+
+    /// Checks whether a `yield` or `await` at the current token is allowed.
+    fn note_suspend(&mut self) -> Result<()> {
+        if self.context.in_params {
+            return Err(self.error(ParseErrorKind::SuspendInParams));
+        }
+        self.last_suspend = Some(self.current.span.start);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn parse_yield(&mut self) -> Result<Expr<'a>> {
+        self.note_suspend()?;
+        let start = self.advance()?.span.start;
+        let mut delegates = false;
+        let mut value = None;
+        let is_end = matches!(
+            self.current.kind,
+            T::RParen
+                | T::RBracket
+                | T::RBrace
+                | T::Comma
+                | T::Semicolon
+                | T::Colon
+                | T::In
+                | T::Eof
+        );
+        if !self.current.newline_before && !is_end {
+            delegates = self.eat(T::Star)?;
+            let expr = self.parse_assignment()?;
+            value = Some(self.arena.alloc(expr));
+        }
+        Ok(self.expr(start, ExprKind::Yield { value, delegates }))
+    }
+
+    #[inline(never)]
+    fn parse_await(&mut self) -> Result<Expr<'a>> {
+        self.note_suspend()?;
+        let start = self.advance()?.span.start;
+        let operand_is_unary = is_unary_operator(self.current.kind);
+        let operand = self.nested(Self::parse_unary)?;
+        if !operand_is_unary && matches!(operand.kind, ExprKind::Binary { .. }) {
+            let span = self.span_from(start);
+            return Err(error_at(span, ParseErrorKind::UnaryBeforeExponent));
+        }
+        let operand = self.arena.alloc(operand);
+        Ok(self.expr(start, ExprKind::Await(operand)))
     }
 
     fn assignment_target(&self, expr: Expr<'a>) -> Result<Target<'a>> {
@@ -1856,6 +2064,9 @@ impl<'a> Parser<'a> {
             T::Minus => UnaryOp::Minus,
             T::Tilde => UnaryOp::BitNot,
             T::Bang => UnaryOp::Not,
+            _ if self.context.flow.is_async() && self.at_word("await") => {
+                return self.parse_await();
+            }
             _ => {
                 let base = self.parse_update()?;
                 if !self.eat(T::StarStar)? {
@@ -2192,17 +2403,12 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_property(&mut self) -> Result<Property<'a>> {
-        match self.current.kind {
-            T::Ellipsis => {
-                self.advance()?;
-                return Ok(Property {
-                    kind: PropertyKind::Spread,
-                    key: PropertyKey::Name(""),
-                    value: self.parse_assignment_or_pattern()?,
-                });
-            }
-            T::Star => return Err(self.unsupported("generators")),
-            _ => {}
+        if self.eat(T::Ellipsis)? {
+            return Ok(Property {
+                kind: PropertyKind::Spread,
+                key: PropertyKey::Name(""),
+                value: self.parse_assignment_or_pattern()?,
+            });
         }
         let start = self.current.span.start;
         for (word, kind) in [
@@ -2211,20 +2417,25 @@ impl<'a> Parser<'a> {
             ("async", None),
         ] {
             // Otherwise the word itself is the name of the property.
-            if !self.at_word(word)
-                || matches!(
-                    self.peek()?.kind,
-                    T::Comma | T::Colon | T::LParen | T::RBrace | T::Eq
-                )
-            {
+            if !self.at_word(word) {
                 continue;
             }
-            let Some(kind) = kind else {
-                return Err(self.unsupported("async functions"));
-            };
+            let next = self.peek()?;
+            let is_name = matches!(
+                next.kind,
+                T::Comma | T::Colon | T::LParen | T::RBrace | T::Eq
+            );
+            if is_name || (kind.is_none() && next.newline_before) {
+                continue;
+            }
             self.advance()?;
+            let Some(kind) = kind else {
+                let flow = Flow::new(true, self.eat(T::Star)?);
+                return self.parse_method(start, flow);
+            };
             let key = self.parse_property_key()?;
-            let function = self.parse_function_rest(start, FunctionKind::Method, None)?;
+            let method = FunctionKind::Method;
+            let function = self.parse_function_rest(start, method, Flow::Normal, None)?;
             check_accessor(
                 match kind {
                     PropertyKind::Setter => MethodKind::Setter,
@@ -2235,6 +2446,9 @@ impl<'a> Parser<'a> {
             let value = self.expr(start, ExprKind::Function(function));
             return Ok(Property { kind, key, value });
         }
+        if self.eat(T::Star)? {
+            return self.parse_method(start, Flow::Generator);
+        }
 
         let is_identifier = self.at(T::Identifier);
         let key = self.parse_property_key()?;
@@ -2242,7 +2456,8 @@ impl<'a> Parser<'a> {
         let mut kind = PropertyKind::Value;
         let value = match self.current.kind {
             T::LParen => {
-                let function = self.parse_function_rest(start, FunctionKind::Method, None)?;
+                let method = FunctionKind::Method;
+                let function = self.parse_function_rest(start, method, Flow::Normal, None)?;
                 self.expr(start, ExprKind::Function(function))
             }
             T::Colon => {
@@ -2271,6 +2486,7 @@ impl<'a> Parser<'a> {
                 if self.context.strict {
                     check_strict_binding(target)?;
                 }
+                self.check_flow_name(target)?;
                 self.advance()?;
                 let value = self.parse_assignment()?;
                 self.pattern_only.get_or_insert(error);
@@ -2297,11 +2513,23 @@ impl<'a> Parser<'a> {
                 if self.context.rules.no_await && name == "await" {
                     return Err(error_at(span, ParseErrorKind::AwaitInStaticBlock));
                 }
+                self.check_flow_name(Ident { name, span })?;
                 let kind = ExprKind::Ident(name);
                 Expr { kind, span }
             }
         };
         Ok(Property { kind, key, value })
+    }
+
+    /// Parses a method of an object literal from its name on.
+    fn parse_method(&mut self, start: u32, flow: Flow) -> Result<Property<'a>> {
+        let key = self.parse_property_key()?;
+        let function = self.parse_function_rest(start, FunctionKind::Method, flow, None)?;
+        Ok(Property {
+            kind: PropertyKind::Value,
+            key,
+            value: self.expr(start, ExprKind::Function(function)),
+        })
     }
 
     fn parse_property_key(&mut self) -> Result<PropertyKey<'a>> {
@@ -2414,6 +2642,7 @@ impl<'a> Parser<'a> {
             T::Function => self.parse_function(false).map(ExprKind::Function),
             T::Class => self.nested(|p| p.parse_class(false)).map(ExprKind::Class),
             T::Super => self.parse_super(),
+            _ if self.at_async_function()? => self.parse_function(false).map(ExprKind::Function),
             _ => {
                 let ident = self.parse_identifier()?;
                 self.check_reference(ident)?;

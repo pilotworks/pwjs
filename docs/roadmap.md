@@ -9,7 +9,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 | M2 | Objects and prototypes | Done |
 | M3 | GC, exceptions, test262 | Done |
 | M4 | ES2015+ and core builtins | Done |
-| M5 | Generators, Promises, async | Not started |
+| M5 | Generators, Promises, async | Done |
 | M6 | Modules, RegExp, Proxy, TypedArray | Not started |
 | M7 | Fast interpreter | Not started |
 | M8 | Baseline JIT | Not started |

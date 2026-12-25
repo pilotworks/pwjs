@@ -4,6 +4,7 @@ use std::cell::RefCell;
 
 use pwjs_bytecode::{Handler, Op};
 use pwjs_gc::Gc;
+use pwjs_syntax::ast::Flow;
 
 use crate::cells::{Accessor, Environment, JsBigInt, JsString, Symbol};
 use crate::code::Code;
@@ -15,7 +16,7 @@ use crate::operators::{is_nullish, strict_equals};
 use crate::property::{Attributes, PropertyKey, Slot};
 use crate::stack::{Call, Frame, ReturnTo};
 use crate::value::Value;
-use crate::vm::Vm;
+use crate::vm::{Proto, Vm};
 
 impl Vm {
     /// Calls a JS function from native code and runs until it returns.
@@ -46,18 +47,35 @@ impl Vm {
     }
 
     fn run(&mut self, call: Call<'_>) -> Result<Value, Throw> {
-        let mut code = call.code;
         // SAFETY: `stack_top` is always the end of the last frame.
         let first = unsafe { self.stack.push(self.stack_top, call, self.top_frame, None) };
-        let Some(mut frame) = first else {
+        let Some(frame) = first else {
             return Err(self.throw_stack_overflow());
         };
         // SAFETY: `frame` was just pushed.
         self.stack_top = unsafe { frame.end() };
         self.top_frame = Some(frame);
-        let mut words = code.words.as_ptr();
+        self.run_frame(frame, 0)
+    }
+
+    /// Runs the handler of `frame` for the pending exception, if there is one.
+    pub(crate) fn run_handler(&mut self, frame: Frame) -> Result<Value, Throw> {
+        let Some((frame, handler, exception)) = self.unwind(frame) else {
+            return Err(Throw);
+        };
+        // SAFETY: the frame is on the stack, and `CodeBlock::verify` checked the register.
+        unsafe { frame.set(handler.register, exception) };
+        self.run_frame(frame, handler.target)
+    }
+
+    /// Runs from `pc` on until the frame returns. It must be the top of the stack.
+    pub(crate) fn run_frame(&mut self, frame: Frame, pc: u32) -> Result<Value, Throw> {
+        let mut frame = frame;
         // The next word to read.
-        let mut pc: u32 = 0;
+        let mut pc = pc;
+        // SAFETY: the frame is on the stack.
+        let mut code = unsafe { frame.code() };
+        let mut words = code.words.as_ptr();
 
         // The safety of the macros below: `CodeBlock::verify` checked that every
         // instruction is complete, and that registers, constants and jump
@@ -275,7 +293,13 @@ impl Vm {
                     let env = optional_env(get!(b));
                     let code = code.functions[index as usize];
                     let function = ObjectKind::Function(Function::new(code, env));
-                    let structure = self.root_structure(Some(self.function_prototype));
+                    let prototype = match code.flow {
+                        Flow::Normal => self.function_prototype,
+                        Flow::Generator => self.proto(Proto::GeneratorFunction),
+                        Flow::Async => self.proto(Proto::AsyncFunction),
+                        Flow::AsyncGenerator => self.proto(Proto::AsyncGeneratorFunction),
+                    };
+                    let structure = self.root_structure(Some(prototype));
                     let function = self.alloc(Object::new(structure, function));
                     set!(a, Value::from_cell(function));
                 }
@@ -520,6 +544,39 @@ impl Vm {
                         });
                     }
                 }
+                Op::CreateGenerator
+                | Op::Yield
+                | Op::YieldDelegate
+                | Op::Await
+                | Op::AwaitCatch => {
+                    // SAFETY: `frame` is the top of the stack, and the instruction is
+                    // verified.
+                    let output = check!(unsafe { self.suspend(op, frame, [a, b, c], pc) });
+                    return_!(output);
+                }
+                Op::StartAsync
+                | Op::AsyncReturn
+                | Op::AsyncThrow
+                | Op::DelegateCall
+                | Op::DelegateResult
+                | Op::ThrowNoThrowMethod
+                | Op::GetAsyncIterator
+                | Op::AsyncIteratorNext
+                | Op::AsyncIteratorClose
+                | Op::AsyncIteratorAbandon
+                | Op::CheckIteratorResult => {
+                    let has_word = !op.word_operands().is_empty();
+                    let word = if has_word { word!() } else { 0 };
+                    // SAFETY: as above.
+                    check!(unsafe { self.delegation_op(op, frame, [a, b, c], word) });
+                }
+                Op::AsyncIteratorValue => {
+                    let target = word!();
+                    // SAFETY: as above.
+                    if check!(unsafe { self.delegation_op(op, frame, [a, b, c], 0) }) {
+                        pc = target;
+                    }
+                }
                 Op::ForInStart => set!(a, check!(self.key_iterator(get!(b)))),
                 Op::ForInNext => {
                     let target = word!();
@@ -719,9 +776,7 @@ impl Vm {
                     };
                     let class = callee.downcast::<Object>();
                     match class.as_ref().map(|class| &class.kind) {
-                        Some(ObjectKind::Function(function))
-                            if function.code.kind.is_some_and(|kind| kind.is_constructor()) =>
-                        {
+                        Some(ObjectKind::Function(function)) if function.code.is_constructor() => {
                             let class = class.expect("just matched");
                             let this = check!(self.new_instance(class, new_target));
                             enter!(Call {

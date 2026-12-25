@@ -163,6 +163,7 @@ names! {
     prototype = "prototype",
     return_ = "return",
     set = "set",
+    then = "then",
     to_json = "toJSON",
     to_string = "toString",
     value = "value",

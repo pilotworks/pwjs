@@ -12,8 +12,9 @@ use crate::code::Source;
 use crate::error::{Error, Pending, Throw};
 use crate::globals::Globals;
 use crate::object::{Function, NativeFunction, Object, ObjectKind};
+use crate::promises::Jobs;
 use crate::property::{Attributes, Names, PropertyKey};
-use crate::rooted::RootLists;
+use crate::rooted::{RootLists, RootedVec};
 use crate::stack::{Frame, Stack};
 use crate::structure::Structure;
 use crate::symbols::WellKnownSymbols;
@@ -62,6 +63,12 @@ pub struct Vm {
     /// The original `Array.prototype.values`, which `arguments` objects use too.
     pub(crate) array_values: Value,
     pub(crate) string_iterator_prototype: Gc<Object>,
+    /// `Promise` itself.
+    pub(crate) promise_class: Value,
+    /// The microtasks to run once the current script or job is done.
+    pub(crate) jobs: Jobs,
+    /// Promises that nothing had handled when they were rejected.
+    pub(crate) rejections: Vec<Gc<Object>>,
     /// The original `eval`.
     pub(crate) eval_function: Value,
     /// See [`Self::proto`].
@@ -81,11 +88,20 @@ pub struct Vm {
 /// The prototypes that only the code of the builtins uses.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Proto {
+    AggregateError,
+    AsyncFromSyncIterator,
+    AsyncFunction,
+    AsyncGenerator,
+    AsyncGeneratorFunction,
+    AsyncIterator,
     BigInt,
     Date,
+    Generator,
+    GeneratorFunction,
     IteratorHelper,
     Map,
     MapIterator,
+    Promise,
     Set,
     SetIterator,
     WeakMap,
@@ -234,6 +250,9 @@ impl Vm {
             array_iterator_next: Value::UNDEFINED,
             array_values: Value::UNDEFINED,
             string_iterator_prototype,
+            promise_class: Value::UNDEFINED,
+            jobs: Jobs::default(),
+            rejections: Vec::new(),
             eval_function: Value::UNDEFINED,
             protos,
             error_prototypes,
@@ -311,7 +330,18 @@ impl Vm {
         self.define(self.global_object, key, value, Attributes::HIDDEN);
     }
 
-    /// Runs a compiled script and returns its completion value. `source` is the
+    /// Returns the errors of promises that were rejected without anything handling that,
+    /// since the last call.
+    pub fn take_unhandled_rejections(&mut self) -> Vec<Error> {
+        StackBase::enter(|base| {
+            self.stack_base = Some(base);
+            let errors = stack::enter(|| self.take_rejections());
+            self.stack_base = None;
+            errors
+        })
+    }
+
+    /// Runs a compiled script, then all microtasks, and returns its completion value. `source` is the
     /// text it was compiled from, and `name` identifies it in stack traces.
     ///
     /// # Panics
@@ -329,7 +359,24 @@ impl Vm {
         StackBase::enter(|base| {
             self.stack_base = Some(base);
             let source = Source::new(name, source);
-            let result = stack::enter(|| self.run_verified(code, source));
+            let result = stack::enter(|| {
+                let result = self.run_verified(code, source);
+                if let Err(Throw) = result {
+                    // Microtasks run even if the script failed, but not after errors that
+                    // scripts cannot catch.
+                    let failure = self.pending.take();
+                    if let Some(Pending::Exception(value, _)) = failure {
+                        // Nothing else keeps it in the meantime.
+                        let keep = RootedVec::new(self);
+                        keep.push(value);
+                        self.run_jobs()?;
+                    }
+                    self.pending = failure;
+                    return Err(Throw);
+                }
+                self.run_jobs()?;
+                result
+            });
             let result = result.map_err(|Throw| self.take_error());
             self.stack_base = None;
             result

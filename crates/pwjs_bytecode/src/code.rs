@@ -1,7 +1,7 @@
 use std::fmt::{self, Display, Formatter, Write};
 use std::ops::Range;
 
-use pwjs_syntax::ast::{FunctionKind, Rules};
+use pwjs_syntax::ast::{Flow, FunctionKind, Rules};
 use pwjs_syntax::scope::OuterScope;
 
 use crate::op::{Op, Operand};
@@ -14,6 +14,7 @@ use crate::op::{Op, Operand};
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodeBlock {
     pub kind: CodeKind,
+    pub flow: Flow,
     /// The `name` of the function. Empty for scripts and anonymous functions.
     pub name: String,
     pub strict: bool,
@@ -230,6 +231,12 @@ impl CodeBlock {
                 Op::CallSpread | Op::SuperCallSpread => (c, 2),
                 Op::NewClass | Op::SetSuper => (a, 2),
                 Op::GetSuper => (b, 2),
+                Op::Yield | Op::YieldDelegate | Op::AwaitCatch | Op::DelegateResult => (a, 2),
+                Op::GetAsyncIterator => (a, 3),
+                Op::AsyncIteratorNext
+                | Op::AsyncIteratorValue
+                | Op::AsyncIteratorClose
+                | Op::AsyncIteratorAbandon => (b, 3),
                 Op::Concat => (b, count),
                 Op::CallEval if count == u32::MAX => (b, 3),
                 Op::CallEval => (b, count.saturating_add(2)),
@@ -237,11 +244,14 @@ impl CodeBlock {
                 Op::IteratorNext | Op::IteratorStep | Op::IteratorRest => (b, 3),
                 _ => (0, 0),
             };
+            // This one has pairs in all places.
+            let pairs_in_bounds = instruction.op != Op::DelegateCall
+                || (a.max(c) + 1 < self.registers && b.saturating_add(2) < self.registers);
             let args_in_bounds = count == 0
                 || first
                     .checked_add(count)
                     .is_some_and(|end| end <= self.registers);
-            if !in_bounds || !args_in_bounds || instruction.op == Op::Wide {
+            if !in_bounds || !args_in_bounds || !pairs_in_bounds || instruction.op == Op::Wide {
                 return Err(format!(
                     "invalid operand at {} in `{}`: {:?}",
                     instruction.offset, self.name, instruction.op
@@ -271,6 +281,12 @@ impl CodeBlock {
         match self.kind {
             CodeKind::Script => f.write_str("script")?,
             CodeKind::Function(kind) => {
+                f.write_str(match self.flow {
+                    Flow::Normal => "",
+                    Flow::Generator => "generator ",
+                    Flow::Async => "async ",
+                    Flow::AsyncGenerator => "async generator ",
+                })?;
                 f.write_str(match kind {
                     FunctionKind::Normal => "function",
                     FunctionKind::Arrow => "arrow",

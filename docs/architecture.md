@@ -138,7 +138,9 @@ The VM stack is a contiguous region, separate from the native stack:
 
 - A JS-to-JS call, including one by `new` or `super()`, only pushes a new frame, and so does running the fields of a class. It does not recurse in Rust. `new.target` tells calls by `new` apart, which return `this` unless the function returns another object. In a derived class, `this` starts out empty and `super()` fills it in.
 - A builtin that calls back into JS (the callback of `Array.prototype.map`) does re-enter the interpreter and uses native stack, and so do getters, setters, conversions such as `valueOf`, and the methods of iterators written in JS. For arrays with the original `next` method, the interpreter gets the values directly. Both limits need checking. Overflow becomes a `RangeError`.
-- On `yield`, a generator copies the registers of its own frame to the heap, and `next()` copies them back. `async/await` uses the same mechanism plus the microtask queue.
+- On `yield`, a generator copies the registers of its own frame to the heap, and `next()` copies them back. Async functions and async generators do the same at each `await`, and the microtask queue makes them go on. The object with the copy is called a coroutine. For a generator it is the generator object itself.
+- Going on puts the frame back on the stack from native code, so generators that delegate to each other use native stack.
+- The bytecode handles a `return()` from outside like a `return` statement at the `yield`, which runs `finally` blocks and closes iterators. An exception from outside is thrown at the instruction that stopped.
 
 ## Interpreter
 

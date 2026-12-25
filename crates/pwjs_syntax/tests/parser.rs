@@ -236,6 +236,57 @@ fn old_web_features() {
 }
 
 #[test]
+fn generators_and_async_functions() {
+    assert_trees(&[
+        (
+            "function* f() { yield; yield a, yield* b }",
+            "(*function f () { (yield) (, (yield a) (yield* b)) })",
+        ),
+        (
+            "async function f() { await a }",
+            "(async function f () { (await a) })",
+        ),
+        ("async a => await a", "(async => (a) (await a))"),
+        ("async (a, b = 1) => {}", "(async => (a (= b 1)) { })"),
+        ("async(a, b)", "(call async a b)"),
+        (
+            "async(async(async(a)))",
+            "(call async (call async (call async a)))",
+        ),
+        (
+            "({ *a() {}, async b() {}, async *c() {} })",
+            "(object (a (*method () { })) (b (async method () { })) (c (async *method () { })))",
+        ),
+        (
+            "async () => { for await (a of b); }",
+            "(async => () { (for-await-of a b (empty)) })",
+        ),
+        ("var yield, await", "(var (yield) (await))"),
+        (
+            "async () => { await a / b }",
+            "(async => () { (/ (await a) b) })",
+        ),
+    ]);
+    assert_errors(
+        ReservedInFlow,
+        &["function* f() { var yield }", "async () => { var await }"],
+    );
+    assert_errors(
+        SuspendInParams,
+        &[
+            "function* f(a = yield) {}",
+            "async function f(a = await 1) {}",
+            "async (await) => 1",
+        ],
+    );
+    assert_errors(ForAwaitOutsideAsync, &["for await (a of b);"]);
+    assert_errors(
+        FunctionInStatementPosition,
+        &["if (a) function* f() {}", "while (a) async function f() {}"],
+    );
+}
+
+#[test]
 fn optional_chains() {
     assert_trees(&[
         ("a?.b", "(chain (?. a b))"),
@@ -904,16 +955,8 @@ fn strict_mode_errors() {
 #[test]
 fn syntax_for_later_milestones_is_reported_as_unsupported() {
     for (source, feature) in [
-        ("({*a() {}})", "generators"),
-        ("({async a() {}})", "async functions"),
-        ("class A { *a() {} }", "generators"),
-        ("class A { async a() {} }", "async functions"),
         ("/a/g", "regular expressions"),
         ("a = /=/", "regular expressions"),
-        ("function* f() {}", "generators"),
-        ("async function f() {}", "async functions"),
-        ("async a => b", "async functions"),
-        ("async (a) => b", "async functions"),
         ("import 'a'", "import"),
         ("export var a", "export"),
     ] {

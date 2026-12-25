@@ -12,7 +12,7 @@ use crate::error::{Error, ErrorKind, Pending, Throw};
 use crate::object::{Object, ObjectKind};
 use crate::property::{Attributes, PropertyKey};
 use crate::value::Value;
-use crate::vm::Vm;
+use crate::vm::{Proto, Vm};
 
 /// The same limit as in V8.
 const MAX_TRACE: usize = 10;
@@ -95,6 +95,9 @@ impl Vm {
 
     /// Returns the prototype for errors of this kind.
     fn error_prototype(&self, kind: ErrorKind) -> Gc<Object> {
+        if kind == ErrorKind::AggregateError {
+            return self.proto(Proto::AggregateError);
+        }
         let index = ErrorKind::CLASSES.iter().position(|class| *class == kind);
         self.error_prototypes[index.expect("the kind has a class")]
     }
@@ -123,6 +126,15 @@ impl Vm {
             error.is_incomplete.set(true);
         }
         error
+    }
+
+    /// Creates the error for `Promise.any`.
+    pub(crate) fn new_aggregate_error(&mut self, errors: Value) -> Value {
+        let kind = ErrorKind::AggregateError;
+        let error = self.new_error(kind, self.error_prototype(kind), Value::UNDEFINED);
+        let key = self.key_from_str("errors");
+        self.define(error, key, errors, Attributes::HIDDEN);
+        Value::from_cell(error)
     }
 
     /// Throws a new error. The caller returns the result to the interpreter.
@@ -232,6 +244,18 @@ impl Vm {
                 }
             }
         }
+        let prototype = self.proto(Proto::AggregateError);
+        self.set_prototype(prototype, Some(self.error_prototypes[0]));
+        let call = Box::new(construct_aggregate);
+        let class = self.define_class("AggregateError", 2, call, prototype);
+        self.set_prototype(class, base);
+        for (key, text) in [
+            (self.names.name, "AggregateError"),
+            (self.names.message, ""),
+        ] {
+            let value = self.new_string_from(text);
+            self.define(prototype, key, value, Attributes::HIDDEN);
+        }
     }
 }
 
@@ -251,6 +275,20 @@ fn construct(vm: &mut Vm, this: Value, kind: ErrorKind, args: &[Value]) -> Resul
         }
     }
     Ok(Value::from_cell(error))
+}
+
+/// <https://tc39.es/ecma262/#sec-aggregate-error>
+fn construct_aggregate(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let kind = ErrorKind::AggregateError;
+    let error = construct(vm, this, kind, args.get(1..).unwrap_or(&[]))?;
+    let object = error.downcast::<Object>().expect("this is an error");
+    let errors = vm.new_array(0);
+    let iterator = vm.get_iterator(arg(args, 0))?;
+    vm.append_all(errors, iterator)?;
+    let key = vm.key_from_str("errors");
+    let errors = Value::from_cell(errors);
+    vm.define(object, key, errors, Attributes::HIDDEN);
+    Ok(error)
 }
 
 pub(crate) fn to_string_value(vm: &mut Vm, value: Value) -> Result {

@@ -310,6 +310,52 @@ ops! {
     /// Like `IteratorClose`, but ignores exceptions, as there is one already.
     IteratorAbandon [Src] [],
 
+    // Functions that stop and go on later. Their coroutine is an object that keeps the
+    // registers in the meantime. Where one goes on, the first destination receives a value
+    // and, if there is a second one after it, that tells how: 0 to go on, 1 to return the
+    // value, 2 to throw it. Without a second one, the instruction itself throws.
+    /// Creates the generator object, which is the coroutine, and returns it to the caller.
+    /// The first `next` goes on after this.
+    CreateGenerator [Dst] [],
+    /// Creates the coroutine of an async function, which has the promise it returns.
+    StartAsync [Dst] [],
+    /// Destination, value, coroutine. The second destination is a boolean, `true` to
+    /// return.
+    Yield [Dst Src Src] [],
+    /// Destination, result object, coroutine. For `yield*`. The second destination can
+    /// also be 2.
+    YieldDelegate [Dst Src Src] [],
+    /// Destination, value, coroutine.
+    Await [Dst Src Src] [],
+    /// Like `Await`, with a second destination that is 0 or 2.
+    AwaitCatch [Dst Src Src] [],
+    /// Destination, coroutine, value. Settles the promise, and loads it.
+    AsyncReturn [Dst Src Src] [],
+    AsyncThrow [Dst Src Src] [],
+    /// Destination, iterator, what `yield*` received. Passes that on to the iterator. The
+    /// second destination is 0 for a result, and 1 or 2 if the iterator has no method for
+    /// returning or throwing.
+    DelegateCall [Dst Src Src] [],
+    /// Destination, result of `DelegateCall`. The second destination tells whether that was
+    /// the end. The integer is 1 to load the value in any case, otherwise 0 to load the
+    /// result itself unless it is the end.
+    DelegateResult [Dst Src] [Int],
+    ThrowNoThrowMethod [] [],
+    /// Like `GetIterator`, for `for await`.
+    GetAsyncIterator [Dst Src] [],
+    /// Destination, iterator. Calls `next`.
+    AsyncIteratorNext [Dst Src] [],
+    /// Destination, iterator, awaited result of `next`. Loads the value, or jumps if there
+    /// is none.
+    AsyncIteratorValue [Dst Src Src] [Target],
+    /// Destination, iterator. Calls its `return` method. The result is empty if there is
+    /// nothing to wait for.
+    AsyncIteratorClose [Dst Src] [],
+    /// Like `AsyncIteratorClose`, but ignores exceptions, as there is one already.
+    AsyncIteratorAbandon [Dst Src] [],
+    /// Throws if the source is not an object.
+    CheckIteratorResult [Src] [],
+
     /// Lists the keys that a `for...in` over the source visits. The result is
     /// not a JS value.
     ForInStart [Dst Src] [],

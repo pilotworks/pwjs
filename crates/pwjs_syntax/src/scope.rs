@@ -398,6 +398,11 @@ impl<'a> Analyzer<'a> {
                 StmtKind::Var(decl) => self.hoist_lexical(&decl)?,
                 StmtKind::Function(function) => {
                     let name = function.name.expect("declarations have a name");
+                    if function.flow != Flow::Normal && !self.holds_vars(self.current) {
+                        // Annex B leaves these out, so nothing can share their name.
+                        self.declare_lexical(name, BindingKind::Let)?;
+                        continue;
+                    }
                     self.declare_function(name)?;
                     if !self.strict && !self.holds_vars(self.current) {
                         self.block_functions
@@ -1201,6 +1206,11 @@ impl<'a> Analyzer<'a> {
                     return Ok(());
                 }
                 ExprKind::Class(class) => return self.visit_class(class),
+                ExprKind::Yield { value, .. } => match value {
+                    Some(value) => value,
+                    None => return Ok(()),
+                },
+                ExprKind::Await(value) => value,
                 ExprKind::Update { target, .. } => return self.visit_target(&target),
                 ExprKind::Paren(inner)
                 | ExprKind::OptionalChain(inner)

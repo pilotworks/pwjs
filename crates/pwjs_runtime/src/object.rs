@@ -5,19 +5,21 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 use pwjs_gc::Gc;
-use pwjs_syntax::ast::FunctionKind;
+use pwjs_syntax::ast::{Flow, FunctionKind};
 use pwjs_syntax::stack;
 
 use crate::cells::{Accessor, Environment, JsBigInt, JsString, KeyIterator, Symbol};
 use crate::code::Code;
 use crate::collections::{MapIterator, Table, WeakTable};
 use crate::convert::to_boolean;
+use crate::coroutines::Coroutine;
 use crate::elements::Elements;
 use crate::error::{ErrorKind, Throw};
 use crate::errors::ErrorData;
 use crate::iterator_helpers::IteratorHelper;
 use crate::iterators::{ArrayIterator, Iterator, StringIterator};
 use crate::operators::{is_nullish, same_value};
+use crate::promises::PromiseData;
 use crate::property::{Attributes, Descriptor, PropertyKey, Slot};
 use crate::rooted::RootedVec;
 use crate::structure::Structure;
@@ -44,6 +46,7 @@ pub(crate) enum ObjectKind {
     Function(Function),
     Native(NativeFunction),
     Bound(BoundFunction),
+    Closure(NativeClosure),
     Array(ArrayLength),
     Arguments(MappedArguments),
     Error(ErrorData),
@@ -63,9 +66,24 @@ pub(crate) enum ObjectKind {
     WrappedIterator(Iterator),
     /// The result of `JSON.rawJSON`.
     RawJson,
+    Promise(PromiseData),
+    /// A generator, or what an async function keeps while it waits.
+    Coroutine(Box<Coroutine>),
+    AsyncFromSyncIterator(Iterator),
     /// The global object. Its properties are in `Vm::globals`.
     Global,
 }
+
+/// A function of the engine that keeps values, unlike [`NativeFunction`].
+pub(crate) struct NativeClosure {
+    pub name: &'static str,
+    pub length: u32,
+    pub values: Box<[Cell<Value>]>,
+    pub call: ClosureCall,
+}
+
+/// Gets the values, `this` and the arguments.
+pub(crate) type ClosureCall = fn(&mut Vm, &[Cell<Value>], Value, &[Value]) -> Result<Value, Throw>;
 
 /// The `length` property of an array.
 #[derive(Default)]
@@ -163,6 +181,7 @@ impl Object {
             kind,
             ObjectKind::Function(_)
                 | ObjectKind::Native(_)
+                | ObjectKind::Closure(_)
                 | ObjectKind::Bound(_)
                 | ObjectKind::Error(_)
         );
@@ -181,6 +200,7 @@ impl Object {
     pub(crate) fn storage_bytes(&self) -> usize {
         let own = match &self.kind {
             ObjectKind::Map(table) | ObjectKind::Set(table) => table.bytes(),
+            ObjectKind::Coroutine(coroutine) => coroutine.bytes(),
             _ => 0,
         };
         own + self.slots.borrow().len() * size_of::<Value>() + self.elements.borrow().bytes()
@@ -202,6 +222,7 @@ impl Object {
                 None => function.code.name.clone(),
             }),
             ObjectKind::Native(native) => Some(native.name.clone()),
+            ObjectKind::Closure(closure) => Some(closure.name.to_owned()),
             ObjectKind::Bound(bound) => Some(bound.name.downcast::<JsString>()?.to_string_lossy()),
             _ => None,
         }
@@ -210,15 +231,16 @@ impl Object {
     pub(crate) fn is_callable(&self) -> bool {
         matches!(
             self.kind,
-            ObjectKind::Function(_) | ObjectKind::Native(_) | ObjectKind::Bound(_)
+            ObjectKind::Function(_)
+                | ObjectKind::Native(_)
+                | ObjectKind::Closure(_)
+                | ObjectKind::Bound(_)
         )
     }
 
     pub(crate) fn is_constructor(&self) -> bool {
         match &self.kind {
-            ObjectKind::Function(function) => {
-                function.code.kind.is_some_and(FunctionKind::is_constructor)
-            }
+            ObjectKind::Function(function) => function.code.is_constructor(),
             ObjectKind::Native(native) => native.is_constructor,
             ObjectKind::Bound(bound) => bound.target.is_constructor(),
             _ => false,
@@ -266,9 +288,11 @@ impl Vm {
         let (length, has_prototype) = match &object.kind {
             ObjectKind::Function(function) => (
                 function.code.length,
-                function.code.kind == Some(FunctionKind::Normal),
+                function.code.kind == Some(FunctionKind::Normal)
+                    && function.code.flow == Flow::Normal,
             ),
             ObjectKind::Native(native) => (native.length, false),
+            ObjectKind::Closure(closure) => (closure.length, false),
             _ => return,
         };
         let name = match object.as_function().and_then(|f| f.name.get()) {
@@ -290,6 +314,19 @@ impl Vm {
                 let key = self.key_from_str(name);
                 self.define(object, key, Value::UNDEFINED, Attributes::NONE);
             }
+        }
+        let flow = object.as_function().map(|function| function.code.flow);
+        if let Some(flow @ (Flow::Generator | Flow::AsyncGenerator)) = flow {
+            // The prototype of the generators, which are not instances of the function.
+            let proto = if flow == Flow::Generator {
+                Proto::Generator
+            } else {
+                Proto::AsyncGenerator
+            };
+            let prototype = self.new_object(Some(self.proto(proto)));
+            let prototype = Value::from_cell(prototype);
+            let attributes = Attributes::WRITABLE;
+            self.define(object, self.names.prototype, prototype, attributes);
         }
         if has_prototype {
             let prototype = self.new_object(Some(self.object_prototype));
@@ -856,6 +893,7 @@ impl Vm {
         let result = self.nested(|vm| match &object.kind {
             ObjectKind::Function(_) => vm.execute(object, this, args, Value::UNDEFINED),
             ObjectKind::Native(native) => (native.call)(vm, this, args),
+            ObjectKind::Closure(closure) => (closure.call)(vm, &closure.values, this, args),
             ObjectKind::Bound(bound) => {
                 let all = vm.bound_args(bound, args);
                 vm.call(Value::from_cell(bound.target), bound.this, &all.values())

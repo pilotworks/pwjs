@@ -101,8 +101,11 @@ fn run_script(source: &str, name: &str) -> Result<(), pwjs::Error> {
             std::process::exit(0);
         }
     });
-    runtime.eval_named(source, name)?;
-    Ok(())
+    let result = runtime.eval_named(source, name);
+    // An error of the script comes first.
+    let mut rejections = runtime.take_unhandled_rejections().into_iter();
+    result?;
+    rejections.next().map_or(Ok(()), Err)
 }
 
 /// Prints the syntax tree, or the bytecode if `compile` is set.

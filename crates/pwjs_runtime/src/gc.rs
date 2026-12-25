@@ -83,6 +83,9 @@ impl Vm {
             native_new_target,
             protos,
             eval_function,
+            promise_class,
+            jobs,
+            rejections,
             pending: exception,
             random_state: _,
             top_frame: _,
@@ -108,7 +111,10 @@ impl Vm {
                 array_iterator_next,
                 array_values,
                 eval_function,
+                promise_class,
             ];
+            jobs.iter().for_each(|job| job.trace(tracer));
+            rejections.trace(tracer);
             functions.map(|function| *function).trace(tracer);
             for (_, symbol) in symbols.all() {
                 symbol.trace(tracer);
@@ -303,6 +309,12 @@ unsafe impl Trace for Object {
             ObjectKind::Primitive(value) => value.trace(tracer),
             ObjectKind::ArrayIterator(iterator) => iterator.object.get().trace(tracer),
             ObjectKind::StringIterator(iterator) => iterator.string.trace(tracer),
+            ObjectKind::Closure(closure) => {
+                closure.values.iter().for_each(|value| value.get().trace(tracer));
+            }
+            ObjectKind::Promise(data) => data.trace(tracer),
+            ObjectKind::Coroutine(coroutine) => coroutine.trace(tracer),
+            ObjectKind::AsyncFromSyncIterator(iterator) => iterator.trace(tracer),
             ObjectKind::Map(table) | ObjectKind::Set(table) => table.trace(tracer),
             ObjectKind::MapIterator(iterator) => iterator.object.get().trace(tracer),
             ObjectKind::WeakMap(table) | ObjectKind::WeakSet(table) => table.trace(tracer),

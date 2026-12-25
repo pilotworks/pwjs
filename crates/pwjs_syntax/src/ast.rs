@@ -132,6 +132,8 @@ pub struct ForIn<'a> {
 pub enum ForInKind {
     In,
     Of,
+    /// `for await (... of ...)`
+    AwaitOf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -335,11 +337,41 @@ impl<'a> Params<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Function<'a> {
     pub kind: FunctionKind,
+    pub flow: Flow,
     pub name: Option<Ident<'a>>,
     pub params: Params<'a>,
     pub body: FunctionBody<'a>,
     pub strict: bool,
     pub span: Span,
+}
+
+/// How a function runs. The last three can stop in the middle and go on later.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    #[default]
+    Normal,
+    Generator,
+    Async,
+    AsyncGenerator,
+}
+
+impl Flow {
+    pub fn new(is_async: bool, is_generator: bool) -> Self {
+        match (is_async, is_generator) {
+            (false, false) => Self::Normal,
+            (false, true) => Self::Generator,
+            (true, false) => Self::Async,
+            (true, true) => Self::AsyncGenerator,
+        }
+    }
+
+    pub fn is_async(self) -> bool {
+        matches!(self, Self::Async | Self::AsyncGenerator)
+    }
+
+    pub fn is_generator(self) -> bool {
+        matches!(self, Self::Generator | Self::AsyncGenerator)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -529,6 +561,12 @@ pub enum ExprKind<'a> {
     SuperCall(&'a [Expr<'a>]),
     /// `new.target`
     NewTarget,
+    Yield {
+        value: Option<&'a Expr<'a>>,
+        /// Whether this is `yield* value`.
+        delegates: bool,
+    },
+    Await(&'a Expr<'a>),
     /// A template literal without a tag.
     Template(&'a Template<'a>),
     /// The first argument of a call with a template: `tag`a${b}`` is a call with

@@ -193,6 +193,9 @@ struct Compiler<'a, 't> {
     strict_parts: Vec<(u32, u32)>,
     /// Whether this is the constructor of a class with a parent.
     is_derived: bool,
+    flow: Flow,
+    /// The register with the coroutine, except for normal functions.
+    coroutine: Option<Reg>,
     builder: Builder,
     functions: Vec<CodeBlock>,
     templates: Vec<TemplateStrings>,
@@ -222,6 +225,8 @@ enum Control<'a> {
     /// A `for...of` loop with the registers of its iterator, and where that comes
     /// from in the source.
     Iterator(Reg, u32, Holes),
+    /// The same for `for await`.
+    AsyncIterator(Reg, u32, Holes),
 }
 
 /// The parts of a protected range that its handler does not cover.
@@ -336,6 +341,8 @@ impl<'a, 't> Compiler<'a, 't> {
             strict,
             strict_parts: Vec::new(),
             is_derived: false,
+            flow: Flow::Normal,
+            coroutine: None,
             builder: Builder::default(),
             functions: Vec::new(),
             templates: Vec::new(),
@@ -364,6 +371,7 @@ impl<'a, 't> Compiler<'a, 't> {
         }
         Ok(CodeBlock {
             kind,
+            flow: self.flow,
             name,
             strict: self.strict,
             strict_parts: self.strict_parts,
@@ -506,6 +514,7 @@ impl<'a, 't> Compiler<'a, 't> {
                 }
                 let place = self.place(name);
                 self.initialize(place, |c, dst| c.closure(function, "", dst))?;
+                self.initialized.extend(self.scopes.resolve(name.span));
             }
         }
         Ok(())
@@ -1039,6 +1048,12 @@ impl<'a, 't> Compiler<'a, 't> {
             }
             StmtKind::Return(value) => {
                 let value = match value {
+                    Some(value) if self.flow == Flow::AsyncGenerator => {
+                        let result = self.builder.alloc();
+                        self.expr(value, result)?;
+                        self.await_(result, result, value.span.start);
+                        Some(result)
+                    }
                     Some(value) => Some(self.any(value)?),
                     None => None,
                 };
@@ -1114,6 +1129,11 @@ impl<'a, 't> Compiler<'a, 't> {
                     left.push((index, self.builder.position()));
                     self.builder.emit_at(source, Op::IteratorClose, &[iterator]);
                 }
+                Control::AsyncIterator(iterator, source, _) => {
+                    let (iterator, source) = (*iterator, *source);
+                    left.push((index, self.builder.position()));
+                    self.close_async(iterator, source);
+                }
                 Control::Finally(_) => {
                     finally = Some(index);
                     break;
@@ -1129,7 +1149,9 @@ impl<'a, 't> Compiler<'a, 't> {
         }
         let end = self.builder.position();
         for (index, start) in left {
-            if let Control::Catch(holes) | Control::Iterator(_, _, holes) = &mut self.control[index]
+            if let Control::Catch(holes)
+            | Control::Iterator(_, _, holes)
+            | Control::AsyncIterator(_, _, holes) = &mut self.control[index]
             {
                 holes.push((start, end));
             }
@@ -1138,6 +1160,20 @@ impl<'a, 't> Compiler<'a, 't> {
 
     /// Returns from the function. No handler of this function covers this.
     fn return_(&mut self, value: Option<Reg>) {
+        if self.flow == Flow::Async {
+            let mark = self.builder.mark();
+            let value = value.unwrap_or_else(|| {
+                let none = self.builder.alloc();
+                self.builder.emit(Op::LoadUndefined, &[none]);
+                none
+            });
+            let promise = self.builder.alloc();
+            let operands = [promise, self.coroutine(), value];
+            self.builder.emit(Op::AsyncReturn, &operands);
+            self.builder.emit(Op::Return, &[promise]);
+            self.builder.release(mark);
+            return;
+        }
         if !self.is_derived {
             match value {
                 Some(value) => self.builder.emit(Op::Return, &[value]),
@@ -1161,6 +1197,128 @@ impl<'a, 't> Compiler<'a, 't> {
             .emit_at(source, Op::ConstructorResult, &[result, value, this]);
         self.builder.emit(Op::Return, &[result]);
         self.builder.release(mark);
+    }
+
+    // Functions that stop in the middle
+
+    fn coroutine(&self) -> Reg {
+        self.coroutine.expect("only such functions get here")
+    }
+
+    fn await_(&mut self, dst: Reg, value: Reg, source: u32) {
+        let operands = [dst, value, self.coroutine()];
+        self.builder.emit_at(source, Op::Await, &operands);
+    }
+
+    /// Closes the iterator of a `for await` loop, and waits for that.
+    fn close_async(&mut self, iterator: Reg, source: u32) {
+        let mark = self.builder.mark();
+        let result = self.builder.alloc();
+        let end = self.builder.new_label();
+        self.builder
+            .emit_at(source, Op::AsyncIteratorClose, &[result, iterator]);
+        self.builder.jump(Op::JumpIfEmpty, &[result], end);
+        self.await_(result, result, source);
+        self.builder
+            .emit_at(source, Op::CheckIteratorResult, &[result]);
+        self.builder.bind(end);
+        self.builder.release(mark);
+    }
+
+    /// Returns the value in `value` from the function, as asked by the caller of a
+    /// generator.
+    fn return_early(&mut self, value: Reg, source: u32) {
+        if self.flow == Flow::AsyncGenerator {
+            self.await_(value, value, source);
+        }
+        self.leave(Exit::Return, Some(value));
+    }
+
+    #[inline(never)]
+    fn yield_(&mut self, value: Option<&Expr<'a>>, source: u32, dst: Reg) -> Result<()> {
+        let received = self.builder.alloc();
+        let returns = self.builder.alloc();
+        match value {
+            Some(value) => self.expr(value, received)?,
+            None => self.builder.emit(Op::LoadUndefined, &[received]),
+        }
+        if self.flow == Flow::AsyncGenerator {
+            self.await_(received, received, source);
+        }
+        let operands = [received, received, self.coroutine()];
+        self.builder.emit_at(source, Op::Yield, &operands);
+        let end = self.builder.new_label();
+        self.builder.jump(Op::JumpIfFalse, &[returns], end);
+        self.return_early(received, source);
+        self.builder.bind(end);
+        self.copy(dst, received);
+        Ok(())
+    }
+
+    /// Compiles `yield* value`.
+    /// <https://tc39.es/ecma262/#sec-generator-function-definitions-runtime-semantics-evaluation>
+    #[inline(never)]
+    fn delegate(&mut self, value: &Expr<'a>, source: u32, dst: Reg) -> Result<()> {
+        let is_async = self.flow == Flow::AsyncGenerator;
+        let iterable = self.builder.alloc();
+        self.expr(value, iterable)?;
+        let iterator = if is_async {
+            self.get_async_iterator(iterable, source)
+        } else {
+            self.get_iterator(iterable, source)
+        };
+        // What comes in from the caller, with how.
+        let received = self.builder.alloc();
+        let mode = self.builder.alloc();
+        self.builder.emit(Op::LoadUndefined, &[received]);
+        self.builder.emit(Op::LoadInt, &[mode, 0]);
+        let start = self.builder.new_label();
+        let end = self.builder.new_label();
+        self.builder.bind(start);
+        let result = self.builder.alloc();
+        let missing = self.builder.alloc();
+        self.builder
+            .emit_at(source, Op::DelegateCall, &[result, iterator, received]);
+        self.when(missing, 1, |c| c.return_early(received, source));
+        if is_async {
+            self.when(missing, 2, |c| {
+                c.close_async(iterator, source);
+                c.builder.emit_at(source, Op::ThrowNoThrowMethod, &[]);
+            });
+            self.await_(result, result, source);
+        }
+        let output = self.builder.alloc();
+        let done = self.builder.alloc();
+        let operands = [output, result, u32::from(is_async)];
+        self.builder.emit_at(source, Op::DelegateResult, &operands);
+        let goes_on = self.builder.new_label();
+        self.builder.jump(Op::JumpIfFalse, &[done], goes_on);
+        self.when(mode, 1, |c| c.leave(Exit::Return, Some(output)));
+        self.copy(dst, output);
+        self.builder.jump(Op::Jump, &[], end);
+        self.builder.bind(goes_on);
+        let operands = [received, output, self.coroutine()];
+        self.builder.emit_at(source, Op::YieldDelegate, &operands);
+        if is_async {
+            // Waits for a value to return first. If that fails, it is thrown instead.
+            self.when(mode, 1, |c| {
+                let operands = [received, received, c.coroutine()];
+                c.builder.emit_at(source, Op::AwaitCatch, &operands);
+                c.when(mode, 0, |c| c.builder.emit(Op::LoadInt, &[mode, 1]));
+            });
+        }
+        self.builder.jump(Op::Loop, &[], start);
+        self.builder.bind(end);
+        Ok(())
+    }
+
+    fn get_async_iterator(&mut self, iterable: Reg, source: u32) -> Reg {
+        let iterator = self.builder.alloc();
+        self.builder.alloc();
+        self.builder.alloc();
+        self.builder
+            .emit_at(source, Op::GetAsyncIterator, &[iterator, iterable]);
+        iterator
     }
 
     /// Returns a register with the variable, which may be uninitialized.
@@ -1461,6 +1619,9 @@ impl<'a, 't> Compiler<'a, 't> {
     ) -> Result<()> {
         let source = pattern.span.start;
         let iterator = self.get_iterator(value, source);
+        // A `yield` in the pattern can return from here.
+        self.control
+            .push(Control::Iterator(iterator, source, Vec::new()));
         let start = self.builder.position();
         for element in pattern.elements {
             match element {
@@ -1485,9 +1646,12 @@ impl<'a, 't> Compiler<'a, 't> {
                     .emit_at(source, Op::IteratorRest, &[dst, iterator]);
             })?;
         }
+        let Some(Control::Iterator(_, _, holes)) = self.control.pop() else {
+            unreachable!("expressions remove their entries");
+        };
         let end = self.builder.position();
         self.builder.emit_at(source, Op::IteratorClose, &[iterator]);
-        self.abandon_on_exception(iterator, start, end, &[], source);
+        self.abandon_on_exception(iterator, start, end, &holes, source, false);
         Ok(())
     }
 
@@ -1500,14 +1664,28 @@ impl<'a, 't> Compiler<'a, 't> {
         end: u32,
         holes: &[(u32, u32)],
         source: u32,
+        is_async: bool,
     ) {
         let after = self.builder.new_label();
         self.builder.jump(Op::Jump, &[], after);
         let mark = self.builder.mark();
         let exception = self.builder.alloc();
         self.builder.handle(start, end, holes, exception);
-        self.builder
-            .emit_at(source, Op::IteratorAbandon, &[iterator]);
+        if is_async {
+            let result = self.builder.alloc();
+            let ignored = self.builder.alloc();
+            self.builder.alloc();
+            let end = self.builder.new_label();
+            self.builder
+                .emit_at(source, Op::AsyncIteratorAbandon, &[result, iterator]);
+            self.builder.jump(Op::JumpIfEmpty, &[result], end);
+            let operands = [ignored, result, self.coroutine()];
+            self.builder.emit_at(source, Op::AwaitCatch, &operands);
+            self.builder.bind(end);
+        } else {
+            self.builder
+                .emit_at(source, Op::IteratorAbandon, &[iterator]);
+        }
         self.builder.emit_at(source, Op::Throw, &[exception]);
         self.builder.release(mark);
         self.builder.bind(after);
@@ -2050,7 +2228,7 @@ impl<'a, 't> Compiler<'a, 't> {
     }
 
     fn for_in(&mut self, for_: &'a ForIn<'a>, span: Span, labels: &'a [Ident<'a>]) -> Result<()> {
-        if for_.kind == ForInKind::Of {
+        if for_.kind != ForInKind::In {
             return self.for_of(for_, span, labels);
         }
         if let ForInHead::Var(decl) = &for_.head
@@ -2088,7 +2266,12 @@ impl<'a, 't> Compiler<'a, 't> {
         if iterable >= mark {
             self.builder.release(iterable + 1);
         }
-        let iterator = self.get_iterator(iterable, source);
+        let is_async = for_.kind == ForInKind::AwaitOf;
+        let iterator = if is_async {
+            self.get_async_iterator(iterable, source)
+        } else {
+            self.get_iterator(iterable, source)
+        };
         let env = self.iteration_env(span);
 
         // A `break` closes the iterator, but reaching the end does not.
@@ -2101,27 +2284,46 @@ impl<'a, 't> Compiler<'a, 't> {
             continue_label: Some(self.builder.new_label()),
             unlabeled_break: true,
         };
-        self.control
-            .push(Control::Iterator(iterator, source, Vec::new()));
+        self.control.push(if is_async {
+            Control::AsyncIterator(iterator, source, Vec::new())
+        } else {
+            Control::Iterator(iterator, source, Vec::new())
+        });
         let first = self.builder.position();
         self.builder.bind(start);
         let value_mark = self.builder.mark();
         let value = self.builder.alloc();
+        if is_async {
+            self.builder
+                .emit_at(source, Op::AsyncIteratorNext, &[value, iterator]);
+            self.await_(value, value, source);
+        }
         self.builder
             .positions
             .push((self.builder.position(), source));
-        self.builder.jump(Op::IteratorNext, &[value, iterator], end);
+        if is_async {
+            let operands = [value, iterator, value];
+            self.builder.jump(Op::AsyncIteratorValue, &operands, end);
+        } else {
+            self.builder.jump(Op::IteratorNext, &[value, iterator], end);
+        }
         self.bind_iteration(&for_.head, env, value)?;
         self.builder.release(value_mark);
         self.loop_body(&for_.body, target)?;
         self.builder.jump(Op::Loop, &[], start);
         let last = self.builder.position();
-        let Some(Control::Iterator(_, _, holes)) = self.control.pop() else {
+        let Some(Control::Iterator(_, _, holes) | Control::AsyncIterator(_, _, holes)) =
+            self.control.pop()
+        else {
             unreachable!("nested statements remove their entries");
         };
         self.builder.bind(broken);
-        self.builder.emit_at(source, Op::IteratorClose, &[iterator]);
-        self.abandon_on_exception(iterator, first, last, &holes, source);
+        if is_async {
+            self.close_async(iterator, source);
+        } else {
+            self.builder.emit_at(source, Op::IteratorClose, &[iterator]);
+        }
+        self.abandon_on_exception(iterator, first, last, &holes, source, is_async);
         self.builder.bind(end);
         self.builder.release(mark);
         Ok(())
@@ -2232,6 +2434,16 @@ impl<'a, 't> Compiler<'a, 't> {
                 self.read(self.place(Ident { name, span }), dst);
             }
             ExprKind::Class(class) => self.class(class, ClassName::Known(name), dst)?,
+            ExprKind::Yield {
+                value: Some(value),
+                delegates: true,
+            } => self.delegate(value, expr.span.start, dst)?,
+            ExprKind::Yield { value, .. } => self.yield_(value, expr.span.start, dst)?,
+            ExprKind::Await(value) => {
+                let result = self.builder.alloc();
+                self.expr(value, result)?;
+                self.await_(dst, result, expr.span.start);
+            }
             ExprKind::Template(template) => self.template(template, dst)?,
             ExprKind::TemplateObject(template) => self.template_object(template, dst),
             ExprKind::Binary { .. }
@@ -3305,8 +3517,13 @@ impl<'a, 't> Compiler<'a, 't> {
                 }
                 // Not worth a closer look.
                 ExprKind::AssignPattern { .. } | ExprKind::Class(_) => return true,
+                ExprKind::Yield { value: None, .. } => return false,
                 ExprKind::Paren(inner)
                 | ExprKind::OptionalChain(inner)
+                | ExprKind::Await(inner)
+                | ExprKind::Yield {
+                    value: Some(inner), ..
+                }
                 | ExprKind::Spread(inner) => inner,
                 ExprKind::Unary { operand, .. } => operand,
                 ExprKind::Assign {
@@ -3680,6 +3897,14 @@ fn compile_function<'a>(
         c.registers.extend(id.map(|id| (id, reg)));
         args.push((id, reg));
     }
+    c.flow = function.flow;
+    if function.flow != Flow::Normal {
+        c.coroutine = Some(c.builder.alloc());
+    }
+    if function.flow == Flow::Async {
+        c.builder.emit(Op::StartAsync, &[c.coroutine()]);
+    }
+    let covered_start = c.builder.position();
     c.open_scope(scope);
     for id in &scopes.scope(scope).bindings {
         if params.is_simple() || scopes.binding(*id).kind != BindingKind::Param {
@@ -3692,6 +3917,10 @@ fn compile_function<'a>(
     if !params.is_simple() {
         c.bind_params(params, &args)?;
     }
+    if function.flow.is_generator() {
+        c.builder
+            .emit_at(span.start, Op::CreateGenerator, &[c.coroutine()]);
+    }
     if let Some(body) = scopes.body_scope(scope) {
         c.open_body(scope, body);
     }
@@ -3703,8 +3932,17 @@ fn compile_function<'a>(
         }
         FunctionBody::Expr(expr) => {
             let value = c.any(expr)?;
-            c.builder.emit(Op::Return, &[value]);
+            c.return_(Some(value));
         }
+    }
+    if function.flow == Flow::Async {
+        // Nothing gets out of the function except through the promise.
+        let end = c.builder.position();
+        let exception = c.builder.alloc();
+        c.builder.handle(covered_start, end, &[], exception);
+        let operands = [exception, c.coroutine(), exception];
+        c.builder.emit(Op::AsyncThrow, &operands);
+        c.builder.emit(Op::Return, &[exception]);
     }
     let name = function.name.map_or(name, |name| name.name).to_owned();
     let kind = CodeKind::Function(function.kind);

@@ -241,6 +241,8 @@ impl Vm {
         self.install_date();
         self.install_iterator_helpers();
         self.install_json();
+        self.install_generators();
+        self.install_promise();
     }
 
     pub(crate) fn new_native(&mut self, function: NativeFunction) -> Gc<Object> {
@@ -808,7 +810,10 @@ pub(crate) fn object_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result 
             return Ok(vm.new_string(text));
         }
         match object.kind {
-            ObjectKind::Function(_) | ObjectKind::Native(_) | ObjectKind::Bound(_) => "Function",
+            ObjectKind::Function(_)
+            | ObjectKind::Native(_)
+            | ObjectKind::Closure(_)
+            | ObjectKind::Bound(_) => "Function",
             ObjectKind::Array(_) => "Array",
             ObjectKind::Error(_) => "Error",
             ObjectKind::Arguments(_) => "Arguments",
@@ -827,6 +832,9 @@ pub(crate) fn object_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result 
             | ObjectKind::IteratorHelper(_)
             | ObjectKind::WrappedIterator(_)
             | ObjectKind::RawJson
+            | ObjectKind::Promise(_)
+            | ObjectKind::Coroutine(_)
+            | ObjectKind::AsyncFromSyncIterator(_)
             | ObjectKind::Global => "Object",
             ObjectKind::Date(_) => "Date",
         }
@@ -919,7 +927,9 @@ fn function_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
         Some(ObjectKind::Native(native)) => {
             format!("function {}() {{ [native code] }}", native.name)
         }
-        Some(ObjectKind::Bound(_)) => "function () { [native code] }".to_owned(),
+        Some(ObjectKind::Bound(_) | ObjectKind::Closure(_)) => {
+            "function () { [native code] }".to_owned()
+        }
         _ => {
             let message = "Function.prototype.toString needs a function";
             return Err(vm.throw(ErrorKind::TypeError, message));

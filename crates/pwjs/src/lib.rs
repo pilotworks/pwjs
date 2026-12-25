@@ -58,6 +58,12 @@ impl Runtime {
             .map(Value::from_engine)
     }
 
+    /// Returns the errors of promises that were rejected without anything handling that,
+    /// since the last call.
+    pub fn take_unhandled_rejections(&mut self) -> Vec<Error> {
+        self.vm.take_unhandled_rejections()
+    }
+
     /// Frees all objects that scripts can no longer reach. The runtime also does
     /// this by itself when scripts create enough new ones.
     pub fn collect_garbage(&mut self) {
