@@ -29,11 +29,31 @@ jobs:
       - run: cargo build --workspace --locked
       - run: cargo clippy -p pwjs --no-default-features --locked -- -D warnings
       - run: cargo test --workspace --all-features --locked
-      # Both builds, as the compiler keeps pointers in different places.
-      - name: Test with a collection at every allocation
+
+  # A collection at every allocation. Both builds, as the compiler keeps pointers in different
+  # places. The debug build is slow, so its slowest tests have a job of their own. The two debug
+  # jobs use the same name to pick and to skip tests, so that no test is left out.
+  gc-stress:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        part:
+          - name: release
+            args: --release
+          - name: debug
+            args: -- --skip regexp_combinations
+          - name: debug, regexp
+            args: --test library regexp_combinations
+    name: gc-stress (${{ matrix.os }}, ${{ matrix.part.name }})
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
         run: |
-          cargo test -p pwjs --locked
-          cargo test -p pwjs --locked --release
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - run: cargo test -p pwjs --locked ${{ matrix.part.args }}
         env:
           PWJS_GC_STRESS: 1
 

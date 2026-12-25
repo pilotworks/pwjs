@@ -6,6 +6,19 @@ use std::rc::Rc;
 
 use pwjs::Runtime;
 
+fn check(source: &str, expected: &str) {
+    let lines = Rc::new(RefCell::new(Vec::new()));
+    let sink = lines.clone();
+    let mut runtime = Runtime::new();
+    runtime.define_print("print", move |line| sink.borrow_mut().push(line.to_owned()));
+    runtime.eval(source).unwrap();
+    // One at a time, for a readable failure.
+    for (line, expected) in lines.borrow().iter().zip(expected.lines()) {
+        assert_eq!(line, expected);
+    }
+    assert_eq!(lines.borrow().len(), expected.lines().count());
+}
+
 macro_rules! scripts {
     ($($name:ident,)*) => {
         $(
@@ -13,16 +26,7 @@ macro_rules! scripts {
             fn $name() {
                 let source = include_str!(concat!("scripts/", stringify!($name), ".js"));
                 let expected = include_str!(concat!("scripts/", stringify!($name), ".txt"));
-                let lines = Rc::new(RefCell::new(Vec::new()));
-                let sink = lines.clone();
-                let mut runtime = Runtime::new();
-                runtime.define_print("print", move |line| sink.borrow_mut().push(line.to_owned()));
-                runtime.eval(source).unwrap();
-                // One at a time, for a readable failure.
-                for (line, expected) in lines.borrow().iter().zip(expected.lines()) {
-                    assert_eq!(line, expected);
-                }
-                assert_eq!(lines.borrow().len(), expected.lines().count());
+                check(source, expected);
             }
         )*
     };
@@ -48,4 +52,34 @@ scripts! {
     regexp_shortcuts,
     typed_arrays,
     using,
+}
+
+/// One test for all flags would take half an hour with a collection at every allocation. CI
+/// runs this module in a job of its own, by its name.
+mod regexp_combinations {
+    use super::check;
+
+    macro_rules! flags {
+        ($($name:ident: $flags:literal,)*) => {
+            $(
+                #[test]
+                fn $name() {
+                    let script = include_str!("scripts/regexp_combinations.js");
+                    // 22 patterns, 9 texts and 11 calls, without a difference.
+                    check(&format!("const flags = '{}';\n{script}", $flags), "2178 0");
+                }
+            )*
+        };
+    }
+
+    flags! {
+        none: "",
+        g: "g",
+        gi: "gi",
+        gm: "gm",
+        gu: "gu",
+        gy: "gy",
+        u: "u",
+        y: "y",
+    }
 }

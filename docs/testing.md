@@ -64,6 +64,8 @@ PWJS_GC_STRESS=1 cargo test -p pwjs
 PWJS_GC_STRESS=1 cargo test -p pwjs --release
 ```
 
+The debug build takes long, so CI runs these as three jobs side by side: release, debug, and the module `regexp_combinations` of `library.rs` in debug. Keep each test to a few minutes there, because one test uses only one core.
+
 ## ASan
 
 Ordinary tests can pass in spite of memory corruption, so run this after every change to `unsafe` code. The variable makes stable Rust accept the flag:
