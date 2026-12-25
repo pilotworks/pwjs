@@ -257,6 +257,56 @@ fn constant_assignment() {
 }
 
 #[test]
+fn members() {
+    assert_function(
+        "(a, b) => a.x[b].y",
+        &[
+            "GetNamed r3, r0, \"x\", ic0",
+            "GetKeyed r3, r3, r1, ic1",
+            "GetNamed r2, r3, \"y\", ic2",
+            "Return r2",
+        ],
+    );
+    assert_function(
+        "(a, b) => { a.x = b; a[b] += 1 }",
+        &[
+            "SetNamed r0, r1, \"x\", ic0",
+            "ToPropertyKey r2, r1",
+            "GetKeyed r3, r0, r2, ic1",
+            "LoadInt r4, 1",
+            "Add r5, r3, r4, ic2",
+            "SetKeyed r0, r2, r5, ic3",
+            "ReturnUndefined",
+        ],
+    );
+}
+
+#[test]
+fn method_calls_pass_this() {
+    assert_function(
+        "(a, b) => a.f(b)",
+        &[
+            "Move r4, r0",
+            "GetNamed r3, r4, \"f\", ic0",
+            "Move r5, r1",
+            "CallMethod r2, r3, r4, 1, ic1",
+            "Return r2",
+        ],
+    );
+    assert_eq!(count(&compile("(a.f)()"), Op::CallMethod), 1);
+    assert_eq!(count(&compile("(0, a.f)()"), Op::CallMethod), 0);
+}
+
+#[test]
+fn this_is_loaded_once() {
+    let code = compile("(function () { this.a = this.b })");
+    assert_eq!(count(&code.functions[0], Op::LoadThis), 1);
+    let code = compile("(function () { return () => this })");
+    assert_eq!(count(&code.functions[0].functions[0], Op::GetOuter), 1);
+    assert_eq!(count(&compile("this"), Op::LoadGlobalThis), 1);
+}
+
+#[test]
 fn globals() {
     let code = compile("var a; let b; const c = 1; function d() {} { let e }");
     let globals: Vec<_> = code
@@ -371,6 +421,10 @@ fn deep_nesting_and_long_chains() {
         ("if(a);else ", ";", ""),
         ("for(let a;;)", ";", ""),
         ("a=>", "a", ""),
+        ("a[", "a", "]"),
+        ("new ", "a", ""),
+        ("({a:", "a", "})"),
+        ("({a(){return ", "a", "}})"),
         ("(function(){return a||", "a", "})"),
         ("(()=>{switch(a){case ", "a", ":let b}})"),
     ] {
@@ -393,4 +447,5 @@ fn deep_nesting_and_long_chains() {
         n
     );
     compile(&format!("if (a{}) b", "&&a".repeat(n)));
+    compile(&format!("a{} = 1", ".a()[a]".repeat(n)));
 }

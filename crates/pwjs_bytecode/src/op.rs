@@ -84,6 +84,10 @@ ops! {
     LoadEmpty [Dst] [],
     /// Loads the function being called.
     LoadCallee [Dst] [],
+    /// Loads `this` for the function being called. In sloppy code that is always
+    /// an object.
+    LoadThis [Dst] [],
+    LoadGlobalThis [Dst] [],
     /// Loads the environment that the callee was created in.
     LoadOuterEnv [Dst] [],
 
@@ -112,6 +116,33 @@ ops! {
     /// Initializes a variable that this script declares.
     InitGlobal [Src] [Const],
     DeleteGlobal [Dst] [Const],
+
+    // Objects
+    GetNamed [Dst Src] [Const Ic],
+    /// Object, value.
+    SetNamed [Src Src] [Const Ic],
+    /// Destination, object, key.
+    GetKeyed [Dst Src Src] [Ic],
+    /// Object, key, value.
+    SetKeyed [Src Src Src] [Ic],
+    /// Destination, object, key.
+    DeleteProperty [Dst Src Src] [],
+    /// Converts a key ahead of time, so that using it twice converts it once.
+    ToPropertyKey [Dst Src] [],
+    NewObject [Dst] [],
+    /// Object, value. Defines a property of an object literal, which ignores
+    /// setters and the prototype.
+    DefineNamed [Src Src] [Const],
+    /// Object, key, value.
+    DefineKeyed [Src Src Src] [],
+    /// Object, key, function.
+    DefineGetter [Src Src Src] [],
+    DefineSetter [Src Src Src] [],
+    /// Object, prototype. Does nothing unless that is an object or `null`.
+    SetPrototype [Src Src] [],
+    /// Function, key. Names an anonymous function after a key only known now.
+    /// The integer is 1 for getters, 2 for setters and otherwise 0.
+    NameFunction [Src Src] [Int],
 
     // Early uses and constant assignments
     /// Throws a ReferenceError naming the variable if the register is empty.
@@ -166,6 +197,10 @@ ops! {
     /// Destination, callee, first argument. The arguments are in consecutive
     /// registers.
     Call [Dst Src Src] [Count Ic],
+    /// Destination, callee, `this`. The arguments follow `this`.
+    CallMethod [Dst Src Src] [Count Ic],
+    /// Destination, constructor, first argument.
+    New [Dst Src Src] [Count Ic],
     Return [Src] [],
     ReturnUndefined [] [],
 }

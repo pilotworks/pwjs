@@ -6,7 +6,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 |---|---|---|
 | M0 | Project scaffold | In progress: waiting for the first CI run |
 | M1 | Core language | Done |
-| M2 | Objects and prototypes | Not started |
+| M2 | Objects and prototypes | In progress: object model, `this`, `new`, accessors done |
 | M3 | GC, exceptions, test262 | Not started |
 | M4 | ES2015+ and core builtins | Not started |
 | M5 | Generators, Promises, async | Not started |
@@ -41,7 +41,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 - Structures and transitions, dictionary mode, property descriptors, getters and setters.
 - Prototype chain, `this`, `new`, arrays with all element kinds, type conversion per the spec.
 - Basic `Object`, `Function` and `Array`.
-- What M1 left out for lack of objects: `arguments`, converting functions to primitives, and a real global object in place of the table in `globals.rs`.
+- Remaining: arrays and their element kinds, `arguments`, optional chaining, `??`, logical assignment, `for...in`, and the parts of `Object` and `Function` that work with arrays, such as `Object.keys` and `apply`.
 
 **Done when:** two objects that gain properties in the same order share a Structure, and the tests for type conversion per the spec pass.
 

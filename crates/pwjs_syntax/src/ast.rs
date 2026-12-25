@@ -4,9 +4,10 @@
 //! when bytecode generation is done with them.
 //!
 //! The parser limits how deeply nodes nest, so consumers may recurse, with one
-//! exception: chains that the parser reads in a loop, `a + b + c` and
-//! `f()()()`, nest to the left without limit. Walk [`ExprKind::Binary`],
-//! [`ExprKind::Logical`] and [`ExprKind::Call`] iteratively on that side.
+//! exception: chains that the parser reads in a loop, such as `a + b + c`,
+//! `a.b.c` and `f()()()`, nest to the left without limit. Walk
+//! [`ExprKind::Binary`], [`ExprKind::Logical`], [`ExprKind::Call`] and
+//! [`ExprKind::Member`] iteratively on that side.
 
 use crate::token::Span;
 
@@ -140,6 +141,16 @@ pub struct Function<'a> {
 pub enum FunctionKind {
     Normal,
     Arrow,
+    /// A method, getter or setter of an object literal. Unlike a normal
+    /// function it is not a constructor.
+    Method,
+}
+
+impl FunctionKind {
+    /// Whether the function has a `this` and `arguments` of its own.
+    pub fn has_this(self) -> bool {
+        self != Self::Arrow
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -171,7 +182,7 @@ pub enum ExprKind<'a> {
     Update {
         op: UpdateOp,
         prefix: bool,
-        target: Ident<'a>,
+        target: Target<'a>,
     },
     Binary {
         op: BinaryOp,
@@ -186,7 +197,7 @@ pub enum ExprKind<'a> {
     Assign {
         /// The operator of a compound assignment such as `+=`.
         op: Option<BinaryOp>,
-        target: Ident<'a>,
+        target: Target<'a>,
         value: &'a Expr<'a>,
     },
     Conditional {
@@ -200,6 +211,60 @@ pub enum ExprKind<'a> {
     },
     Sequence(&'a [Expr<'a>]),
     Function(&'a Function<'a>),
+    This,
+    Member(Member<'a>),
+    New {
+        callee: &'a Expr<'a>,
+        args: &'a [Expr<'a>],
+    },
+    Object(&'a [Property<'a>]),
+}
+
+/// What an assignment or update writes to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Target<'a> {
+    Ident(Ident<'a>),
+    Member(Member<'a>),
+}
+
+/// `object.name` or `object[key]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Member<'a> {
+    pub object: &'a Expr<'a>,
+    pub key: MemberKey<'a>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MemberKey<'a> {
+    Name(Ident<'a>),
+    Computed(&'a Expr<'a>),
+}
+
+/// One entry of an object literal.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Property<'a> {
+    pub kind: PropertyKind,
+    pub key: PropertyKey<'a>,
+    /// For methods, getters and setters, this is the function.
+    pub value: Expr<'a>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropertyKind {
+    /// Includes shorthands and methods.
+    Value,
+    Getter,
+    Setter,
+    /// `__proto__: value`, which sets the prototype.
+    Prototype,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PropertyKey<'a> {
+    Name(&'a str),
+    String(&'a [u16]),
+    Number(f64),
+    Computed(&'a Expr<'a>),
 }
 
 impl<'a> Expr<'a> {

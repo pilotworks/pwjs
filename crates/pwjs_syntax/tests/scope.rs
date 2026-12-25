@@ -10,6 +10,7 @@ fn describe(tree: &ScopeTree<'_>) -> String {
             ScopeKind::Script => "script",
             ScopeKind::Function(FunctionKind::Normal) => "function",
             ScopeKind::Function(FunctionKind::Arrow) => "arrow",
+            ScopeKind::Function(FunctionKind::Method) => "method",
             ScopeKind::Block => "block",
             ScopeKind::For => "for",
             ScopeKind::Switch => "switch",
@@ -23,6 +24,7 @@ fn describe(tree: &ScopeTree<'_>) -> String {
                 BindingKind::Let => "let",
                 BindingKind::Const => "const",
                 BindingKind::Arguments => "arguments",
+                BindingKind::This => "this",
                 BindingKind::FunctionName => "name",
             };
             let star = if binding.captured { "*" } else { "" };
@@ -229,6 +231,46 @@ fn arguments_object() {
 }
 
 #[test]
+fn this_is_resolved_like_a_variable() {
+    assert_scopes("(function () { this })", &["script", "function this:this"]);
+    // Arrow functions use the one of the function around them.
+    assert_scopes(
+        "(function () { () => this })",
+        &["script", "function this:this*", "arrow"],
+    );
+    assert_scopes("this; () => this", &["script", "arrow"]);
+    assert_scopes(
+        "({ a() { this; arguments } })",
+        &["script", "method this:this arguments:arguments"],
+    );
+}
+
+#[test]
+fn identifiers_inside_objects_and_members() {
+    assert_scopes(
+        "(a, b, c, d) => () => ({ [a]: b, c() { d } })",
+        &[
+            "script",
+            "arrow a:param* b:param* c:param d:param*",
+            "arrow",
+            "method",
+        ],
+    );
+    assert_scopes(
+        "(a, b, c, d) => () => { a.b[b] = new c(d.a) }",
+        &[
+            "script",
+            "arrow a:param* b:param* c:param* d:param*",
+            "arrow",
+        ],
+    );
+    assert_scopes(
+        "(a, b) => () => ({ a, b: 1 })",
+        &["script", "arrow a:param* b:param", "arrow"],
+    );
+}
+
+#[test]
 fn conflicting_declarations() {
     for source in [
         "let a; let a",
@@ -333,4 +375,5 @@ fn deep_nesting_and_long_chains() {
     }
     assert_accepted(&format!("a{}", "+a".repeat(50_000)));
     assert_accepted(&format!("a{}", "()".repeat(50_000)));
+    assert_accepted(&format!("a{}", ".a".repeat(50_000)));
 }

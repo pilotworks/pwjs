@@ -2,7 +2,7 @@
 
 Feature coverage of pwjs against ECMAScript, V8 and JSC.
 
-**Currently only the M1 language core runs.** The milestones in the tables come from the [roadmap](roadmap.md).
+**Currently the M1 language core and the object model of M2 run.** The milestones in the tables come from the [roadmap](roadmap.md).
 
 ## Legend
 
@@ -24,8 +24,8 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | `let`/`const` and TDZ | M1 | 🟡 | not checked with test262 yet |
 | Automatic semicolon insertion | M1 | 🟡 | not checked with test262 yet |
 | Strict mode and sloppy mode | M1 | 🟡 | not checked with test262 yet |
-| Object literals, getters/setters | M2 | ⬜ | |
-| `this`, `new`, prototypes | M2 | ⬜ | |
+| Object literals, getters/setters | M2 | 🟡 | not checked with test262 yet |
+| `this`, `new`, prototypes | M2 | 🟡 | no `new.target` yet; not checked with test262 yet |
 | Optional chaining, `??`, logical assignment | M2 | ⬜ | |
 | `try`/`catch`/`finally` | M3 | ⬜ | |
 | Destructuring, spread, rest | M4 | ⬜ | |
@@ -44,7 +44,7 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 
 | Group | Milestone | pwjs | Notes |
 |---|---|---|---|
-| `Object`, `Function` | M2–M4 | ⬜ | |
+| `Object`, `Function` | M2–M4 | 🟡 | `Object`: `create`, `defineProperty`, `getOwnPropertyDescriptor`, `getPrototypeOf`, `setPrototypeOf` and the methods of its prototype. `Function`: `call`, `toString` |
 | `Array` | M2–M4 | ⬜ | including `toSorted`, `with`, `findLast` |
 | `Error`, `AggregateError`, `cause` | M3 | ⬜ | |
 | `String`, `Symbol` | M4 | ⬜ | `normalize` needs Unicode data |
@@ -92,7 +92,7 @@ Standardization status and V8/JSC support change quickly for this group. Check t
 |---|---|---|---|---|---|
 | Bytecode | register + accumulator | register | register | M1 | ✅ |
 | Value | pointer tagging | NaN-boxing | NaN-boxing | M1 | ✅ |
-| Hidden class | Map | Structure | Structure | M2 | ⬜ |
+| Hidden class | Map | Structure | Structure | M2 | ✅ |
 | Inline cache | yes | yes | yes | M7 | ⬜ |
 | Baseline JIT | Sparkplug | Baseline | yes | M8 | ⬜ |
 | Mid-tier JIT | Maglev | DFG | no | | ⛔ |

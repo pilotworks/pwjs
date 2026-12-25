@@ -151,6 +151,108 @@ fn calls() {
 }
 
 #[test]
+fn property_access() {
+    assert_trees(&[
+        ("a.b.c", "(. (. a b) c)"),
+        ("a[b, c].d", "(. ([] a (, b c)) d)"),
+        (r"a.if.\u0069f.let", "(. (. (. a if) if) let)"),
+        ("a\n.b\n[c]", "([] (. a b) c)"),
+        ("a.b(c).d(e)", "(call (. (call (. a b) c) d) e)"),
+        ("1..a + 1.5.b", "(+ (. 1 a) (. 1.5 b))"),
+        ("a.b = c[d] = e", "(= (. a b) (= ([] c d) e))"),
+        ("(a.b) += 1", "(+= (. a b) 1)"),
+        ("a.b++ - --c[d]", "(- (_++ (. a b)) (--_ ([] c d)))"),
+        (
+            "'use strict'; delete a.b",
+            "\"use strict\"\n(delete (. a b))",
+        ),
+        ("for (a[b in c];;) ;", "(for ([] a (in b c)) _ _ (empty))"),
+        ("this.a", "(. this a)"),
+    ]);
+    assert_unexpected(&[
+        ("a.", ""),
+        ("a.1", ".1"),
+        ("a.'b'", "'b'"),
+        ("a[]", "]"),
+        ("a[b", ""),
+    ]);
+    assert_errors(
+        InvalidAssignmentTarget,
+        &["this = 1", "new A = 1", "a.b() = 1", "({}) = 1"],
+    );
+    assert_unexpected(&[("if (a) let[b] = c", "let")]);
+}
+
+#[test]
+fn new_expressions() {
+    assert_trees(&[
+        ("new A", "(new A)"),
+        ("new A(b, c)", "(new A b c)"),
+        ("new A.B(c).d", "(. (new (. A B) c) d)"),
+        ("new A()()", "(call (new A))"),
+        ("new new A(b)(c)", "(new (new A b) c)"),
+        ("new new A", "(new (new A))"),
+        ("new A[b]", "(new ([] A b))"),
+        ("new (a())()", "(new (call a))"),
+        ("new (a().b)", "(new (. (call a) b))"),
+        ("new function () {}", "(new (function _ () { }))"),
+        ("-new A", "(- (new A))"),
+    ]);
+    assert_unexpected(&[("new", ""), ("new +a", "+"), ("new () => a", "=>")]);
+}
+
+#[test]
+fn object_literals() {
+    assert_trees(&[
+        ("({})", "(object)"),
+        (
+            "({a: 1, b, 'c d': 2, 3: 4, [e + f]: 5,})",
+            "(object (a 1) (b b) (\"c d\" 2) (3 4) ([(+ e f)] 5))",
+        ),
+        (
+            "({if: 1, get: 2, set, async})",
+            "(object (if 1) (get 2) (set set) (async async))",
+        ),
+        (
+            "({a(b) { return b }, get() {}})",
+            "(object (a (method (b) { (return b) })) (get (method () { })))",
+        ),
+        (
+            "({get a() {}, set 'b'(c) {}, get [d]() {}, get if() {}})",
+            "(object (get a (method () { })) (set \"b\" (method (c) { })) \
+             (get [d] (method () { })) (get if (method () { })))",
+        ),
+        (
+            "({__proto__: a, ['__proto__']: b, __proto__() {}})",
+            "(object (proto __proto__ a) ([\"__proto__\"] b) (__proto__ (method () { })))",
+        ),
+        (
+            "a = {b: {c: 1}}.b",
+            "(= a (. (object (b (object (c 1)))) b))",
+        ),
+        ("() => ({})", "(=> () (object))"),
+    ]);
+    assert_unexpected(&[
+        ("({a b})", "b"),
+        ("({if})", "}"),
+        ("({'a'})", "}"),
+        ("({1})", "}"),
+        ("({,})", ","),
+        ("({a: 1", ""),
+        ("({get a: 1})", ":"),
+    ]);
+    assert_errors(DuplicatePrototype, &["({__proto__: 1, '__proto__': 2})"]);
+    assert_errors(
+        AccessorParameters,
+        &["({get a(b) {}})", "({set a() {}})", "({set a(b, c) {}})"],
+    );
+    assert_errors(DuplicateParameter, &["({a(b, b) {}})"]);
+    assert_errors(ReservedInStrictMode, &["'use strict'; ({static})"]);
+    assert_errors(LegacyOctalInStrictMode, &["'use strict'; ({010: 1})"]);
+    assert_eq!(parse("'use strict'; ({static: 1})").lines().count(), 2);
+}
+
+#[test]
 fn declarations() {
     assert_trees(&[
         ("var a, b = 1", "(var (a) (b 1))"),
@@ -475,15 +577,19 @@ fn strict_mode_errors() {
 #[test]
 fn syntax_for_later_milestones_is_reported_as_unsupported() {
     for (source, feature) in [
-        ("a.b", "property access"),
-        ("a[b]", "property access"),
         ("a?.b", "optional chaining"),
         ("a ?? b", "`??`"),
         ("a ||= b", "logical assignment"),
-        ("({})", "object literals"),
         ("[a]", "array literals"),
-        ("this", "this"),
-        ("new A", "new"),
+        ("new.target", "new.target"),
+        ("a.#b", "private members"),
+        ("({...a})", "spread"),
+        ("({*a() {}})", "generators"),
+        ("({async a() {}})", "async functions"),
+        ("({a = 1})", "destructuring"),
+        ("({a} = b)", "destructuring"),
+        ("({a}) => b", "destructuring"),
+        ("let[a] = b", "destructuring"),
         ("class A {}", "classes"),
         ("(class {})", "classes"),
         ("throw a", "throw"),
@@ -573,6 +679,10 @@ fn deep_nesting_is_an_error() {
         ("(function(){return a||", "a", "})"),
         ("(()=>{switch(a){case ", "a", ":}})"),
         ("function f(){", "", "}"),
+        ("a[", "a", "]"),
+        ("new ", "a", ""),
+        ("({a:", "a", "})"),
+        ("({a(){return ", "a", "}})"),
     ] {
         let nest = |n: usize| [open.repeat(n), middle.into(), close.repeat(n)].concat();
         parse(&nest(25));
@@ -589,6 +699,8 @@ fn deep_nesting_is_an_error() {
 #[test]
 fn long_chains_are_not_nesting() {
     let n = 50_000;
+    let members = parse(&format!("a{}", ".a".repeat(n)));
+    assert_eq!(members.matches("(.").count(), n);
     assert_eq!(
         parse(&format!("a{}", "+a".repeat(n))).matches('+').count(),
         n
@@ -654,6 +766,12 @@ fn arbitrary_tokens_do_not_panic() {
         "`",
         "[",
         "010",
+        "]",
+        ".",
+        "this",
+        "new",
+        "get",
+        "set",
     ];
     let mut state: u32 = 1;
     for _ in 0..100_000 {

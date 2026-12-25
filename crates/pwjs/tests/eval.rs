@@ -171,6 +171,417 @@ fn logic_and_typeof() {
     ]);
 }
 
+// Objects
+
+#[test]
+fn property_access() {
+    assert_values(&[
+        (
+            "var o = { a: 1, 'b c': 2, 3: 4 }; o.a + o['b c'] + o[3] + o['3']",
+            "11",
+        ),
+        ("({}).a", "undefined"),
+        (
+            "var o = {}; o.a = o.b = 2; o.a += 3; o.b++; ++o['b']; o.a * o.b",
+            "20",
+        ),
+        ("var o = { a: { b: { c: 5 } } }; o.a.b.c", "5"),
+        ("var k = 'x', o = { [k + 1]: 1 }; o.x1", "1"),
+        ("var a = 1, o = { a, f() { return a } }; o.a + o.f()", "2"),
+        ("var o = { a: 1, a: 2 }; o.a", "2"),
+        ("var o = { a: 1 }; delete o.a; 'a' in o", "false"),
+        (
+            "var o = { a: 1 }; (delete o.b) + ',' + (delete o['a']) + ',' + o.a",
+            "\"true,true,undefined\"",
+        ),
+        // Keys are strings, except that indices have one form only.
+        (
+            "var o = {}; o[1] = 'a'; o['01'] = 'b'; o[1.5] = 'c'; o[1] + o['1'] + o['01'] + o['1.5']",
+            "\"aabc\"",
+        ),
+        (
+            "var o = {}; o[null] = 1; o[undefined] = 2; o[-0] = 3; o.null + o.undefined + o[0]",
+            "6",
+        ),
+        ("var o = { __proto__: null }; o.toString", "undefined"),
+    ]);
+}
+
+#[test]
+fn many_properties_and_deletions() {
+    assert_values(&[
+        // Enough to turn into a dictionary, and to close the gaps in it.
+        (
+            "var o = {}, i, s = 0;
+             for (i = 0; i < 500; i++) o['k' + i] = i;
+             for (i = 0; i < 500; i += 1) if (i % 5) delete o['k' + i];
+             for (i = 0; i < 500; i++) if ('k' + i in o) s += o['k' + i];
+             s",
+            "24750",
+        ),
+        (
+            "var o = { a: 1, b: 2 }; delete o.a; o.a = 3; o.c = 4; '' + o.a + o.b + o.c",
+            "\"324\"",
+        ),
+        // Objects that share a structure do not share values.
+        (
+            "function P(x) { this.x = x; this.y = 1 } var a = new P(1), b = new P(2);
+             delete a.y; b.z = 3; '' + a.x + a.y + a.z + b.x + b.y + b.z",
+            "\"1undefinedundefined213\"",
+        ),
+    ]);
+}
+
+#[test]
+fn evaluation_order() {
+    assert_values(&[
+        (
+            "(o => { var r = o.a + (o = { a: 10 }).a; return r })({ a: 1 })",
+            "11",
+        ),
+        (
+            "(o => { var p = o; o.f(o = null); return p.x })({ f() { this.x = 5 } })",
+            "5",
+        ),
+        (
+            "((o, k) => { o[k] = k = 'b'; return o.a + o.b })({}, 'a')",
+            "\"bundefined\"",
+        ),
+        ("(a => { a = { x: a, y: a }; return a.x + a.y })(3)", "6"),
+        // The key of a compound assignment is converted once.
+        (
+            "var n = 0, k = { toString() { n++; return 'a' } }, o = { a: 1 };
+             o[k] += 1; o[k]++; n * 10 + o.a",
+            "23",
+        ),
+    ]);
+}
+
+#[test]
+fn this_value() {
+    assert_values(&[
+        ("this === globalThis", "true"),
+        (
+            "var o = { f() { return this === o } }; o.f() && (o.f)() && o['f']()",
+            "true",
+        ),
+        (
+            "var o = { f() { return this }, g: null }; o.g = o.f; (0, o.f)() === globalThis",
+            "true",
+        ),
+        (
+            "var o = { f() { return (() => () => this)()() === o } }; o.f()",
+            "true",
+        ),
+        ("(function () { return this === globalThis })()", "true"),
+        ("(function () { 'use strict'; return this })()", "undefined"),
+        ("(function () { return typeof this }).call(1)", "\"object\""),
+        (
+            "(function () { 'use strict'; return typeof this }).call(1)",
+            "\"number\"",
+        ),
+        (
+            "(function (a, b) { return this.x + a + b }).call({ x: 1 }, 2, 3)",
+            "6",
+        ),
+        ("var x = 5; this.x + globalThis.x", "10"),
+        ("this.y = 5; y", "5"),
+        ("let z = 5; this.z", "undefined"),
+    ]);
+}
+
+#[test]
+fn constructors_and_prototypes() {
+    let class = "
+        function Animal(name) { this.name = name }
+        Animal.prototype.speak = function () { return this.name + '!' };
+        function Dog(name) { Animal.call(this, name) }
+        Dog.prototype = Object.create(Animal.prototype);
+        Dog.prototype.constructor = Dog;
+        var rex = new Dog('Rex');";
+    let test = |expression: &str| eval(&format!("{class} {expression}")).unwrap().to_string();
+    assert_eq!(test("rex.speak()"), "Rex!");
+    assert_eq!(
+        test("rex instanceof Dog && rex instanceof Animal && rex instanceof Object"),
+        "true"
+    );
+    assert_eq!(test("new Animal('a') instanceof Dog"), "false");
+    assert_eq!(test("rex.constructor === Dog"), "true");
+    assert_eq!(
+        test("rex.hasOwnProperty('name') + ',' + rex.hasOwnProperty('speak')"),
+        "true,false"
+    );
+    assert_eq!(test("Object.getPrototypeOf(rex) === Dog.prototype"), "true");
+    assert_eq!(test("Animal.prototype.isPrototypeOf(rex)"), "true");
+    assert_values(&[
+        ("function F() { return { a: 1 } } new F().a", "1"),
+        ("function F() { this.a = 2; return 1 } new F().a", "2"),
+        ("function F() {} new F instanceof F", "true"),
+        (
+            "function F() {} F.prototype = 1; Object.getPrototypeOf(new F) === Object.prototype",
+            "true",
+        ),
+        ("function F() {} F.prototype.constructor === F", "true"),
+        (
+            "var o = { __proto__: { a: 1 } }; o.a + ',' + o.hasOwnProperty('a')",
+            "\"1,false\"",
+        ),
+        // Assigning creates an own property instead of changing the prototype.
+        ("var p = { a: 1 }, o = Object.create(p); o.a = 2; p.a", "1"),
+        (
+            "var p = {}, o = Object.setPrototypeOf({ b: 1 }, p); p.a = 1; o.a + o.b",
+            "2",
+        ),
+    ]);
+    assert_errors(
+        ErrorKind::TypeError,
+        &[
+            "new (() => 1)",
+            "new ({ f() {} }).f",
+            "new 1",
+            "new (function () {}).call",
+            "({}) instanceof (() => 1)",
+            "({}) instanceof {}",
+            "var a = {}, b = Object.create(a); Object.setPrototypeOf(a, b)",
+            "Object.setPrototypeOf(Object.prototype, {})",
+            "Object.create(1)",
+        ],
+    );
+}
+
+#[test]
+fn getters_and_setters() {
+    assert_values(&[
+        (
+            "var o = { n: 1, get a() { return this.n }, set a(v) { this.n = v * 2 } }; o.a = 5; o.a",
+            "10",
+        ),
+        (
+            "var p = { get a() { return this.n } }, o = { __proto__: p, n: 7 }; o.a",
+            "7",
+        ),
+        (
+            "var p = { set a(v) { this.n = v } }, o = Object.create(p); o.a = 3; o.n + ',' + p.n",
+            "\"3,undefined\"",
+        ),
+        ("var o = { get a() { return 1 } }; o.a = 2; o.a", "1"),
+        ("var o = { set a(v) {} }; o.a", "undefined"),
+        // A later value replaces the accessors.
+        ("var o = { get a() { return 1 }, a: 2 }; o.a", "2"),
+        (
+            "Object.defineProperty(this, 'g', { get: () => 42 }); g",
+            "42",
+        ),
+    ]);
+    assert_errors(
+        ErrorKind::TypeError,
+        &[
+            "'use strict'; ({ get a() { return 1 } }).a = 2",
+            "({ get a() { null.x } }).a",
+        ],
+    );
+}
+
+#[test]
+fn property_descriptors() {
+    let define = |descriptor: &str, rest: &str| {
+        let source = format!("var o = {{}}; Object.defineProperty(o, 'a', {descriptor}); {rest}");
+        match eval(&source) {
+            Ok(value) => value.to_string(),
+            Err(err) => format!("{:?}", err.kind),
+        }
+    };
+    assert_eq!(define("{ value: 1 }", "o.a = 2; delete o.a; o.a"), "1");
+    assert_eq!(
+        define(
+            "{ value: 1 }",
+            "'use strict'; (() => { 'use strict'; o.a = 2 })()"
+        ),
+        "TypeError"
+    );
+    assert_eq!(
+        define("{ value: 1 }", "(() => { 'use strict'; delete o.a })()"),
+        "TypeError"
+    );
+    assert_eq!(
+        define(
+            "{ value: 1 }",
+            "Object.defineProperty(o, 'a', { value: 1 }); o.a"
+        ),
+        "1"
+    );
+    assert_eq!(
+        define(
+            "{ value: NaN }",
+            "Object.defineProperty(o, 'a', { value: NaN }); o.a"
+        ),
+        "NaN"
+    );
+    assert_eq!(
+        define(
+            "{ value: 0 }",
+            "Object.defineProperty(o, 'a', { value: -0 })"
+        ),
+        "TypeError"
+    );
+    assert_eq!(
+        define(
+            "{ value: 1 }",
+            "Object.defineProperty(o, 'a', { value: 2 })"
+        ),
+        "TypeError"
+    );
+    assert_eq!(
+        define(
+            "{ value: 1, configurable: true }",
+            "Object.defineProperty(o, 'a', { value: 2 }); o.a"
+        ),
+        "2"
+    );
+    // Read-only properties on the prototype cannot be hidden by assignment.
+    assert_eq!(
+        define("{ value: 1 }", "var p = Object.create(o); p.a = 2; p.a"),
+        "1"
+    );
+    assert_eq!(define("{ get: 1 }", ""), "TypeError");
+    assert_eq!(define("{ get() {}, value: 1 }", ""), "TypeError");
+    let show = "var d = Object.getOwnPropertyDescriptor(o, 'a');
+        '' + d.value + typeof d.get + d.writable + d.enumerable + d.configurable";
+    assert_eq!(define("{ value: 1 }", show), "1undefinedfalsefalsefalse");
+    assert_eq!(
+        define("{ get() {}, enumerable: 1 }", show),
+        "undefinedfunctionundefinedtruefalse"
+    );
+    assert_eq!(
+        define("{}", &format!("o = {{ a: 1 }}; {show}")),
+        "1undefinedtruetruetrue"
+    );
+}
+
+#[test]
+fn functions_are_objects() {
+    assert_values(&[
+        (
+            "function f(a, b) {} f.x = 1; f.x + f.length + f.name",
+            "\"3f\"",
+        ),
+        ("(() => 1).prototype", "undefined"),
+        ("({ f() {} }).f.prototype", "undefined"),
+        ("typeof (function () {}).prototype", "\"object\""),
+        ("function f() {} f.name = 'x'; f.name", "\"f\""),
+        ("(function () {}).name", "\"\""),
+        (
+            "var k = 'c', o = { a: () => 1, ['b' + k]: () => 1, 7: () => 1, get x() { return 1 } };
+             o.a.name + o.bc.name + o[7].name + Object.getOwnPropertyDescriptor(o, 'x').get.name",
+            "\"abc7get x\"",
+        ),
+        (
+            "function f ( a ) { return  a } '' + f",
+            "\"function f ( a ) { return  a }\"",
+        ),
+        (
+            "({ get  x() { return 1 }, m ( ) { } }).m.toString()",
+            "\"m ( ) { }\"",
+        ),
+        (
+            "'' + Object.create",
+            "\"function create() { [native code] }\"",
+        ),
+    ]);
+}
+
+#[test]
+fn objects_to_primitives() {
+    assert_values(&[
+        ("'' + {}", "\"[object Object]\""),
+        ("({ valueOf() { return 2 } }) * 3", "6"),
+        (
+            "({ valueOf() { return 2 }, toString() { return 'a' } }) + 1",
+            "3",
+        ),
+        (
+            "var o = {}; o[{ valueOf() { return 'v' }, toString() { return 's' } }] = 1; o.s",
+            "1",
+        ),
+        ("({ valueOf: null, toString() { return '5' } }) - 1", "4"),
+        (
+            "({ valueOf() { return {} }, toString() { return 1 } }) == 1",
+            "true",
+        ),
+        (
+            "({ valueOf() { return 1 } }) < { valueOf() { return 2 } }",
+            "true",
+        ),
+        (
+            "var o = {}; o == o && o != {} && !(o === {}) && !!o",
+            "true",
+        ),
+        ("({}) == null", "false"),
+    ]);
+    assert_errors(
+        ErrorKind::TypeError,
+        &[
+            "Object.create(null) + 1",
+            "+{ valueOf() { return {} }, toString() { return {} } }",
+        ],
+    );
+}
+
+#[test]
+fn primitives_as_objects() {
+    assert_values(&[
+        ("'abc'.length + 'abc'[1] + 'abc'[3]", "\"3bundefined\""),
+        ("'a'.x = 1; 'a'.x", "undefined"),
+        ("(5).toString() + true.toString()", "\"5true\""),
+        (
+            "Object('ab').length + Object('ab')[0] + typeof Object(1)",
+            "\"2aobject\"",
+        ),
+        ("Object(1) + 1", "2"),
+        (
+            "Object.prototype.toString.call(null) + Object.prototype.toString.call(1)",
+            "\"[object Null][object Number]\"",
+        ),
+    ]);
+    assert_errors(
+        ErrorKind::TypeError,
+        &[
+            "undefined.a",
+            "null[0]",
+            "undefined.a = 1",
+            "null.f()",
+            "({}).f()",
+            "'use strict'; 'a'.x = 1",
+            "'use strict'; 'a'.length = 1",
+            "'use strict'; 'a'[0] = 'b'",
+        ],
+    );
+}
+
+#[test]
+fn native_recursion_is_limited() {
+    // Each of these goes through native code, so it uses the native stack.
+    assert_errors(
+        ErrorKind::RangeError,
+        &[
+            "var o = { get a() { return this.a } }; o.a",
+            "var o = { set a(v) { this.a = v } }; o.a = 1",
+            "var o = { toString() { return '' + this } }; '' + o",
+            "var o = { valueOf() { return +this } }; +o",
+            "function f() { f.call() } f()",
+            "var o = { toString() { return o[o] } }; o[o]",
+        ],
+    );
+    let source = "var n = 0; function f() { if (n++ < 30) f.call() } f(); n";
+    assert_values(&[(source, "31")]);
+}
+
+#[test]
+fn errors_in_nested_calls_keep_their_position() {
+    let source = "var o = {\n  get a() { return missing }\n};\no.a";
+    assert_eq!(eval(source).unwrap_err().position, Some((2, 20)));
+}
+
 // Statements
 
 #[test]
@@ -231,6 +642,25 @@ fn functions() {
         ("f(); function f() { return 1 }", "1"),
         ("(function f(n) { return n ? n * f(n - 1) : 1 })(5)", "120"),
         ("(a => b => c => a + b + c)(1)(2)(3)", "6"),
+    ]);
+}
+
+#[test]
+fn variables_start_as_undefined() {
+    assert_values(&[
+        // Creating the environment for `a` must not touch the register of `b`.
+        (
+            "(function (a) { () => a; var r = typeof b + b; var b = 1; return r })(1)",
+            "\"undefinedundefined\"",
+        ),
+        (
+            "(function () { var a, b; () => a; return a + '' + b })()",
+            "\"undefinedundefined\"",
+        ),
+        (
+            "for (var i = 0; i < 2; i++) { let x; if (i) x; else x = 5; x }",
+            "undefined",
+        ),
     ]);
 }
 
@@ -340,12 +770,7 @@ fn error_positions() {
 fn unsupported_features_are_not_js_errors() {
     assert_errors(
         ErrorKind::Unsupported,
-        &[
-            "({})",
-            "(function () { arguments })",
-            "(() => 1) + 1",
-            "+(() => 1)",
-        ],
+        &["[]", "`a`", "(function () { arguments })"],
     );
 }
 

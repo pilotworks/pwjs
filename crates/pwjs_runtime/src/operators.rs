@@ -6,8 +6,9 @@ use std::cmp::Ordering;
 use pwjs_bytecode::Op;
 
 use crate::cells::JsString;
-use crate::convert::to_boolean;
+use crate::convert::{Hint, to_boolean};
 use crate::error::{ErrorKind, Throw};
+use crate::object::Object;
 use crate::value::Value;
 use crate::vm::Vm;
 
@@ -28,13 +29,18 @@ pub(crate) fn strict_equals(a: Value, b: Value) -> bool {
     }
 }
 
+/// <https://tc39.es/ecma262/#sec-samevalue>
+pub(crate) fn same_value(a: Value, b: Value) -> bool {
+    // Every number has one encoding, which settles NaN and the zeros.
+    a == b || (!a.is_number() && strict_equals(a, b))
+}
+
 fn is_nullish(value: Value) -> bool {
     value.is_undefined() || value.is_null()
 }
 
-/// Whether `value` is an object. Functions are the only ones for now.
 fn is_object(value: Value) -> bool {
-    value.is_cell() && value.downcast::<JsString>().is_none()
+    value.downcast::<Object>().is_some()
 }
 
 impl Vm {
@@ -52,15 +58,15 @@ impl Vm {
             Op::LtEq => return self.compare(a, b, Ordering::is_le),
             Op::Gt => return self.compare(a, b, Ordering::is_gt),
             Op::GtEq => return self.compare(a, b, Ordering::is_ge),
-            Op::In | Op::Instanceof => {
-                return Err(if is_object(b) {
-                    self.throw(ErrorKind::Unsupported, "`in` and `instanceof`")
-                } else if op == Op::In {
-                    self.throw(ErrorKind::TypeError, "right side of `in` is not an object")
-                } else {
-                    let message = "right side of `instanceof` is not callable";
-                    self.throw(ErrorKind::TypeError, message)
-                });
+            Op::Instanceof => return self.instance_of(a, b).map(Value::from_bool),
+            Op::In => {
+                let Some(object) = b.downcast::<Object>() else {
+                    let message = "right side of `in` is not an object";
+                    return Err(self.throw(ErrorKind::TypeError, message));
+                };
+                let key = self.to_property_key(a)?;
+                let found = self.find_property(object, key).is_some();
+                return Ok(Value::from_bool(found));
             }
             Op::Shl => self.to_int32(a)?.wrapping_shl(self.to_int32(b)? as u32),
             Op::Shr => self.to_int32(a)?.wrapping_shr(self.to_int32(b)? as u32),
@@ -107,9 +113,8 @@ impl Vm {
 
     /// <https://tc39.es/ecma262/#sec-applystringornumericbinaryoperator>
     fn add(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
-        if is_object(a) || is_object(b) {
-            return Err(self.throw_no_primitive());
-        }
+        let a = self.to_primitive(a, Hint::Number)?;
+        let b = self.to_primitive(b, Hint::Number)?;
         if a.downcast::<JsString>().is_none() && b.downcast::<JsString>().is_none() {
             return Ok(Value::from_f64(self.to_number(a)? + self.to_number(b)?));
         }
@@ -135,6 +140,11 @@ impl Vm {
         if same_type {
             return Ok(strict_equals(a, b));
         }
+        if is_object(a) || is_object(b) {
+            let a = self.to_primitive(a, Hint::Number)?;
+            let b = self.to_primitive(b, Hint::Number)?;
+            return self.loosely_equals(a, b);
+        }
         // Everything that is left compares as numbers.
         Ok(self.to_number(a)? == self.to_number(b)?)
     }
@@ -145,6 +155,8 @@ impl Vm {
         b: Value,
         accept: fn(Ordering) -> bool,
     ) -> Result<Value, Throw> {
+        let a = self.to_primitive(a, Hint::Number)?;
+        let b = self.to_primitive(b, Hint::Number)?;
         let ordering = match (a.downcast::<JsString>(), b.downcast::<JsString>()) {
             (Some(a), Some(b)) => Some(a.units().cmp(b.units())),
             _ => self.to_number(a)?.partial_cmp(&self.to_number(b)?),

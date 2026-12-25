@@ -49,6 +49,9 @@ pub enum BindingKind {
     Const,
     /// The implicit `arguments` object, also when `var arguments` names it.
     Arguments,
+    /// The value of `this` in a function, if anything uses it. Its name is
+    /// `this`, which no other binding can have.
+    This,
     /// The name of a function expression, visible inside it. Assigning to it
     /// does nothing in sloppy mode and throws in strict mode.
     FunctionName,
@@ -106,7 +109,8 @@ impl<'a> ScopeTree<'a> {
     }
 
     /// Returns what the identifier at `span` refers to, or `None` for a global
-    /// that this script does not declare. Declared names resolve too, except
+    /// that this script does not declare. A `this` works like an identifier, with
+    /// `None` for the one at the top level. Declared names resolve too, except
     /// the name of a function expression.
     pub fn resolve(&self, span: Span) -> Option<BindingId> {
         self.resolved.get(&span.start).copied()
@@ -277,7 +281,7 @@ impl<'a> Analyzer<'a> {
             Some(BindingKind::Let | BindingKind::Const) => Err(redeclaration(name)),
             Some(_) => Ok(()),
             None => {
-                let kind = if name.name == "arguments" && self.has_arguments(scope) {
+                let kind = if name.name == "arguments" && self.has_this(scope) {
                     BindingKind::Arguments
                 } else {
                     BindingKind::Var
@@ -288,8 +292,8 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn has_arguments(&self, scope: ScopeId) -> bool {
-        self.tree.scope(scope).kind == ScopeKind::Function(FunctionKind::Normal)
+    fn has_this(&self, scope: ScopeId) -> bool {
+        matches!(self.tree.scope(scope).kind, ScopeKind::Function(kind) if kind.has_this())
     }
 
     fn parent(&self, scope: ScopeId) -> ScopeId {
@@ -324,9 +328,15 @@ impl<'a> Analyzer<'a> {
             if let Some(id) = self.tree.lookup(scope, name) {
                 return Some((id, crossed));
             }
-            if name == "arguments" && self.has_arguments(scope) {
-                let id = self.add_binding(scope, name, BindingKind::Arguments);
-                return Some((id, crossed));
+            let implicit = match name {
+                "arguments" => Some(BindingKind::Arguments),
+                "this" => Some(BindingKind::This),
+                _ => None,
+            };
+            if let Some(kind) = implicit
+                && self.has_this(scope)
+            {
+                return Some((self.add_binding(scope, name, kind), crossed));
             }
             let Scope { kind, parent, .. } = self.tree.scope(scope);
             crossed |= matches!(kind, ScopeKind::Function(_));
@@ -486,14 +496,16 @@ impl<'a> Analyzer<'a> {
                     self.refer(Ident { name, span });
                     return Ok(());
                 }
-                ExprKind::Update { target, .. } => {
-                    self.refer(target);
+                ExprKind::This => {
+                    let (name, span) = ("this", expr.span);
+                    self.refer(Ident { name, span });
                     return Ok(());
                 }
+                ExprKind::Update { target, .. } => return self.visit_target(&target),
                 ExprKind::Paren(inner) => inner,
                 ExprKind::Unary { operand, .. } => operand,
                 ExprKind::Assign { target, value, .. } => {
-                    self.refer(target);
+                    self.visit_target(&target)?;
                     value
                 }
                 ExprKind::Binary { left, right, .. } | ExprKind::Logical { left, right, .. } => {
@@ -503,6 +515,25 @@ impl<'a> Analyzer<'a> {
                 ExprKind::Call { callee, args } => {
                     self.visit_exprs(args)?;
                     callee
+                }
+                ExprKind::New { callee, args } => {
+                    self.visit_exprs(args)?;
+                    callee
+                }
+                ExprKind::Member(Member { object, key }) => {
+                    if let MemberKey::Computed(key) = key {
+                        self.visit_expr(key)?;
+                    }
+                    object
+                }
+                ExprKind::Object(properties) => {
+                    for property in properties {
+                        if let PropertyKey::Computed(key) = property.key {
+                            self.visit_expr(key)?;
+                        }
+                        self.visit_expr(&property.value)?;
+                    }
+                    return Ok(());
                 }
                 ExprKind::Conditional {
                     test,
@@ -516,6 +547,22 @@ impl<'a> Analyzer<'a> {
                 ExprKind::Sequence(exprs) => return self.visit_exprs(exprs),
                 ExprKind::Function(function) => return self.visit_function_expr(function),
             };
+        }
+    }
+
+    fn visit_target(&mut self, target: &Target<'a>) -> Result<()> {
+        match target {
+            Target::Ident(name) => {
+                self.refer(*name);
+                Ok(())
+            }
+            Target::Member(Member { object, key }) => {
+                self.visit_expr(object)?;
+                match key {
+                    MemberKey::Name(_) => Ok(()),
+                    MemberKey::Computed(key) => self.visit_expr(key),
+                }
+            }
         }
     }
 

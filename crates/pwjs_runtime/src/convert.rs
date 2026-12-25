@@ -6,6 +6,8 @@ use pwjs_syntax::{is_line_terminator, is_whitespace, parse_power_of_two_radix};
 
 use crate::cells::JsString;
 use crate::error::{ErrorKind, Throw};
+use crate::object::{Object, is_callable};
+use crate::property::PropertyKey;
 use crate::value::Value;
 use crate::vm::Vm;
 
@@ -114,15 +116,51 @@ pub fn number_to_string(n: f64) -> String {
     out
 }
 
-#[expect(
-    clippy::wrong_self_convention,
-    reason = "named after the spec; `self` is not what gets converted"
-)]
+/// Which kind of primitive value is preferred. The spec's default hint is the
+/// same as `Number` for all objects that exist so far.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hint {
+    Number,
+    String,
+}
+
 impl Vm {
-    /// Functions have no `toString` or `valueOf` until milestone M2.
-    pub(crate) fn throw_no_primitive(&mut self) -> Throw {
-        let message = "converting a function to a primitive value";
-        self.throw(ErrorKind::Unsupported, message)
+    /// Converts objects, and returns everything else as it is.
+    /// <https://tc39.es/ecma262/#sec-toprimitive>, without symbols.
+    pub(crate) fn to_primitive(&mut self, value: Value, hint: Hint) -> Result<Value, Throw> {
+        debug_assert!(!value.is_empty(), "an uninitialized value leaked");
+        let Some(object) = value.downcast::<Object>() else {
+            return Ok(value);
+        };
+        let mut methods = [self.names.value_of, self.names.to_string];
+        if hint == Hint::String {
+            methods.reverse();
+        }
+        for method in methods {
+            let method = self.get(object, method)?;
+            if is_callable(method) {
+                let result = self.call(method, value, &[])?;
+                if result.downcast::<Object>().is_none() {
+                    return Ok(result);
+                }
+            }
+        }
+        let message = "cannot convert an object to a primitive value";
+        Err(self.throw(ErrorKind::TypeError, message))
+    }
+
+    /// <https://tc39.es/ecma262/#sec-topropertykey>
+    pub(crate) fn to_property_key(&mut self, value: Value) -> Result<PropertyKey, Throw> {
+        if let Some(index) = value.as_i32().and_then(|int| u32::try_from(int).ok()) {
+            return Ok(PropertyKey::Index(index));
+        }
+        let value = self.to_primitive(value, Hint::String)?;
+        if let Some(string) = value.downcast::<JsString>() {
+            return Ok(self.key_from_string(string));
+        }
+        let mut units = Vec::new();
+        self.append_string(value, &mut units)?;
+        Ok(self.key(&units))
     }
 
     /// <https://tc39.es/ecma262/#sec-tonumber>
@@ -138,7 +176,8 @@ impl Vm {
         } else if let Some(string) = value.downcast::<JsString>() {
             Ok(string_to_number(string.units()))
         } else {
-            Err(self.throw_no_primitive())
+            let primitive = self.to_primitive(value, Hint::Number)?;
+            self.to_number(primitive)
         }
     }
 
@@ -154,7 +193,8 @@ impl Vm {
         if let Some(string) = value.downcast::<JsString>() {
             out.extend_from_slice(string.units());
         } else if value.is_cell() {
-            return Err(self.throw_no_primitive());
+            let primitive = self.to_primitive(value, Hint::String)?;
+            return self.append_string(primitive, out);
         } else if let Some(n) = value.as_f64() {
             out.extend(number_to_string(n).encode_utf16());
         } else {

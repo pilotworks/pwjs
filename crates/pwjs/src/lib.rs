@@ -15,7 +15,7 @@
 use std::fmt;
 
 use pwjs_bytecode::{CompileErrorKind, compile_script};
-use pwjs_runtime::{JsString, NativeFunction, Vm};
+use pwjs_runtime::{JsString, Object, Vm};
 use pwjs_syntax::scope::analyze_scopes;
 use pwjs_syntax::{Arena, ParseErrorKind, Span, parse_script};
 
@@ -86,6 +86,8 @@ pub enum Value {
     Function {
         name: String,
     },
+    /// Any other object. Its contents are not accessible yet.
+    Object,
 }
 
 impl Value {
@@ -101,15 +103,11 @@ impl Value {
         } else if let Some(string) = value.downcast::<JsString>() {
             Self::String(string.to_string_lossy())
         } else {
-            let name = match value.downcast::<NativeFunction>() {
-                Some(function) => function.name().to_owned(),
-                None => {
-                    let function = value.downcast::<pwjs_runtime::Function>();
-                    let function = function.expect("every other value is a function");
-                    function.name().to_owned()
-                }
-            };
-            Self::Function { name }
+            let object = value.downcast::<Object>();
+            match object.and_then(|object| object.function_name()) {
+                Some(name) => Self::Function { name },
+                None => Self::Object,
+            }
         }
     }
 }
@@ -125,6 +123,7 @@ impl fmt::Display for Value {
             Self::String(string) => f.write_str(string),
             Self::Function { name } if name.is_empty() => f.write_str("[function]"),
             Self::Function { name } => write!(f, "[function {name}]"),
+            Self::Object => f.write_str("[object]"),
         }
     }
 }

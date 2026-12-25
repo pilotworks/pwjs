@@ -1,4 +1,5 @@
 use std::fmt::{self, Display, Formatter, Write};
+use std::ops::Range;
 
 use pwjs_syntax::ast::FunctionKind;
 
@@ -15,6 +16,8 @@ pub struct CodeBlock {
     /// The `name` of the function. Empty for scripts and anonymous functions.
     pub name: String,
     pub strict: bool,
+    /// The source range of the function, which `toString` returns.
+    pub source: Range<u32>,
     pub params: u32,
     pub registers: u32,
     /// How many inline cache slots the code uses.
@@ -160,10 +163,14 @@ impl CodeBlock {
                 Operand::Slot | Operand::Hops | Operand::Int | Operand::Count => true,
             });
             let [_, _, first] = instruction.narrow.map(u32::from);
-            let args_in_bounds = instruction.op != Op::Call
-                || first
-                    .checked_add(instruction.words[0])
-                    .is_some_and(|end| end <= self.registers);
+            let used = match instruction.op {
+                Op::Call | Op::New => Some(instruction.words[0]),
+                Op::CallMethod => instruction.words[0].checked_add(1),
+                _ => Some(0),
+            };
+            let args_in_bounds = used
+                .and_then(|count| first.checked_add(count))
+                .is_some_and(|end| end <= self.registers);
             if !in_bounds || !args_in_bounds || instruction.op == Op::Wide {
                 return Err(format!("invalid operand at {}", instruction.offset));
             }
@@ -188,6 +195,7 @@ impl CodeBlock {
                 f.write_str(match kind {
                     FunctionKind::Normal => "function",
                     FunctionKind::Arrow => "arrow",
+                    FunctionKind::Method => "method",
                 })?;
                 write!(f, " #{path}")?;
                 if !self.name.is_empty() {

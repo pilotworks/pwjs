@@ -1,0 +1,185 @@
+//! Property keys, attributes and descriptors.
+
+use std::ops::BitOr;
+
+use pwjs_gc::Gc;
+
+use crate::cells::JsString;
+use crate::convert::number_to_string;
+use crate::value::Value;
+use crate::vm::Vm;
+
+/// A property key in its unique form, so that comparing keys is cheap.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PropertyKey {
+    /// An array index: a canonical integer below 2^32 - 1.
+    Index(u32),
+    /// Any other string. There is only one such cell for each content.
+    String(Gc<JsString>),
+}
+
+impl PropertyKey {
+    pub(crate) fn to_string_lossy(self) -> String {
+        match self {
+            Self::Index(index) => index.to_string(),
+            Self::String(string) => string.to_string_lossy(),
+        }
+    }
+}
+
+/// Parses an array index such as `"12"`, but not `"012"`.
+fn parse_index(units: &[u16]) -> Option<u32> {
+    if units.is_empty() || units.len() > 10 || (units[0] == u16::from(b'0') && units.len() > 1) {
+        return None;
+    }
+    let mut index: u64 = 0;
+    for &unit in units {
+        let digit = unit.checked_sub(u16::from(b'0')).filter(|&d| d < 10)?;
+        index = index * 10 + u64::from(digit);
+    }
+    u32::try_from(index).ok().filter(|&index| index != u32::MAX)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Attributes(u8);
+
+impl Attributes {
+    pub const NONE: Self = Self(0);
+    pub const WRITABLE: Self = Self(1);
+    pub const ENUMERABLE: Self = Self(2);
+    pub const CONFIGURABLE: Self = Self(4);
+    /// The value is an `Accessor` cell.
+    pub const ACCESSOR: Self = Self(8);
+    /// What assignment creates.
+    pub const DEFAULT: Self = Self(7);
+    /// What most builtin properties have.
+    pub const HIDDEN: Self = Self(5);
+
+    pub fn has(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// Returns `flag` if `condition` holds, otherwise nothing.
+    pub fn when(condition: bool, flag: Self) -> Self {
+        if condition { flag } else { Self::NONE }
+    }
+}
+
+impl BitOr for Attributes {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// A stored property. The value is an `Accessor` cell if the attributes say so.
+#[derive(Clone, Copy)]
+pub(crate) struct Slot {
+    pub value: Value,
+    pub attributes: Attributes,
+}
+
+/// <https://tc39.es/ecma262/#sec-property-descriptor-specification-type>
+#[derive(Default, Clone, Copy)]
+pub(crate) struct Descriptor {
+    pub value: Option<Value>,
+    pub get: Option<Value>,
+    pub set: Option<Value>,
+    pub writable: Option<bool>,
+    pub enumerable: Option<bool>,
+    pub configurable: Option<bool>,
+}
+
+impl Descriptor {
+    pub fn is_accessor(&self) -> bool {
+        self.get.is_some() || self.set.is_some()
+    }
+
+    pub fn is_data(&self) -> bool {
+        self.value.is_some() || self.writable.is_some()
+    }
+}
+
+/// Property keys that the engine itself uses.
+pub(crate) struct Names {
+    pub configurable: PropertyKey,
+    pub constructor: PropertyKey,
+    pub enumerable: PropertyKey,
+    pub get: PropertyKey,
+    pub length: PropertyKey,
+    pub name: PropertyKey,
+    pub prototype: PropertyKey,
+    pub set: PropertyKey,
+    pub to_string: PropertyKey,
+    pub value: PropertyKey,
+    pub value_of: PropertyKey,
+    pub writable: PropertyKey,
+}
+
+impl Vm {
+    /// Returns the unique key for these characters.
+    pub(crate) fn key(&mut self, units: &[u16]) -> PropertyKey {
+        if let Some(index) = parse_index(units) {
+            return PropertyKey::Index(index);
+        }
+        if let Some(string) = self.atoms.get(units) {
+            return PropertyKey::String(*string);
+        }
+        let string = self.alloc(JsString::new(units));
+        let key = PropertyKey::String(string);
+        string.key.set(Some(key));
+        self.atoms.insert(units.into(), string);
+        key
+    }
+
+    pub(crate) fn key_from_str(&mut self, name: &str) -> PropertyKey {
+        let units: Vec<u16> = name.encode_utf16().collect();
+        self.key(&units)
+    }
+
+    pub(crate) fn key_from_string(&mut self, string: Gc<JsString>) -> PropertyKey {
+        if let Some(key) = string.key.get() {
+            return key;
+        }
+        let key = self.key(string.units());
+        string.key.set(Some(key));
+        key
+    }
+
+    pub(crate) fn key_to_value(&mut self, key: PropertyKey) -> Value {
+        match key {
+            PropertyKey::String(string) => Value::from_cell(string),
+            PropertyKey::Index(index) => {
+                let text = number_to_string(f64::from(index));
+                self.new_string(text.encode_utf16().collect::<Vec<_>>())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indices() {
+        let parse = |text: &str| parse_index(&text.encode_utf16().collect::<Vec<_>>());
+        assert_eq!(parse("0"), Some(0));
+        assert_eq!(parse("4294967294"), Some(4294967294));
+        for text in [
+            "",
+            "00",
+            "01",
+            "4294967295",
+            "99999999999",
+            "-1",
+            "1.0",
+            " 1",
+            "1e3",
+            "٣",
+        ] {
+            assert_eq!(parse(text), None, "{text:?}");
+        }
+    }
+}

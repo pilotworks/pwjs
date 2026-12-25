@@ -1,13 +1,17 @@
+use std::collections::HashMap;
+use std::ptr::NonNull;
 use std::rc::Rc;
 
 use pwjs_bytecode::{CodeBlock, GlobalKind};
 use pwjs_gc::{Cell, Gc, Heap};
 
-use crate::cells::{Function, JsString, NativeFunction};
-use crate::code::Code;
+use crate::cells::JsString;
 use crate::error::{Error, ErrorKind, Throw};
-use crate::globals::{Global, GlobalState, Globals};
+use crate::globals::Globals;
+use crate::object::{Function, NativeFunction, Object, ObjectKind};
+use crate::property::{Attributes, Names, PropertyKey};
 use crate::stack::Stack;
+use crate::structure::Structure;
 use crate::value::Value;
 
 /// Runs bytecode and owns everything it creates.
@@ -16,8 +20,23 @@ use crate::value::Value;
 pub struct Vm {
     pub(crate) heap: Heap,
     pub(crate) stack: Stack,
+    /// Where the next frame goes when native code calls a function.
+    pub(crate) stack_top: NonNull<u64>,
+    /// How many times the interpreter has been entered from native code.
+    pub(crate) native_depth: u32,
     pub(crate) globals: Globals,
     pub(crate) type_names: TypeNames,
+    /// The unique cell for each string that is a property key.
+    pub(crate) atoms: HashMap<Box<[u16]>, Gc<JsString>>,
+    pub(crate) names: Names,
+    /// The structure for objects without a prototype.
+    pub(crate) null_structure: Gc<Structure>,
+    pub(crate) global_object: Gc<Object>,
+    pub(crate) object_prototype: Gc<Object>,
+    pub(crate) function_prototype: Gc<Object>,
+    pub(crate) number_prototype: Gc<Object>,
+    pub(crate) string_prototype: Gc<Object>,
+    pub(crate) boolean_prototype: Gc<Object>,
     /// Set while a [`Throw`] is on its way.
     pub(crate) error: Option<Error>,
 }
@@ -41,10 +60,15 @@ impl Default for Vm {
 impl Vm {
     pub fn new() -> Self {
         let mut heap = Heap::new();
-        let mut name = |text: &str| {
-            let units: Vec<u16> = text.encode_utf16().collect();
-            Value::from_cell(alloc(&mut heap, JsString::new(units)))
+        let mut atoms = HashMap::new();
+        let mut atom = |text: &str| {
+            let units: Box<[u16]> = text.encode_utf16().collect();
+            let string = alloc(&mut heap, JsString::new(units.clone()));
+            string.key.set(Some(PropertyKey::String(string)));
+            atoms.insert(units, string);
+            string
         };
+        let mut name = |text: &str| Value::from_cell(atom(text));
         let type_names = TypeNames {
             undefined: name("undefined"),
             object: name("object"),
@@ -53,25 +77,61 @@ impl Vm {
             string: name("string"),
             function: name("function"),
         };
+        let mut key = |text: &str| PropertyKey::String(atom(text));
+        let names = Names {
+            configurable: key("configurable"),
+            constructor: key("constructor"),
+            enumerable: key("enumerable"),
+            get: key("get"),
+            length: key("length"),
+            name: key("name"),
+            prototype: key("prototype"),
+            set: key("set"),
+            to_string: key("toString"),
+            value: key("value"),
+            value_of: key("valueOf"),
+            writable: key("writable"),
+        };
+        let empty = Value::from_cell(atom(""));
+
+        let null_structure = alloc(&mut heap, Structure::root(None));
+        let object_prototype = Object::new(null_structure, ObjectKind::Ordinary);
+        let object_prototype = alloc(&mut heap, object_prototype);
+        let structure = alloc(&mut heap, Structure::root(Some(object_prototype)));
+        object_prototype.structure_for_children.set(Some(structure));
+        let mut object = |kind| alloc(&mut heap, Object::new(structure, kind));
+        // The spec makes this one a function, for old code that calls it.
+        let function_prototype = object(ObjectKind::Native(NativeFunction {
+            name: String::new(),
+            length: 0,
+            is_constructor: false,
+            call: Box::new(|_, _, _| Ok(Value::UNDEFINED)),
+        }));
+        let number_prototype = object(ObjectKind::Primitive(Value::from_i32(0)));
+        let string_prototype = object(ObjectKind::Primitive(empty));
+        let boolean_prototype = object(ObjectKind::Primitive(Value::FALSE));
+        let global_object = object(ObjectKind::Global);
+
+        let stack = Stack::new();
         let mut vm = Self {
             heap,
-            stack: Stack::new(),
+            stack_top: stack.bottom(),
+            stack,
+            native_depth: 0,
             globals: Globals::default(),
             type_names,
+            atoms,
+            names,
+            null_structure,
+            global_object,
+            object_prototype,
+            function_prototype,
+            number_prototype,
+            string_prototype,
+            boolean_prototype,
             error: None,
         };
-        let constants = [
-            ("undefined", Value::UNDEFINED),
-            ("NaN", Value::from_f64(f64::NAN)),
-            ("Infinity", Value::from_f64(f64::INFINITY)),
-        ];
-        for (name, value) in constants {
-            let state = GlobalState::Property {
-                writable: false,
-                deletable: false,
-            };
-            vm.set_global(name, state, value);
-        }
+        vm.install_builtins();
         vm
     }
 
@@ -83,23 +143,21 @@ impl Vm {
         Value::from_cell(self.alloc(JsString::new(units)))
     }
 
-    fn set_global(&mut self, name: &str, state: GlobalState, value: Value) {
-        let name: Vec<u16> = name.encode_utf16().collect();
-        let index = self.globals.index_of(&name);
-        *self.globals.get_mut(index) = Global { state, value };
+    pub(crate) fn new_string_from(&mut self, text: &str) -> Value {
+        self.new_string(text.encode_utf16().collect::<Vec<_>>())
     }
 
     /// Defines a global function that calls back into the host.
     pub fn define_function(&mut self, name: &str, call: impl Fn(&[Value]) -> Value + 'static) {
-        let function = self.alloc(NativeFunction {
+        let function = self.new_native(NativeFunction {
             name: name.to_owned(),
-            call: Box::new(call),
+            length: 0,
+            is_constructor: false,
+            call: Box::new(move |_, _, args| Ok(call(args))),
         });
-        let state = GlobalState::Property {
-            writable: true,
-            deletable: true,
-        };
-        self.set_global(name, state, Value::from_cell(function));
+        let key = self.key_from_str(name);
+        let value = Value::from_cell(function);
+        self.define(self.global_object, key, value, Attributes::HIDDEN);
     }
 
     /// Records an error. The caller returns the result to the interpreter.
@@ -123,9 +181,14 @@ impl Vm {
             panic!("malformed bytecode: {message}");
         }
         let result = self.declare_globals(&code).and_then(|()| {
-            let code: Gc<Code> = self.load(code, &Rc::from(source));
-            let function = self.alloc(Function { code, env: None });
-            self.execute(function)
+            let function = Function {
+                code: self.load(code, &Rc::from(source)),
+                env: None,
+                name: Default::default(),
+            };
+            let structure = self.null_structure;
+            let function = self.alloc(Object::new(structure, ObjectKind::Function(function)));
+            self.execute(function, Value::UNDEFINED, &[])
         });
         result.map_err(|Throw| self.error.take().expect("a throw records its error"))
     }
@@ -133,8 +196,8 @@ impl Vm {
     /// <https://tc39.es/ecma262/#sec-globaldeclarationinstantiation>
     fn declare_globals(&mut self, code: &CodeBlock) -> Result<(), Throw> {
         let declarations = code.globals.iter().map(|global| {
-            let name: Vec<u16> = global.name.encode_utf16().collect();
-            (self.globals.index_of(&name), global)
+            let key = self.key_from_str(&global.name);
+            (self.globals.index_of(key), global)
         });
         let declarations: Vec<_> = declarations.collect();
         // Check everything first, so that a failure declares nothing.
@@ -150,7 +213,8 @@ impl Vm {
         }
         for (index, global) in declarations {
             match global.kind {
-                GlobalKind::Var | GlobalKind::Function => self.globals.declare_var(index),
+                GlobalKind::Var => self.globals.declare_var(index, false),
+                GlobalKind::Function => self.globals.declare_var(index, true),
                 GlobalKind::Let => self.globals.declare_lexical(index, false),
                 GlobalKind::Const => self.globals.declare_lexical(index, true),
             }

@@ -2,28 +2,61 @@
 
 use pwjs_bytecode::Op;
 use pwjs_gc::Gc;
+use pwjs_syntax::ast::FunctionKind;
 
-use crate::cells::{Environment, Function, JsString, NativeFunction};
+use crate::cells::{Accessor, Environment, JsString};
 use crate::code::Code;
 use crate::convert::to_boolean;
 use crate::error::{ErrorKind, Throw};
-use crate::globals::GlobalState;
+use crate::object::{Function, Object, ObjectKind, accessor};
 use crate::operators::strict_equals;
-use crate::stack::{Frame, ReturnTo};
+use crate::property::{Attributes, PropertyKey};
+use crate::stack::{Call, Frame, ReturnTo};
 use crate::value::Value;
 use crate::vm::Vm;
 
+/// How often native code may enter the interpreter, before that counts as a
+/// stack overflow. Sized for a 2 MiB native stack, like the limit of the parser.
+const MAX_NATIVE_DEPTH: u32 = if cfg!(debug_assertions) { 40 } else { 400 };
+
 impl Vm {
-    /// Calls `function` without arguments and runs until it returns.
+    /// Calls a JS function from native code and runs until it returns.
     ///
-    /// Calls between JS functions push a frame and stay in this loop.
-    pub(crate) fn execute(&mut self, function: Gc<Function>) -> Result<Value, Throw> {
-        // SAFETY: nothing else is running, as native functions cannot call back.
-        let first = unsafe { self.stack.push(self.stack.bottom(), function, &[], None) };
+    /// Calls between JS functions push a frame and stay in the loop. This is only
+    /// for calls that go through native code, such as getters and `valueOf`.
+    pub(crate) fn execute(
+        &mut self,
+        function: Gc<Object>,
+        this: Value,
+        args: &[Value],
+    ) -> Result<Value, Throw> {
+        if self.native_depth == MAX_NATIVE_DEPTH {
+            return Err(self.throw_stack_overflow());
+        }
+        let bottom = self.stack_top;
+        self.native_depth += 1;
+        let result = self.run(function, this, args);
+        self.native_depth -= 1;
+        self.stack_top = bottom;
+        result
+    }
+
+    fn run(&mut self, function: Gc<Object>, this: Value, args: &[Value]) -> Result<Value, Throw> {
+        let mut code = function.as_function().expect("the caller checked").code;
+        let call = Call {
+            function,
+            code,
+            this,
+            args,
+            constructs: false,
+        };
+        // SAFETY: `stack_top` is always the end of the last frame.
+        let first = unsafe { self.stack.push(self.stack_top, call, None) };
         let Some(mut frame) = first else {
             return Err(self.throw_stack_overflow());
         };
-        let mut code = function.code;
+        // SAFETY: `frame` was just pushed.
+        self.stack_top = unsafe { frame.end() };
         let mut words = code.words.as_ptr();
         // The next word to read.
         let mut pc: u32 = 0;
@@ -118,17 +151,61 @@ impl Vm {
             }
             macro_rules! return_ {
                 ($value:expr) => {{
-                    let value = $value;
+                    let mut value = $value;
+                    // SAFETY: `frame` is on the stack.
+                    if unsafe { frame.constructs() } && value.downcast::<Object>().is_none() {
+                        // SAFETY: as above.
+                        value = unsafe { frame.this() };
+                    }
                     // SAFETY: `frame` is on the stack.
                     let Some(to) = (unsafe { frame.return_to() }) else {
                         return Ok(value);
                     };
                     frame = to.frame;
                     // SAFETY: the caller is still on the stack below.
-                    code = unsafe { frame.code() };
+                    (code, self.stack_top) = unsafe { (frame.code(), frame.end()) };
                     words = code.words.as_ptr();
                     pc = to.pc;
                     set!(to.dst, value);
+                }};
+            }
+
+            // Continues in a new frame for a JS function.
+            macro_rules! enter {
+                ($call:expr) => {{
+                    let call: Call<'_> = $call;
+                    let dst = a;
+                    let return_to = ReturnTo { frame, pc, dst };
+                    // SAFETY: `frame` is the top of the stack.
+                    let pushed = unsafe { self.stack.push(frame.end(), call, Some(return_to)) };
+                    let Some(pushed) = pushed else {
+                        check!(Err(self.throw_stack_overflow()))
+                    };
+                    frame = pushed;
+                    code = call.code;
+                    words = code.words.as_ptr();
+                    pc = 0;
+                    // SAFETY: `frame` was just pushed.
+                    self.stack_top = unsafe { frame.end() };
+                }};
+            }
+            macro_rules! call {
+                ($callee:expr, $this:expr, $args:expr) => {{
+                    let (callee, this, args): (Value, Value, &[Value]) = ($callee, $this, $args);
+                    let object = callee.downcast::<Object>();
+                    match object.as_ref().map(|object| &object.kind) {
+                        Some(ObjectKind::Function(function)) => enter!(Call {
+                            function: object.expect("just matched"),
+                            code: function.code,
+                            this,
+                            args,
+                            constructs: false,
+                        }),
+                        Some(ObjectKind::Native(native)) => {
+                            set!(a, check!((native.call)(self, this, args)));
+                        }
+                        _ => check!(Err(self.throw_not_callable(callee))),
+                    }
                 }};
             }
 
@@ -156,15 +233,31 @@ impl Vm {
                 }
                 Op::LoadOuterEnv => {
                     // SAFETY: `frame` is on the stack.
-                    let callee = unsafe { frame.callee() };
-                    set!(a, callee.env.map_or(Value::EMPTY, Value::from_cell));
+                    let env = unsafe { frame.callee() }.as_function().and_then(|f| f.env);
+                    set!(a, env.map_or(Value::EMPTY, Value::from_cell));
                 }
+                Op::LoadThis => {
+                    // SAFETY: `frame` is on the stack.
+                    let this = unsafe { frame.this() };
+                    let this = if code.strict || this.downcast::<Object>().is_some() {
+                        this
+                    } else if this.is_undefined() || this.is_null() {
+                        Value::from_cell(self.global_object)
+                    } else {
+                        Value::from_cell(check!(self.to_object(this)))
+                    };
+                    set!(a, this);
+                }
+                Op::LoadGlobalThis => set!(a, Value::from_cell(self.global_object)),
 
                 Op::NewClosure => {
                     let index = word!();
                     let env = optional_env(get!(b));
                     let code = code.functions[index as usize];
-                    let function = self.alloc(Function { code, env });
+                    let name = Default::default();
+                    let function = ObjectKind::Function(Function { code, env, name });
+                    let structure = self.root_structure(Some(self.function_prototype));
+                    let function = self.alloc(Object::new(structure, function));
                     set!(a, Value::from_cell(function));
                 }
                 Op::NewEnv => {
@@ -182,41 +275,119 @@ impl Vm {
                 Op::GetOuter => set!(a, outer_env(frame, b).get(c as usize)),
                 Op::SetOuter => outer_env(frame, a).set(b as usize, get!(c)),
 
-                Op::GetGlobal => {
+                Op::GetGlobal | Op::GetGlobalForTypeof => {
                     let name = word!();
                     pc += 1;
                     let global = self.globals.get(code.globals[name as usize]);
-                    if global.state == GlobalState::Missing || global.value.is_empty() {
-                        check!(Err(self.throw_unreadable_global(&code, name)));
-                    } else {
-                        set!(a, global.value);
-                    }
-                }
-                Op::GetGlobalForTypeof => {
-                    let name = word!();
-                    pc += 1;
-                    // A missing one has the value `undefined`.
-                    let value = self.globals.get(code.globals[name as usize]).value;
-                    if value.is_empty() {
-                        check!(Err(self.throw_unreadable_global(&code, name)));
-                    }
+                    let value = match (global.lexical, global.property) {
+                        (Some(lexical), _) if !lexical.value.is_empty() => lexical.value,
+                        (None, Some(slot)) if !slot.attributes.has(Attributes::ACCESSOR) => {
+                            slot.value
+                        }
+                        _ => check!(self.read_global(&code, name, op == Op::GetGlobalForTypeof)),
+                    };
                     set!(a, value);
                 }
                 Op::SetGlobal => {
                     let name = word!();
                     pc += 1;
                     let value = get!(a);
-                    check!(self.set_global_variable(&code, name, value));
+                    check!(self.write_global(&code, name, value));
                 }
                 Op::InitGlobal => {
                     let name = word!();
-                    let global = self.globals.get_mut(code.globals[name as usize]);
-                    global.value = get!(a);
+                    let index = code.globals[name as usize];
+                    self.globals.initialize(index, get!(a));
                 }
                 Op::DeleteGlobal => {
                     let name = word!();
-                    let deleted = self.globals.delete(code.globals[name as usize]);
+                    let deleted = self.delete(self.global_object, key_of(&code, name));
                     set!(a, Value::from_bool(deleted));
+                }
+
+                Op::GetNamed => {
+                    let name = word!();
+                    pc += 1;
+                    let base = get!(b);
+                    set!(a, check!(self.get_value(base, key_of(&code, name))));
+                }
+                Op::SetNamed => {
+                    let name = word!();
+                    pc += 1;
+                    let (base, value) = (get!(a), get!(b));
+                    check!(self.set_value(base, key_of(&code, name), value, code.strict));
+                }
+                Op::GetKeyed => {
+                    pc += 1;
+                    let (base, key) = (get!(b), get!(c));
+                    check!(self.check_has_properties(base, "read"));
+                    let key = check!(self.to_property_key(key));
+                    set!(a, check!(self.get_value(base, key)));
+                }
+                Op::SetKeyed => {
+                    pc += 1;
+                    let (base, key, value) = (get!(a), get!(b), get!(c));
+                    check!(self.check_has_properties(base, "set"));
+                    let key = check!(self.to_property_key(key));
+                    check!(self.set_value(base, key, value, code.strict));
+                }
+                Op::DeleteProperty => {
+                    let (base, key) = (get!(b), get!(c));
+                    let object = check!(self.to_object(base));
+                    let key = check!(self.to_property_key(key));
+                    let deleted = self.delete(object, key);
+                    if !deleted && code.strict {
+                        let message = format!("cannot delete `{}`", key.to_string_lossy());
+                        check!(Err(self.throw(ErrorKind::TypeError, message)));
+                    }
+                    set!(a, Value::from_bool(deleted));
+                }
+                Op::ToPropertyKey => {
+                    let value = get!(b);
+                    // An int32 is as good as its key.
+                    if value.as_i32().is_none() {
+                        let key = check!(self.to_property_key(value));
+                        set!(a, self.key_to_value(key));
+                    } else {
+                        set!(a, value);
+                    }
+                }
+                Op::NewObject => {
+                    let object = self.new_object(Some(self.object_prototype));
+                    set!(a, Value::from_cell(object));
+                }
+                Op::DefineNamed => {
+                    let name = word!();
+                    let key = key_of(&code, name);
+                    self.define(object(get!(a)), key, get!(b), Attributes::DEFAULT);
+                }
+                Op::DefineKeyed => {
+                    let key = check!(self.to_property_key(get!(b)));
+                    self.define(object(get!(a)), key, get!(c), Attributes::DEFAULT);
+                }
+                Op::DefineGetter | Op::DefineSetter => {
+                    let key = check!(self.to_property_key(get!(b)));
+                    self.define_accessor(object(get!(a)), key, get!(c), op == Op::DefineGetter);
+                }
+                Op::SetPrototype => {
+                    let prototype = get!(b);
+                    let target = prototype.downcast::<Object>();
+                    if target.is_some() || prototype.is_null() {
+                        self.set_prototype(object(get!(a)), target);
+                    }
+                }
+                Op::NameFunction => {
+                    let prefix = match word!() {
+                        1 => "get ",
+                        2 => "set ",
+                        _ => "",
+                    };
+                    let mut name: Vec<u16> = prefix.encode_utf16().collect();
+                    check!(self.append_string(get!(b), &mut name));
+                    let name = self.new_string(name);
+                    let function = object(get!(a));
+                    let function = function.as_function().expect("the value is a function");
+                    function.name.set(Some(name));
                 }
 
                 Op::CheckInitialized => {
@@ -316,30 +487,48 @@ impl Vm {
                 Op::Call => {
                     let count = word!();
                     pc += 1;
-                    let callee = get!(b);
                     // SAFETY: `verify` checked that the registers exist. Nothing
-                    // writes to them while `args` is in use: `push` writes to
-                    // the new frame, and native functions cannot reach them.
+                    // writes to them while `args` is in use, as every frame that
+                    // the callee creates comes after this one.
                     let args = unsafe { frame.slice(c, count) };
-                    if let Some(function) = callee.downcast::<Function>() {
-                        let dst = a;
-                        let return_to = ReturnTo { frame, pc, dst };
-                        // SAFETY: `frame` is the top of the stack.
-                        let pushed = unsafe {
-                            self.stack
-                                .push(frame.end(), function, args, Some(return_to))
-                        };
-                        let Some(pushed) = pushed else {
-                            check!(Err(self.throw_stack_overflow()))
-                        };
-                        frame = pushed;
-                        code = function.code;
-                        words = code.words.as_ptr();
-                        pc = 0;
-                    } else if let Some(function) = callee.downcast::<NativeFunction>() {
-                        set!(a, (function.call)(args));
-                    } else {
-                        check!(Err(self.throw_not_callable(callee)));
+                    call!(get!(b), Value::UNDEFINED, args);
+                }
+                Op::CallMethod => {
+                    let count = word!();
+                    pc += 1;
+                    // SAFETY: as for `Call`. `this` and the arguments follow each
+                    // other.
+                    let registers = unsafe { frame.slice(c, count + 1) };
+                    call!(get!(b), registers[0], &registers[1..]);
+                }
+                Op::New => {
+                    let count = word!();
+                    pc += 1;
+                    let callee = get!(b);
+                    // SAFETY: as for `Call`.
+                    let args = unsafe { frame.slice(c, count) };
+                    let object = callee.downcast::<Object>();
+                    match object.as_ref().map(|object| &object.kind) {
+                        Some(ObjectKind::Function(function))
+                            if function.code.kind == Some(FunctionKind::Normal) =>
+                        {
+                            let class = object.expect("just matched");
+                            let prototype = check!(self.get(class, self.names.prototype));
+                            let prototype = prototype.downcast::<Object>();
+                            let prototype = prototype.unwrap_or(self.object_prototype);
+                            let this = self.new_object(Some(prototype));
+                            enter!(Call {
+                                function: class,
+                                code: function.code,
+                                this: Value::from_cell(this),
+                                args,
+                                constructs: true,
+                            });
+                        }
+                        Some(ObjectKind::Native(native)) if native.is_constructor => {
+                            set!(a, check!((native.call)(self, Value::UNDEFINED, args)));
+                        }
+                        _ => check!(Err(self.throw_not_constructor(callee))),
                     }
                 }
                 Op::Return => return_!(get!(a)),
@@ -360,61 +549,105 @@ impl Vm {
             names.boolean
         } else if value.downcast::<JsString>().is_some() {
             names.string
-        } else {
+        } else if value.downcast::<Object>().is_some_and(|o| o.is_callable()) {
             names.function
+        } else {
+            names.object
+        }
+    }
+
+    /// Reads the global variable that constant `name` of `code` refers to, if
+    /// that takes more than loading its value.
+    #[cold]
+    fn read_global(&mut self, code: &Code, name: u32, is_typeof: bool) -> Result<Value, Throw> {
+        let global = self.globals.get(code.globals[name as usize]);
+        if global.lexical.is_some() {
+            return Err(self.throw_uninitialized(code, name));
+        }
+        match self.find_property(self.global_object, key_of(code, name)) {
+            Some(slot) => self.slot_value(slot, Value::from_cell(self.global_object)),
+            None if is_typeof => Ok(Value::UNDEFINED),
+            None => Err(self.throw_undefined_global(code, name)),
         }
     }
 
     /// Assigns the global variable that constant `name` of `code` refers to.
-    fn set_global_variable(&mut self, code: &Code, name: u32, value: Value) -> Result<(), Throw> {
+    fn write_global(&mut self, code: &Code, name: u32, value: Value) -> Result<(), Throw> {
         let global = self.globals.get_mut(code.globals[name as usize]);
-        match global.state {
-            GlobalState::Missing => {
-                if code.strict {
-                    return Err(self.throw_unreadable_global(code, name));
-                }
-                global.state = GlobalState::Property {
-                    writable: true,
-                    deletable: true,
-                };
+        if let Some(lexical) = &mut global.lexical {
+            if lexical.value.is_empty() {
+                return Err(self.throw_uninitialized(code, name));
             }
-            GlobalState::Let | GlobalState::Const if global.value.is_empty() => {
-                return Err(self.throw_unreadable_global(code, name));
+            if lexical.is_const {
+                return Err(self.throw_const_assign(code, name));
             }
-            GlobalState::Const => return Err(self.throw_const_assign(code, name)),
-            GlobalState::Property {
-                writable: false, ..
-            } => {
-                if code.strict {
-                    let message = format!("cannot assign to read-only `{}`", name_of(code, name));
-                    return Err(self.throw(ErrorKind::TypeError, message));
-                }
-                return Ok(());
-            }
-            GlobalState::Let | GlobalState::Property { .. } => {}
+            lexical.value = value;
+            return Ok(());
         }
-        global.value = value;
-        Ok(())
+        let is_plain = |attributes: Attributes| {
+            attributes.has(Attributes::WRITABLE) && !attributes.has(Attributes::ACCESSOR)
+        };
+        if let Some(slot) = &mut global.property
+            && is_plain(slot.attributes)
+        {
+            slot.value = value;
+            return Ok(());
+        }
+        let key = key_of(code, name);
+        if code.strict && self.find_property(self.global_object, key).is_none() {
+            return Err(self.throw_undefined_global(code, name));
+        }
+        let global = Value::from_cell(self.global_object);
+        self.set_value(global, key, value, code.strict)
+    }
+
+    /// Adds a getter or setter to an object literal, keeping the other one if the
+    /// property has it already.
+    fn define_accessor(
+        &mut self,
+        object: Gc<Object>,
+        key: PropertyKey,
+        function: Value,
+        is_getter: bool,
+    ) {
+        let old = self.own_property(object, key);
+        let old = old.filter(|slot| slot.attributes.has(Attributes::ACCESSOR));
+        let (mut get, mut set) = old.map_or((Value::UNDEFINED, Value::UNDEFINED), |slot| {
+            let old = accessor(slot.value);
+            (old.get, old.set)
+        });
+        *(if is_getter { &mut get } else { &mut set }) = function;
+        let value = Value::from_cell(self.alloc(Accessor { get, set }));
+        let attributes = Attributes::ACCESSOR | Attributes::ENUMERABLE | Attributes::CONFIGURABLE;
+        self.define(object, key, value, attributes);
     }
 
     // Errors
 
-    /// Adds the position of the instruction at `pc` to the current error.
+    /// Throws for `undefined` and `null`. Comes before converting a key, which
+    /// can run JS.
+    fn check_has_properties(&mut self, base: Value, action: &str) -> Result<(), Throw> {
+        if !base.is_undefined() && !base.is_null() {
+            return Ok(());
+        }
+        let message = format!("cannot {action} properties of {base:?}");
+        Err(self.throw(ErrorKind::TypeError, message))
+    }
+
+    /// Adds the position of the instruction at `pc` to the current error, unless
+    /// a function it called did that already.
     #[cold]
     fn locate_error(&mut self, code: &Code, pc: u32) -> Throw {
-        if let Some(error) = &mut self.error {
+        if let Some(error) = &mut self.error
+            && error.position.is_none()
+        {
             error.position = code.position(pc);
         }
         Throw
     }
 
-    /// For a global variable that is missing or uninitialized.
     #[cold]
-    fn throw_unreadable_global(&mut self, code: &Code, name: u32) -> Throw {
-        let global = self.globals.get(code.globals[name as usize]);
-        if global.state != GlobalState::Missing {
-            return self.throw_uninitialized(code, name);
-        }
+    fn throw_undefined_global(&mut self, code: &Code, name: u32) -> Throw {
         let message = format!("`{}` is not defined", name_of(code, name));
         self.throw(ErrorKind::ReferenceError, message)
     }
@@ -440,13 +673,30 @@ impl Vm {
     }
 
     #[cold]
-    fn throw_not_callable(&mut self, callee: Value) -> Throw {
-        let mut text = Vec::new();
-        let message = match self.append_string(callee, &mut text) {
-            Ok(()) if callee.is_cell() => "a string is not a function".to_owned(),
-            _ => format!("{} is not a function", String::from_utf16_lossy(&text)),
-        };
+    pub(crate) fn throw_not_callable(&mut self, callee: Value) -> Throw {
+        let message = format!("{} is not a function", describe(callee));
         self.throw(ErrorKind::TypeError, message)
+    }
+
+    #[cold]
+    fn throw_not_constructor(&mut self, callee: Value) -> Throw {
+        let message = format!("{} is not a constructor", describe(callee));
+        self.throw(ErrorKind::TypeError, message)
+    }
+}
+
+/// Describes a value for an error message, without running any JS.
+fn describe(value: Value) -> String {
+    if let Some(object) = value.downcast::<Object>() {
+        match object.function_name() {
+            Some(name) if !name.is_empty() => format!("`{name}`"),
+            Some(_) => "the function".to_owned(),
+            None => "an object".to_owned(),
+        }
+    } else if value.is_cell() {
+        "a string".to_owned()
+    } else {
+        format!("{value:?}")
     }
 }
 
@@ -463,6 +713,15 @@ fn name_of(code: &Code, constant: u32) -> String {
     name.expect("names are strings").to_string_lossy()
 }
 
+fn key_of(code: &Code, constant: u32) -> PropertyKey {
+    code.keys[constant as usize].expect("the constant is a name")
+}
+
+/// For registers where the compiler put an object.
+fn object(value: Value) -> Gc<Object> {
+    value.downcast().expect("the register holds an object")
+}
+
 fn env(value: Value) -> Gc<Environment> {
     value.downcast().expect("the register holds an environment")
 }
@@ -476,7 +735,7 @@ fn optional_env(value: Value) -> Option<Gc<Environment>> {
 /// in.
 fn outer_env(frame: Frame, hops: u32) -> Gc<Environment> {
     // SAFETY: the interpreter passes the frame that is running.
-    let mut env = unsafe { frame.callee() }.env;
+    let mut env = unsafe { frame.callee() }.as_function().and_then(|f| f.env);
     for _ in 0..hops {
         env = env.and_then(|env| env.parent);
     }

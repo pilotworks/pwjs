@@ -1,52 +1,46 @@
-//! Global variables.
+//! Global variables: the declarations of all scripts, and the properties of the
+//! global object.
 //!
-//! One table holds both the declarations of all scripts and the properties of
-//! the global object. It splits up once there are objects, in milestone M2.
+//! Both are in one table. Code refers to a name by its index, so it does not
+//! have to look the name up each time.
 
 use std::collections::HashMap;
 
 use crate::error::ErrorKind;
+use crate::property::{Attributes, PropertyKey, Slot};
 use crate::value::Value;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GlobalState {
-    Missing,
-    /// A property of the global object.
-    Property {
-        writable: bool,
-        deletable: bool,
-    },
-    Let,
-    Const,
+pub(crate) struct Global {
+    /// A `let` or `const`, which hides the property.
+    pub lexical: Option<Lexical>,
+    pub property: Option<Slot>,
 }
 
-pub(crate) struct Global {
-    pub state: GlobalState,
+#[derive(Clone, Copy)]
+pub(crate) struct Lexical {
+    pub is_const: bool,
     /// Empty while uninitialized.
     pub value: Value,
 }
 
 #[derive(Default)]
 pub(crate) struct Globals {
-    indices: HashMap<Box<[u16]>, u32>,
+    indices: HashMap<PropertyKey, u32>,
     globals: Vec<Global>,
 }
 
 type Failure = (ErrorKind, &'static str);
 
 impl Globals {
-    /// Returns the index for `name`, which stays the same from then on.
-    pub fn index_of(&mut self, name: &[u16]) -> u32 {
-        if let Some(index) = self.indices.get(name) {
-            return *index;
-        }
-        let index = self.globals.len() as u32;
-        self.globals.push(Global {
-            state: GlobalState::Missing,
-            value: Value::UNDEFINED,
-        });
-        self.indices.insert(name.into(), index);
-        index
+    /// Returns the index for `key`, which stays the same from then on.
+    pub fn index_of(&mut self, key: PropertyKey) -> u32 {
+        *self.indices.entry(key).or_insert_with(|| {
+            self.globals.push(Global {
+                lexical: None,
+                property: None,
+            });
+            self.globals.len() as u32 - 1
+        })
     }
 
     pub fn get(&self, index: u32) -> &Global {
@@ -57,68 +51,76 @@ impl Globals {
         &mut self.globals[index as usize]
     }
 
+    pub fn property(&self, key: PropertyKey) -> Option<Slot> {
+        self.get(*self.indices.get(&key)?).property
+    }
+
+    pub fn set_property(&mut self, key: PropertyKey, property: Option<Slot>) {
+        let index = self.index_of(key);
+        self.get_mut(index).property = property;
+    }
+
     /// Checks whether a script may declare this name with `var`, or as a
     /// function.
     pub fn check_var(&self, index: u32, is_function: bool) -> Result<(), Failure> {
-        match self.get(index).state {
-            GlobalState::Let | GlobalState::Const => {
-                Err((ErrorKind::SyntaxError, "is already declared"))
+        let global = self.get(index);
+        if global.lexical.is_some() {
+            return Err((ErrorKind::SyntaxError, "is already declared"));
+        }
+        match global.property {
+            Some(property) if is_function => {
+                let attributes = property.attributes;
+                let replaceable = attributes.has(Attributes::CONFIGURABLE)
+                    || attributes.has(Attributes::WRITABLE | Attributes::ENUMERABLE);
+                if replaceable {
+                    Ok(())
+                } else {
+                    Err((ErrorKind::TypeError, "cannot be redefined"))
+                }
             }
-            GlobalState::Property {
-                writable: false, ..
-            } if is_function => Err((ErrorKind::TypeError, "cannot be redefined")),
             _ => Ok(()),
         }
     }
 
     /// Checks whether a script may declare this name with `let` or `const`.
     pub fn check_lexical(&self, index: u32) -> Result<(), Failure> {
-        match self.get(index).state {
-            GlobalState::Missing
-            | GlobalState::Property {
-                deletable: true, ..
-            } => Ok(()),
-            _ => Err((ErrorKind::SyntaxError, "is already declared")),
+        let global = self.get(index);
+        let is_fixed = |slot: Slot| !slot.attributes.has(Attributes::CONFIGURABLE);
+        if global.lexical.is_some() || global.property.is_some_and(is_fixed) {
+            return Err((ErrorKind::SyntaxError, "is already declared"));
         }
+        Ok(())
     }
 
-    pub fn declare_var(&mut self, index: u32) {
+    /// Declares a `var` or function. A function replaces what is there, while a
+    /// `var` keeps its value.
+    pub fn declare_var(&mut self, index: u32, is_function: bool) {
         let global = self.get_mut(index);
-        // Keeps the value of an existing one.
-        if global.state == GlobalState::Missing {
-            *global = Global {
-                state: GlobalState::Property {
-                    writable: true,
-                    deletable: false,
-                },
-                value: Value::UNDEFINED,
-            };
-        }
-    }
-
-    pub fn declare_lexical(&mut self, index: u32, constant: bool) {
-        let state = if constant {
-            GlobalState::Const
-        } else {
-            GlobalState::Let
+        let keeps_attributes = |slot: Slot| !slot.attributes.has(Attributes::CONFIGURABLE);
+        let keep = match global.property {
+            Some(slot) => !is_function || keeps_attributes(slot),
+            None => false,
         };
-        let value = Value::EMPTY;
-        *self.get_mut(index) = Global { state, value };
+        if !keep {
+            global.property = Some(Slot {
+                value: Value::UNDEFINED,
+                attributes: Attributes::WRITABLE | Attributes::ENUMERABLE,
+            });
+        }
     }
 
-    /// Returns whether the variable is gone.
-    pub fn delete(&mut self, index: u32) -> bool {
+    pub fn declare_lexical(&mut self, index: u32, is_const: bool) {
+        let value = Value::EMPTY;
+        self.get_mut(index).lexical = Some(Lexical { is_const, value });
+    }
+
+    /// Gives a variable that was just declared its first value.
+    pub fn initialize(&mut self, index: u32, value: Value) {
         let global = self.get_mut(index);
-        match global.state {
-            GlobalState::Missing => true,
-            GlobalState::Property {
-                deletable: true, ..
-            } => {
-                global.state = GlobalState::Missing;
-                global.value = Value::UNDEFINED;
-                true
-            }
-            _ => false,
+        if let Some(lexical) = &mut global.lexical {
+            lexical.value = value;
+        } else if let Some(property) = &mut global.property {
+            property.value = value;
         }
     }
 }

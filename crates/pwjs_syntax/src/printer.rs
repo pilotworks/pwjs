@@ -133,6 +133,7 @@ impl Display for Function<'_> {
         match self.kind {
             FunctionKind::Normal => write!(f, "(function {} (", Optional(self.name))?,
             FunctionKind::Arrow => f.write_str("(=> (")?,
+            FunctionKind::Method => f.write_str("(method (")?,
         }
         for (i, param) in self.params.iter().enumerate() {
             if i > 0 {
@@ -172,6 +173,13 @@ impl Display for Expr<'_> {
                     f.write_str("(call ")?;
                     callee
                 }
+                ExprKind::Member(Member { object, key }) => {
+                    f.write_str(match key {
+                        MemberKey::Name(_) => "(. ",
+                        MemberKey::Computed(_) => "([] ",
+                    })?;
+                    object
+                }
                 _ => break,
             };
             chain.push(expr);
@@ -184,6 +192,10 @@ impl Display for Expr<'_> {
                     write!(f, " {right}")?;
                 }
                 ExprKind::Call { args, .. } => spaced(f, args)?,
+                ExprKind::Member(Member { key, .. }) => match key {
+                    MemberKey::Name(name) => write!(f, " {name}")?,
+                    MemberKey::Computed(key) => write!(f, " {key}")?,
+                },
                 _ => unreachable!("only chain links are pushed"),
             }
             f.write_char(')')?;
@@ -233,9 +245,51 @@ fn fmt_unchained(expr: &Expr<'_>, f: &mut Formatter<'_>) -> fmt::Result {
             f.write_char(')')
         }
         ExprKind::Function(function) => function.fmt(f),
-        ExprKind::Binary { .. } | ExprKind::Logical { .. } | ExprKind::Call { .. } => {
-            unreachable!("the caller unrolls chains")
+        ExprKind::This => f.write_str("this"),
+        ExprKind::New { callee, args } => {
+            write!(f, "(new {callee}")?;
+            spaced(f, args)?;
+            f.write_char(')')
         }
+        ExprKind::Object(properties) => {
+            f.write_str("(object")?;
+            spaced(f, properties)?;
+            f.write_char(')')
+        }
+        ExprKind::Binary { .. }
+        | ExprKind::Logical { .. }
+        | ExprKind::Call { .. }
+        | ExprKind::Member(_) => unreachable!("the caller unrolls chains"),
+    }
+}
+
+impl Display for Target<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ident(name) => name.fmt(f),
+            Self::Member(Member { object, key }) => match key {
+                MemberKey::Name(name) => write!(f, "(. {object} {name})"),
+                MemberKey::Computed(key) => write!(f, "([] {object} {key})"),
+            },
+        }
+    }
+}
+
+impl Display for Property<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self.kind {
+            PropertyKind::Value => "(",
+            PropertyKind::Getter => "(get ",
+            PropertyKind::Setter => "(set ",
+            PropertyKind::Prototype => "(proto ",
+        })?;
+        match self.key {
+            PropertyKey::Name(name) => f.write_str(name)?,
+            PropertyKey::String(value) => fmt_string(value, f)?,
+            PropertyKey::Number(value) => write!(f, "{value}")?,
+            PropertyKey::Computed(key) => write!(f, "[{key}]")?,
+        }
+        write!(f, " {})", self.value)
     }
 }
 

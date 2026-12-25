@@ -1,18 +1,28 @@
 //! Values, objects, inline caches, the interpreter and builtins.
 
+#![allow(
+    clippy::wrong_self_convention,
+    reason = "conversions are named after the spec and take the VM as `self`"
+)]
+
+mod builtins;
 mod cells;
 mod code;
 mod convert;
 mod error;
 mod globals;
 mod interpreter;
+mod object;
 mod operators;
+mod property;
 mod stack;
+mod structure;
 pub mod value;
 mod vm;
 
-pub use cells::{Function, JsString, NativeFunction};
+pub use cells::JsString;
 pub use convert::number_to_string;
 pub use error::{Error, ErrorKind, Throw};
+pub use object::Object;
 pub use value::Value;
 pub use vm::Vm;

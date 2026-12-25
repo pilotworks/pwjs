@@ -44,6 +44,8 @@ pub enum ParseErrorKind {
     DuplicateParameter,
     DuplicateDefault,
     DuplicateLabel,
+    DuplicatePrototype,
+    AccessorParameters,
     UndefinedLabel,
     ContinueLabelNotLoop,
     ReturnOutsideFunction,
@@ -89,6 +91,8 @@ impl fmt::Display for ParseError {
             DuplicateParameter => "duplicate parameter name",
             DuplicateDefault => "more than one default clause in switch",
             DuplicateLabel => "duplicate label",
+            DuplicatePrototype => "more than one `__proto__` in an object literal",
+            AccessorParameters => "a getter takes no parameters, a setter takes one",
             UndefinedLabel => "undefined label",
             ContinueLabelNotLoop => "`continue` label does not belong to a loop",
             ReturnOutsideFunction => "`return` outside a function",
@@ -435,6 +439,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_statement(&mut self) -> Result<Stmt<'a>> {
+        // A declaration is not allowed here, and `let[a]` must not pass for an
+        // expression.
+        if self.at_word("let") && self.peek()?.kind == T::LBracket {
+            return Err(self.unexpected(None));
+        }
         let start = self.current.span.start;
         let kind = self.nested(Self::parse_statement_kind)?;
         Ok(Stmt {
@@ -741,6 +750,16 @@ impl<'a> Parser<'a> {
             None
         };
 
+        self.parse_function_rest(start, FunctionKind::Normal, name)
+    }
+
+    /// Parses from the parameters on. `start` is where the function starts.
+    fn parse_function_rest(
+        &mut self,
+        start: u32,
+        kind: FunctionKind,
+        name: Option<Ident<'a>>,
+    ) -> Result<&'a Function<'a>> {
         self.expect(T::LParen, "`(`")?;
         let mut params = Vec::new();
         while !self.at(T::RParen) {
@@ -763,10 +782,12 @@ impl<'a> Parser<'a> {
             for ident in name.iter().chain(&params) {
                 check_strict_binding(*ident)?;
             }
+        }
+        if strict || kind == FunctionKind::Method {
             check_unique_params(&params)?;
         }
         Ok(self.arena.alloc(Function {
-            kind: FunctionKind::Normal,
+            kind,
             name,
             params: self.arena.alloc_slice(&params),
             body,
@@ -850,6 +871,10 @@ impl<'a> Parser<'a> {
                     let feature = ParseErrorKind::Unsupported("default parameters");
                     return Err(error_at(expr.span, feature));
                 }
+                ExprKind::Object(_) => {
+                    let feature = ParseErrorKind::Unsupported("destructuring");
+                    return Err(error_at(expr.span, feature));
+                }
                 _ => return Err(self.unexpected(None)),
             }
         }
@@ -920,19 +945,25 @@ impl<'a> Parser<'a> {
         Ok(self.expr(start, ExprKind::Assign { op, target, value }))
     }
 
-    fn assignment_target(&self, expr: Expr<'a>) -> Result<Ident<'a>> {
-        let ExprKind::Ident(name) = expr.without_parens().kind else {
-            let kind = ParseErrorKind::InvalidAssignmentTarget;
-            return Err(error_at(expr.span, kind));
+    fn assignment_target(&self, expr: Expr<'a>) -> Result<Target<'a>> {
+        let inner = expr.without_parens();
+        let kind = match inner.kind {
+            ExprKind::Ident(name) => {
+                let span = inner.span;
+                let target = Ident { name, span };
+                if self.context.strict {
+                    check_strict_binding(target)?;
+                }
+                return Ok(Target::Ident(target));
+            }
+            ExprKind::Member(member) => return Ok(Target::Member(member)),
+            // Not in parentheses, where it is not a pattern.
+            ExprKind::Object(_) if matches!(expr.kind, ExprKind::Object(_)) => {
+                ParseErrorKind::Unsupported("destructuring")
+            }
+            _ => ParseErrorKind::InvalidAssignmentTarget,
         };
-        let target = Ident {
-            name,
-            span: expr.without_parens().span,
-        };
-        if self.context.strict {
-            check_strict_binding(target)?;
-        }
-        Ok(target)
+        Err(error_at(expr.span, kind))
     }
 
     fn parse_conditional(&mut self) -> Result<Expr<'a>> {
@@ -1056,25 +1087,242 @@ impl<'a> Parser<'a> {
 
     fn parse_call(&mut self) -> Result<Expr<'a>> {
         let start = self.current.span.start;
-        let mut callee = self.parse_primary()?;
+        let first = if self.at(T::New) {
+            self.nested(Self::parse_new)?
+        } else {
+            self.parse_primary()?
+        };
+        self.parse_suffixes(start, first, true)
+    }
+
+    /// Parses the property accesses and calls that follow `expr`.
+    fn parse_suffixes(&mut self, start: u32, expr: Expr<'a>, calls: bool) -> Result<Expr<'a>> {
+        let mut expr = expr;
         loop {
-            match self.current.kind {
-                T::LParen => {}
-                T::Dot | T::LBracket => return Err(self.unsupported("property access")),
+            let kind = match self.current.kind {
+                T::LParen if calls => {
+                    let args = self.with_in(Self::parse_arguments)?;
+                    let callee = self.arena.alloc(expr);
+                    ExprKind::Call { callee, args }
+                }
+                T::Dot => {
+                    self.advance()?;
+                    let key = MemberKey::Name(self.parse_property_name()?);
+                    let object = self.arena.alloc(expr);
+                    ExprKind::Member(Member { object, key })
+                }
+                T::LBracket => {
+                    let key = self.with_in(Self::parse_computed_key)?;
+                    let key = MemberKey::Computed(self.arena.alloc(key));
+                    let object = self.arena.alloc(expr);
+                    ExprKind::Member(Member { object, key })
+                }
                 T::QuestionDot => return Err(self.unsupported("optional chaining")),
                 T::TemplateNoSubstitution | T::TemplateHead => {
                     return Err(self.unsupported("tagged templates"));
                 }
-                _ => return Ok(callee),
-            }
-            let args = self.with_in(Self::parse_arguments)?;
-            let callee_ref = self.arena.alloc(callee);
-            let kind = ExprKind::Call {
-                callee: callee_ref,
-                args,
+                _ => return Ok(expr),
             };
-            callee = self.expr(start, kind);
+            expr = self.expr(start, kind);
         }
+    }
+
+    /// Parses `new` with its callee, which cannot contain a call, and the
+    /// arguments that belong to it.
+    fn parse_new(&mut self) -> Result<Expr<'a>> {
+        let start = self.advance()?.span.start;
+        if self.at(T::Dot) {
+            return Err(self.unsupported("new.target"));
+        }
+        let callee_start = self.current.span.start;
+        let callee = match self.current.kind {
+            T::New => self.nested(Self::parse_new)?,
+            T::Import => return Err(self.unexpected(Some("an expression"))),
+            _ => self.parse_primary()?,
+        };
+        let callee = self.parse_suffixes(callee_start, callee, false)?;
+        let args = if self.at(T::LParen) {
+            self.with_in(Self::parse_arguments)?
+        } else {
+            &[]
+        };
+        let callee = self.arena.alloc(callee);
+        Ok(self.expr(start, ExprKind::New { callee, args }))
+    }
+
+    /// Reads the name after a dot, where reserved words are allowed.
+    fn parse_property_name(&mut self) -> Result<Ident<'a>> {
+        if self.at(T::PrivateIdentifier) {
+            return Err(self.unsupported("private members"));
+        }
+        let Some(name) = self.current_name() else {
+            return Err(self.unexpected(Some("a property name")));
+        };
+        let span = self.advance()?.span;
+        Ok(Ident { name, span })
+    }
+
+    /// Returns the current token as a name, if it is an identifier or a
+    /// reserved word.
+    fn current_name(&self) -> Option<&'a str> {
+        let Span { start, end } = self.current.span;
+        match &self.current.value {
+            TokenValue::Name { name, .. } if !self.at(T::PrivateIdentifier) => {
+                Some(self.alloc_name(name.clone()))
+            }
+            _ => {
+                let text = &self.source[start as usize..end as usize];
+                (TokenKind::from_reserved_word(text) == Some(self.current.kind)).then_some(text)
+            }
+        }
+    }
+
+    fn parse_computed_key(&mut self) -> Result<Expr<'a>> {
+        self.advance()?;
+        let key = self.parse_expression()?;
+        self.expect(T::RBracket, "`]`")?;
+        Ok(key)
+    }
+
+    // Object literals
+
+    fn parse_object(&mut self) -> Result<ExprKind<'a>> {
+        self.advance()?;
+        let mut properties: Vec<Property<'a>> = Vec::new();
+        let mut has_prototype = false;
+        while !self.at(T::RBrace) {
+            let start = self.current.span;
+            let property = self.parse_property()?;
+            if property.kind == PropertyKind::Prototype {
+                if has_prototype {
+                    return Err(error_at(start, ParseErrorKind::DuplicatePrototype));
+                }
+                has_prototype = true;
+            }
+            properties.push(property);
+            if !self.at(T::RBrace) {
+                self.expect(T::Comma, "`,` or `}`")?;
+            }
+        }
+        self.advance()?;
+        Ok(ExprKind::Object(self.arena.alloc_slice(&properties)))
+    }
+
+    fn parse_property(&mut self) -> Result<Property<'a>> {
+        match self.current.kind {
+            T::Ellipsis => return Err(self.unsupported("spread")),
+            T::Star => return Err(self.unsupported("generators")),
+            _ => {}
+        }
+        let start = self.current.span.start;
+        for (word, kind) in [
+            ("get", Some(PropertyKind::Getter)),
+            ("set", Some(PropertyKind::Setter)),
+            ("async", None),
+        ] {
+            // Otherwise the word itself is the name of the property.
+            if !self.at_word(word)
+                || matches!(
+                    self.peek()?.kind,
+                    T::Comma | T::Colon | T::LParen | T::RBrace | T::Eq
+                )
+            {
+                continue;
+            }
+            let Some(kind) = kind else {
+                return Err(self.unsupported("async functions"));
+            };
+            self.advance()?;
+            let key = self.parse_property_key()?;
+            let function = self.parse_function_rest(start, FunctionKind::Method, None)?;
+            let expected = usize::from(kind == PropertyKind::Setter);
+            if function.params.len() != expected {
+                return Err(error_at(function.span, ParseErrorKind::AccessorParameters));
+            }
+            let value = self.expr(start, ExprKind::Function(function));
+            return Ok(Property { kind, key, value });
+        }
+
+        let is_identifier = self.at(T::Identifier);
+        let key = self.parse_property_key()?;
+        let key_span = self.span_from(start);
+        let mut kind = PropertyKind::Value;
+        let value = match self.current.kind {
+            T::LParen => {
+                let function = self.parse_function_rest(start, FunctionKind::Method, None)?;
+                self.expr(start, ExprKind::Function(function))
+            }
+            T::Colon => {
+                self.advance()?;
+                let is_proto = match key {
+                    PropertyKey::Name(name) => name == "__proto__",
+                    PropertyKey::String(name) => {
+                        name.iter().copied().eq("__proto__".encode_utf16())
+                    }
+                    _ => false,
+                };
+                if is_proto {
+                    kind = PropertyKind::Prototype;
+                }
+                self.parse_assignment()?
+            }
+            T::Eq if is_identifier => return Err(self.unsupported("destructuring")),
+            _ => {
+                let PropertyKey::Name(name) = key else {
+                    return Err(self.unexpected(Some("`:`")));
+                };
+                if !is_identifier {
+                    return Err(self.unexpected(Some("`:`")));
+                }
+                let span = key_span;
+                if self.context.strict {
+                    check_not_strict_reserved(Ident { name, span })?;
+                }
+                let kind = ExprKind::Ident(name);
+                Expr { kind, span }
+            }
+        };
+        Ok(Property { kind, key, value })
+    }
+
+    fn parse_property_key(&mut self) -> Result<PropertyKey<'a>> {
+        if let Some(name) = self.current_name() {
+            self.advance()?;
+            return Ok(PropertyKey::Name(name));
+        }
+        match self.current.kind {
+            T::LBracket => {
+                self.advance()?;
+                let key = self.parse_assignment()?;
+                self.expect(T::RBracket, "`]`")?;
+                Ok(PropertyKey::Computed(self.arena.alloc(key)))
+            }
+            T::String | T::Number => {
+                self.check_legacy_literal()?;
+                match self.advance()?.value {
+                    TokenValue::String { value, .. } => {
+                        Ok(PropertyKey::String(self.arena.alloc_slice(&value)))
+                    }
+                    TokenValue::Number { value, .. } => Ok(PropertyKey::Number(value)),
+                    _ => unreachable!("these tokens carry a value"),
+                }
+            }
+            T::BigInt => Err(self.unsupported("BigInt")),
+            T::PrivateIdentifier => Err(self.unexpected(None)),
+            _ => Err(self.unexpected(Some("a property name"))),
+        }
+    }
+
+    /// Rejects literals such as `010` and `'\1'` in strict mode.
+    fn check_legacy_literal(&self) -> Result<()> {
+        let legacy = matches!(
+            self.current.value,
+            TokenValue::Number { legacy: true, .. } | TokenValue::String { legacy: true, .. }
+        );
+        if legacy && self.context.strict {
+            return Err(self.error(ParseErrorKind::LegacyOctalInStrictMode));
+        }
+        Ok(())
     }
 
     fn parse_arguments(&mut self) -> Result<&'a [Expr<'a>]> {
@@ -1095,13 +1343,7 @@ impl<'a> Parser<'a> {
 
     fn parse_primary(&mut self) -> Result<Expr<'a>> {
         let start = self.current.span.start;
-        let legacy = matches!(
-            self.current.value,
-            TokenValue::Number { legacy: true, .. } | TokenValue::String { legacy: true, .. }
-        );
-        if legacy && self.context.strict {
-            return Err(self.error(ParseErrorKind::LegacyOctalInStrictMode));
-        }
+        self.check_legacy_literal()?;
         let kind = match self.current.kind {
             T::Identifier => ExprKind::Ident(self.parse_identifier()?.name),
             T::Number | T::String | T::Null | T::True | T::False => {
@@ -1126,10 +1368,12 @@ impl<'a> Parser<'a> {
             T::TemplateNoSubstitution | T::TemplateHead => {
                 return Err(self.unsupported("template literals"));
             }
-            T::LBrace => return Err(self.unsupported("object literals")),
+            T::LBrace => self.with_in(Self::parse_object)?,
             T::LBracket => return Err(self.unsupported("array literals")),
-            T::This => return Err(self.unsupported("this")),
-            T::New => return Err(self.unsupported("new")),
+            T::This => {
+                self.advance()?;
+                ExprKind::This
+            }
             T::Class => return Err(self.unsupported("classes")),
             T::Import => return Err(self.unsupported("import")),
             _ => return Err(self.unexpected(Some("an expression"))),

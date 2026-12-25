@@ -78,7 +78,10 @@ pub fn compile_script<'a>(program: &Program<'a>, scopes: &ScopeTree<'a>) -> Resu
                 BindingKind::Function => GlobalKind::Function,
                 BindingKind::Let => GlobalKind::Let,
                 BindingKind::Const => GlobalKind::Const,
-                BindingKind::Param | BindingKind::Arguments | BindingKind::FunctionName => {
+                BindingKind::Param
+                | BindingKind::Arguments
+                | BindingKind::This
+                | BindingKind::FunctionName => {
                     unreachable!("only functions have these")
                 }
             },
@@ -210,6 +213,7 @@ impl<'a, 't> Compiler<'a, 't> {
             kind,
             name,
             strict: self.strict,
+            source: span.start..span.end,
             params,
             registers: self.builder.registers,
             ics: self.builder.ics,
@@ -251,6 +255,18 @@ impl<'a, 't> Compiler<'a, 't> {
     /// Allocates the variables of `scope`. Parameters have registers already.
     fn open_scope(&mut self, id: ScopeId) {
         let scope = self.scopes.scope(id);
+        // Before anything uses temporaries: a `var` relies on its register still
+        // being `undefined`.
+        for binding_id in &scope.bindings {
+            let binding = self.scopes.binding(*binding_id);
+            if !binding.captured && binding.kind != BindingKind::Param {
+                let reg = self.builder.alloc();
+                self.registers.insert(*binding_id, reg);
+                if scope.kind == ScopeKind::Switch && is_lexical(binding) {
+                    self.builder.emit(Op::LoadEmpty, &[reg]);
+                }
+            }
+        }
         if scope.has_captures {
             let env = self.builder.alloc();
             let mark = self.builder.mark();
@@ -261,16 +277,6 @@ impl<'a, 't> Compiler<'a, 't> {
             self.builder.emit(Op::NewEnv, &[env, parent, count]);
             self.builder.release(mark);
             self.envs.push((id, env));
-        }
-        for binding_id in &scope.bindings {
-            let binding = self.scopes.binding(*binding_id);
-            if !binding.captured && binding.kind != BindingKind::Param {
-                let reg = self.builder.alloc();
-                self.registers.insert(*binding_id, reg);
-                if scope.kind == ScopeKind::Switch && is_lexical(binding) {
-                    self.builder.emit(Op::LoadEmpty, &[reg]);
-                }
-            }
         }
     }
 
@@ -313,6 +319,12 @@ impl<'a, 't> Compiler<'a, 't> {
     }
 
     // Variables
+
+    /// Returns the place of `this` at `span`, or `None` for the global one.
+    fn this_place(&self, span: Span) -> Option<Place<'a>> {
+        self.scopes.resolve(span)?;
+        Some(self.place(Ident { name: "this", span }))
+    }
 
     fn place(&self, name: Ident<'a>) -> Place<'a> {
         let global = Place {
@@ -801,24 +813,38 @@ impl<'a, 't> Compiler<'a, 't> {
                 let place = self.place(Ident { name, span });
                 self.read(place, dst);
             }
+            ExprKind::This => match self.this_place(expr.span) {
+                Some(place) => self.read(place, dst),
+                None => self.builder.emit(Op::LoadGlobalThis, &[dst]),
+            },
             ExprKind::Paren(inner) => self.named_expr(inner, name, dst)?,
             ExprKind::Unary { op, operand } => self.unary(op, operand, expr.span, dst)?,
             ExprKind::Update { op, prefix, target } => {
-                self.update(op, target, Some((dst, prefix)));
+                self.update(op, target, Some((dst, prefix)))?;
             }
             ExprKind::Assign { op, target, value } => {
                 let value = match op {
-                    // `(f) = function () {}` does not name the function.
-                    None => {
-                        let bare = target.span.start == expr.span.start;
-                        self.assign(target, value, bare)?
-                    }
+                    None => self.assign_target(target, value, expr.span)?,
                     Some(op) => self.compound_assign(op, target, value, expr.span)?,
                 };
                 self.copy(dst, value);
             }
-            ExprKind::Binary { .. } | ExprKind::Logical { .. } | ExprKind::Call { .. } => {
-                self.chain(expr, dst)?;
+            ExprKind::Binary { .. }
+            | ExprKind::Logical { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::Member(_) => self.chain(expr, dst)?,
+            ExprKind::New { callee, args } => {
+                let callee_value = self.any(callee)?;
+                let callee_value = self.protect(callee_value, mark, &[args]);
+                let first = self.args(args)?;
+                let operands = [dst, callee_value, first, args.len() as u32];
+                self.builder.emit_at(expr.span.start, Op::New, &operands);
+            }
+            ExprKind::Object(properties) => {
+                self.builder.emit(Op::NewObject, &[dst]);
+                for property in properties {
+                    self.property(property, dst)?;
+                }
             }
             ExprKind::Conditional {
                 test,
@@ -855,6 +881,9 @@ impl<'a, 't> Compiler<'a, 't> {
                 let place = self.place(Ident { name, span });
                 Ok(self.read_any(place))
             }
+            ExprKind::This if let Some(place) = self.this_place(expr.span) => {
+                Ok(self.read_any(place))
+            }
             _ => {
                 let dst = self.builder.alloc();
                 self.expr(expr, dst)?;
@@ -868,14 +897,13 @@ impl<'a, 't> Compiler<'a, 't> {
         let mark = self.builder.mark();
         match expr.kind {
             ExprKind::Paren(inner) => self.effect(inner)?,
-            ExprKind::Update { op, target, .. } => self.update(op, target, None),
+            ExprKind::Update { op, target, .. } => self.update(op, target, None)?,
             ExprKind::Assign {
                 op: None,
                 target,
                 value,
             } => {
-                let bare = target.span.start == expr.span.start;
-                self.assign(target, value, bare)?;
+                self.assign_target(target, value, expr.span)?;
             }
             ExprKind::Assign {
                 op: Some(op),
@@ -955,10 +983,30 @@ impl<'a, 't> Compiler<'a, 't> {
 
     fn delete(&mut self, operand: &Expr<'a>, dst: Reg) -> Result<()> {
         let inner = operand.without_parens();
-        let ExprKind::Ident(name) = inner.kind else {
-            self.effect(operand)?;
-            self.builder.emit(Op::LoadTrue, &[dst]);
-            return Ok(());
+        let name = match inner.kind {
+            ExprKind::Ident(name) => name,
+            ExprKind::Member(member) => {
+                let reference = self.reference(Target::Member(member), &[], false)?;
+                let (object, key) = match reference {
+                    Reference::Named { object, name } => {
+                        let key = self.builder.alloc();
+                        let name = self.builder.name(name.name);
+                        self.builder.emit(Op::LoadConst, &[key, name]);
+                        (object, key)
+                    }
+                    Reference::Keyed { object, key, .. } => (object, key),
+                    Reference::Variable(_) => unreachable!("the target is a member"),
+                };
+                let operands = [dst, object, key];
+                self.builder
+                    .emit_at(reference.source(), Op::DeleteProperty, &operands);
+                return Ok(());
+            }
+            _ => {
+                self.effect(operand)?;
+                self.builder.emit(Op::LoadTrue, &[dst]);
+                return Ok(());
+            }
         };
         if self.scopes.resolve(inner.span).is_some() {
             // Declared variables cannot be deleted.
@@ -972,18 +1020,21 @@ impl<'a, 't> Compiler<'a, 't> {
 
     /// Compiles `++` and `--`. `result` is where the value of the expression
     /// goes, if it is used, and whether that is the new value.
-    fn update(&mut self, op: UpdateOp, target: Ident<'a>, result: Option<(Reg, bool)>) {
+    fn update(
+        &mut self,
+        op: UpdateOp,
+        target: Target<'a>,
+        result: Option<(Reg, bool)>,
+    ) -> Result<()> {
         let op = match op {
             UpdateOp::Increment => Op::Increment,
             UpdateOp::Decrement => Op::Decrement,
         };
-        let source = target.span.start;
-        let place = self.place(target);
-        let old = self.read_any(place);
-        let new = match place.plain_register() {
-            Some(reg) => reg,
-            None => self.builder.alloc(),
-        };
+        let reference = self.reference(target, &[], true)?;
+        let source = reference.source();
+        let old = self.read_reference(reference);
+        let plain = reference.plain_register();
+        let new = plain.unwrap_or_else(|| self.builder.alloc());
         match result {
             Some((dst, false)) => {
                 self.builder.emit_at(source, Op::ToNumeric, &[dst, old]);
@@ -991,15 +1042,185 @@ impl<'a, 't> Compiler<'a, 't> {
             }
             _ => self.builder.emit_at(source, op, &[new, old]),
         }
-        if place.plain_register().is_none() {
-            self.write(place, new);
+        if plain.is_none() {
+            self.write_reference(reference, new);
         }
         if let Some((dst, true)) = result {
             self.copy(dst, new);
         }
+        Ok(())
     }
 
-    /// Compiles `target = value` and returns a register with the value.
+    /// Compiles `target = value`, which spans `span`, and returns a register
+    /// with the value.
+    fn assign_target(&mut self, target: Target<'a>, value: &Expr<'a>, span: Span) -> Result<Reg> {
+        match target {
+            Target::Ident(name) => {
+                // `(f) = function () {}` does not name the function.
+                self.assign(name, value, name.span.start == span.start)
+            }
+            Target::Member(_) => {
+                let later = std::slice::from_ref(value);
+                let reference = self.reference(target, later, false)?;
+                let value = self.any(value)?;
+                self.write_reference(reference, value);
+                Ok(value)
+            }
+        }
+    }
+
+    // References
+
+    /// Evaluates the parts of `target`. `later` is what gets evaluated before
+    /// the reference is used for the last time. `twice` is for targets that are
+    /// both read and written.
+    fn reference(
+        &mut self,
+        target: Target<'a>,
+        later: &[Expr<'a>],
+        twice: bool,
+    ) -> Result<Reference<'a>> {
+        let Member { object, key } = match target {
+            Target::Ident(name) => return Ok(Reference::Variable(self.place(name))),
+            Target::Member(member) => member,
+        };
+        let mark = self.builder.mark();
+        let object = self.any(object)?;
+        let object = self.protect(object, mark, &[key_operand(&key), later]);
+        Ok(match key {
+            MemberKey::Name(name) => Reference::Named { object, name },
+            MemberKey::Computed(expr) => {
+                let source = expr.span.start;
+                let mark = self.builder.mark();
+                let mut key = self.any(expr)?;
+                key = self.protect(key, mark, &[later]);
+                let is_literal = matches!(expr.kind, ExprKind::Number(_) | ExprKind::String(_));
+                if twice && !is_literal {
+                    let converted = self.builder.alloc();
+                    self.builder
+                        .emit_at(source, Op::ToPropertyKey, &[converted, key]);
+                    key = converted;
+                }
+                Reference::Keyed {
+                    object,
+                    key,
+                    source,
+                }
+            }
+        })
+    }
+
+    /// Returns a register with the current value.
+    fn read_reference(&mut self, reference: Reference<'a>) -> Reg {
+        if let Reference::Variable(place) = reference {
+            return self.read_any(place);
+        }
+        let dst = self.builder.alloc();
+        self.read_member(reference, dst);
+        dst
+    }
+
+    fn read_member(&mut self, reference: Reference<'a>, dst: Reg) {
+        let source = reference.source();
+        match reference {
+            Reference::Variable(place) => self.read(place, dst),
+            Reference::Named { object, name } => {
+                let name = self.builder.name(name.name);
+                let operands = [dst, object, name];
+                self.builder.emit_at(source, Op::GetNamed, &operands);
+            }
+            Reference::Keyed { object, key, .. } => {
+                let operands = [dst, object, key];
+                self.builder.emit_at(source, Op::GetKeyed, &operands);
+            }
+        }
+    }
+
+    fn write_reference(&mut self, reference: Reference<'a>, value: Reg) {
+        let source = reference.source();
+        match reference {
+            Reference::Variable(place) => self.write(place, value),
+            Reference::Named { object, name } => {
+                let name = self.builder.name(name.name);
+                let operands = [object, value, name];
+                self.builder.emit_at(source, Op::SetNamed, &operands);
+            }
+            Reference::Keyed { object, key, .. } => {
+                let operands = [object, key, value];
+                self.builder.emit_at(source, Op::SetKeyed, &operands);
+            }
+        }
+    }
+
+    // Objects
+
+    /// Defines one property of an object literal.
+    fn property(&mut self, property: &Property<'a>, object: Reg) -> Result<()> {
+        let mark = self.builder.mark();
+        let source = property.value.span.start;
+        // The name to give to an anonymous function, if known already.
+        let name = match property.key {
+            PropertyKey::Name(name) => Some(name.to_owned()),
+            PropertyKey::String(units) => Some(String::from_utf16_lossy(units)),
+            PropertyKey::Number(_) | PropertyKey::Computed(_) => None,
+        };
+        let (op, prefix, prefix_id) = match property.kind {
+            PropertyKind::Prototype => {
+                let value = self.any(&property.value)?;
+                self.builder.emit(Op::SetPrototype, &[object, value]);
+                self.builder.release(mark);
+                return Ok(());
+            }
+            PropertyKind::Value => (Op::DefineKeyed, "", 0),
+            PropertyKind::Getter => (Op::DefineGetter, "get ", 1),
+            PropertyKind::Setter => (Op::DefineSetter, "set ", 2),
+        };
+        // A constant that holds the key, or a register.
+        let constant = match property.key {
+            PropertyKey::Name(name) => Some(self.builder.name(name)),
+            PropertyKey::String(units) => Some(self.builder.string(units)),
+            PropertyKey::Number(_) | PropertyKey::Computed(_) => None,
+        };
+        let by_name = property.kind == PropertyKind::Value && constant.is_some();
+        let key = if by_name { 0 } else { self.builder.alloc() };
+        match property.key {
+            PropertyKey::Number(value) => self.number(value, key),
+            PropertyKey::Computed(expr) => {
+                self.expr(expr, key)?;
+                self.builder
+                    .emit_at(expr.span.start, Op::ToPropertyKey, &[key, key]);
+            }
+            PropertyKey::Name(_) | PropertyKey::String(_) => {
+                if let (false, Some(constant)) = (by_name, constant) {
+                    self.builder.emit(Op::LoadConst, &[key, constant]);
+                }
+            }
+        }
+
+        let value = if is_anonymous_function(&property.value) {
+            let value = self.builder.alloc();
+            let known = name.map(|name| format!("{prefix}{name}"));
+            self.named_expr(&property.value, known.as_deref().unwrap_or(""), value)?;
+            if known.is_none() {
+                self.builder
+                    .emit(Op::NameFunction, &[value, key, prefix_id]);
+            }
+            value
+        } else {
+            self.any(&property.value)?
+        };
+        match constant {
+            Some(constant) if by_name => {
+                self.builder
+                    .emit_at(source, Op::DefineNamed, &[object, value, constant]);
+            }
+            _ => self.builder.emit_at(source, op, &[object, key, value]),
+        }
+        self.builder.release(mark);
+        Ok(())
+    }
+
+    /// Assigns to a variable and returns a register with the value.
     fn assign(&mut self, target: Ident<'a>, value: &Expr<'a>, name_function: bool) -> Result<Reg> {
         let name = if name_function { target.name } else { "" };
         let place = self.place(target);
@@ -1025,29 +1246,39 @@ impl<'a, 't> Compiler<'a, 't> {
     fn compound_assign(
         &mut self,
         op: BinaryOp,
-        target: Ident<'a>,
+        target: Target<'a>,
         value: &Expr<'a>,
         span: Span,
     ) -> Result<Reg> {
-        let place = self.place(target);
+        let later = std::slice::from_ref(value);
+        let reference = self.reference(target, later, true)?;
         let mark = self.builder.mark();
-        let old = self.read_any(place);
-        let old = self.protect(old, mark, std::slice::from_ref(value));
+        let old = self.read_reference(reference);
+        let old = self.protect(old, mark, &[later]);
         let value = self.any(value)?;
-        let result = match place.plain_register() {
-            Some(reg) => reg,
-            None => self.builder.alloc(),
-        };
+        let plain = reference.plain_register();
+        let result = plain.unwrap_or_else(|| self.builder.alloc());
         self.builder
             .emit_at(span.start, binary_op(op), &[result, old, value]);
-        if place.plain_register().is_none() {
-            self.write(place, result);
+        if plain.is_none() {
+            self.write_reference(reference, result);
         }
         Ok(result)
     }
 
-    /// Compiles operators and calls that nest to the left, such as `a + b + c`
-    /// and `f(a)(b)`. Chains can be too long for recursion.
+    /// Evaluates arguments into consecutive registers and returns the first.
+    fn args(&mut self, args: &[Expr<'a>]) -> Result<Reg> {
+        // Registers come in order.
+        let first = self.builder.mark();
+        for arg in args {
+            let reg = self.builder.alloc();
+            self.expr(arg, reg)?;
+        }
+        Ok(if args.is_empty() { 0 } else { first })
+    }
+
+    /// Compiles operators, property accesses and calls that nest to the left,
+    /// such as `a + b + c` and `a.b(c).d`. Chains can be too long for recursion.
     fn chain(&mut self, expr: &Expr<'a>, dst: Reg) -> Result<()> {
         let mut links = Vec::new();
         let mut innermost = *expr;
@@ -1058,14 +1289,37 @@ impl<'a, 't> Compiler<'a, 't> {
         links.reverse();
 
         let mark = self.builder.mark();
-        let last = links.len() - 1;
-        // Holds the results in between.
-        let temp = if last > 0 { self.builder.alloc() } else { dst };
+        // Holds the results in between. A lone method call has none.
+        let is_one_step = match &links[..] {
+            [_] => true,
+            [first, second] => first.is_method_of(second),
+            _ => false,
+        };
+        let temp = if is_one_step {
+            dst
+        } else {
+            self.builder.alloc()
+        };
         let mut left = self.any(&innermost)?;
-        left = self.protect(left, mark, links[0].operands());
-        for (i, link) in links.iter().enumerate() {
-            let result = if i == last { dst } else { temp };
+        left = self.protect(left, mark, &[links[0].operands()]);
+        let mut rest = links.iter().peekable();
+        while let Some(link) = rest.next() {
             let mark = self.builder.mark();
+            // `a.b(c)` is one step, as the call needs `a` for `this`.
+            if let LinkKind::Member(key) = &link.kind
+                && let Some(Link {
+                    kind: LinkKind::Call(args),
+                    ..
+                }) = rest.peek()
+            {
+                rest.next();
+                let result = if rest.peek().is_none() { dst } else { temp };
+                self.method_call(left, key, args, result)?;
+                self.builder.release(mark);
+                left = result;
+                continue;
+            }
+            let result = if rest.peek().is_none() { dst } else { temp };
             let source = link.span.start;
             match link.kind {
                 LinkKind::Binary(op, right) => {
@@ -1085,15 +1339,13 @@ impl<'a, 't> Compiler<'a, 't> {
                     self.builder.bind(end);
                 }
                 LinkKind::Call(args) => {
-                    // Registers come in order, so the arguments are consecutive.
-                    let first = self.builder.mark();
-                    for arg in args {
-                        let reg = self.builder.alloc();
-                        self.expr(arg, reg)?;
-                    }
-                    let first = if args.is_empty() { 0 } else { first };
+                    let first = self.args(args)?;
                     let operands = [result, left, first, args.len() as u32];
                     self.builder.emit_at(source, Op::Call, &operands);
+                }
+                LinkKind::Member(ref key) => {
+                    let member = self.member(left, key)?;
+                    self.read_member(member, result);
                 }
             }
             self.builder.release(mark);
@@ -1103,10 +1355,45 @@ impl<'a, 't> Compiler<'a, 't> {
         Ok(())
     }
 
+    /// Compiles `object[key](args)`, where `object` is already evaluated.
+    fn method_call(
+        &mut self,
+        object: Reg,
+        key: &MemberKey<'a>,
+        args: &'a [Expr<'a>],
+        dst: Reg,
+    ) -> Result<()> {
+        let callee = self.builder.alloc();
+        let this = self.builder.alloc();
+        self.copy(this, object);
+        let mark = self.builder.mark();
+        let member = self.member(this, key)?;
+        self.read_member(member, callee);
+        self.builder.release(mark);
+        self.args(args)?;
+        let operands = [dst, callee, this, args.len() as u32];
+        self.builder
+            .emit_at(member.source(), Op::CallMethod, &operands);
+        Ok(())
+    }
+
+    /// Evaluates the key of a member that is used only once.
+    fn member(&mut self, object: Reg, key: &MemberKey<'a>) -> Result<Reference<'a>> {
+        Ok(match *key {
+            MemberKey::Name(name) => Reference::Named { object, name },
+            MemberKey::Computed(expr) => Reference::Keyed {
+                object,
+                key: self.any(expr)?,
+                source: expr.span.start,
+            },
+        })
+    }
+
     /// Returns a copy of `reg` if it is a variable that evaluating `later` could
     /// assign, otherwise `reg` itself. Registers from `mark` on are temporaries.
-    fn protect(&mut self, reg: Reg, mark: Reg, later: &[Expr<'a>]) -> Reg {
-        if reg >= mark || !later.iter().any(|expr| self.assigns(expr, reg)) {
+    fn protect(&mut self, reg: Reg, mark: Reg, later: &[&[Expr<'a>]]) -> Reg {
+        let mut later = later.iter().copied().flatten();
+        if reg >= mark || !later.any(|expr| self.assigns(expr, reg)) {
             return reg;
         }
         let copy = self.builder.alloc();
@@ -1117,21 +1404,41 @@ impl<'a, 't> Compiler<'a, 't> {
     /// Whether evaluating `expr` can assign the variable in register `reg`.
     /// Nested functions cannot, as that would make it a captured variable.
     fn assigns(&self, expr: &Expr<'a>, reg: Reg) -> bool {
-        let is_reg = |target: Ident<'a>| self.place(target).location == Location::Register(reg);
+        let any = |exprs: &[Expr<'a>]| exprs.iter().any(|expr| self.assigns(expr, reg));
+        let member = |Member { object, key }: &Member<'a>| {
+            any(key_operand(key)) || self.assigns(object, reg)
+        };
+        let target = |target: &Target<'a>| match target {
+            Target::Ident(name) => self.place(*name).location == Location::Register(reg),
+            Target::Member(target) => member(target),
+        };
         let mut expr = expr;
         loop {
-            expr = match expr.kind {
+            expr = match &expr.kind {
                 ExprKind::Null
                 | ExprKind::Bool(_)
                 | ExprKind::Number(_)
                 | ExprKind::String(_)
                 | ExprKind::Ident(_)
+                | ExprKind::This
                 | ExprKind::Function(_) => return false,
-                ExprKind::Update { target, .. } => return is_reg(target),
+                ExprKind::Update { target: t, .. } => return target(t),
+                ExprKind::Sequence(exprs) => return any(exprs),
+                ExprKind::Object(properties) => {
+                    return properties.iter().any(|property| {
+                        let key = match property.key {
+                            PropertyKey::Computed(key) => std::slice::from_ref(key),
+                            _ => &[],
+                        };
+                        any(key) || self.assigns(&property.value, reg)
+                    });
+                }
                 ExprKind::Paren(inner) => inner,
                 ExprKind::Unary { operand, .. } => operand,
-                ExprKind::Assign { target, value, .. } => {
-                    if is_reg(target) {
+                ExprKind::Assign {
+                    target: t, value, ..
+                } => {
+                    if target(t) {
                         return true;
                     }
                     value
@@ -1142,11 +1449,17 @@ impl<'a, 't> Compiler<'a, 't> {
                     }
                     left
                 }
-                ExprKind::Call { callee, args } => {
-                    if args.iter().any(|arg| self.assigns(arg, reg)) {
+                ExprKind::Call { callee, args } | ExprKind::New { callee, args } => {
+                    if any(args) {
                         return true;
                     }
                     callee
+                }
+                ExprKind::Member(Member { object, key }) => {
+                    if any(key_operand(key)) {
+                        return true;
+                    }
+                    object
                 }
                 ExprKind::Conditional {
                     test,
@@ -1157,9 +1470,6 @@ impl<'a, 't> Compiler<'a, 't> {
                         return true;
                     }
                     alternate
-                }
-                ExprKind::Sequence(exprs) => {
-                    return exprs.iter().any(|expr| self.assigns(expr, reg));
                 }
             };
         }
@@ -1221,7 +1531,33 @@ impl JumpTarget<'_> {
     }
 }
 
-/// One operator or call of a chain, without its left operand.
+/// An evaluated assignment target.
+#[derive(Clone, Copy)]
+enum Reference<'a> {
+    Variable(Place<'a>),
+    Named { object: Reg, name: Ident<'a> },
+    Keyed { object: Reg, key: Reg, source: u32 },
+}
+
+impl Reference<'_> {
+    /// The source offset to report for errors.
+    fn source(&self) -> u32 {
+        match self {
+            Self::Variable(place) => place.name.span.start,
+            Self::Named { name, .. } => name.span.start,
+            Self::Keyed { source, .. } => *source,
+        }
+    }
+
+    fn plain_register(&self) -> Option<Reg> {
+        match self {
+            Self::Variable(place) => place.plain_register(),
+            _ => None,
+        }
+    }
+}
+
+/// One operator, call or property access of a chain, without its left operand.
 struct Link<'a> {
     kind: LinkKind<'a>,
     span: Span,
@@ -1231,6 +1567,7 @@ enum LinkKind<'a> {
     Binary(BinaryOp, &'a Expr<'a>),
     Logical(LogicalOp, &'a Expr<'a>),
     Call(&'a [Expr<'a>]),
+    Member(MemberKey<'a>),
 }
 
 impl<'a> Link<'a> {
@@ -1238,19 +1575,52 @@ impl<'a> Link<'a> {
         let (kind, left) = match expr.kind {
             ExprKind::Binary { op, left, right } => (LinkKind::Binary(op, right), left),
             ExprKind::Logical { op, left, right } => (LinkKind::Logical(op, right), left),
-            ExprKind::Call { callee, args } => (LinkKind::Call(args), callee),
+            ExprKind::Call { mut callee, args } => {
+                // `(a.b)()` passes `a` as `this` too.
+                let mut inner = callee;
+                while let ExprKind::Paren(expr) = inner.kind {
+                    inner = expr;
+                }
+                if matches!(inner.kind, ExprKind::Member(_)) {
+                    callee = inner;
+                }
+                (LinkKind::Call(args), callee)
+            }
+            ExprKind::Member(Member { object, key }) => (LinkKind::Member(key), object),
             _ => return None,
         };
         let span = expr.span;
         Some((Self { kind, span }, left))
     }
 
-    fn operands(&self) -> &'a [Expr<'a>] {
-        match self.kind {
+    /// Whether this is a property access and `next` calls the result.
+    fn is_method_of(&self, next: &Self) -> bool {
+        matches!(
+            (&self.kind, &next.kind),
+            (LinkKind::Member(_), LinkKind::Call(_))
+        )
+    }
+
+    fn operands(&self) -> &[Expr<'a>] {
+        match &self.kind {
             LinkKind::Binary(_, right) | LinkKind::Logical(_, right) => std::slice::from_ref(right),
             LinkKind::Call(args) => args,
+            LinkKind::Member(key) => key_operand(key),
         }
     }
+}
+
+/// Returns the expression that has to be evaluated for `key`, if any.
+fn key_operand<'k, 'a>(key: &'k MemberKey<'a>) -> &'k [Expr<'a>] {
+    match key {
+        MemberKey::Name(_) => &[],
+        MemberKey::Computed(expr) => std::slice::from_ref(expr),
+    }
+}
+
+/// <https://tc39.es/ecma262/#sec-isanonymousfunctiondefinition>
+fn is_anonymous_function(expr: &Expr<'_>) -> bool {
+    matches!(expr.without_parens().kind, ExprKind::Function(function) if function.name.is_none())
 }
 
 fn compile_function<'a>(
@@ -1320,6 +1690,7 @@ impl<'a> Compiler<'a, '_> {
                 }
             }
             BindingKind::FunctionName => self.builder.emit(Op::LoadCallee, &[reg]),
+            BindingKind::This => self.builder.emit(Op::LoadThis, &[reg]),
             BindingKind::Arguments => {
                 return Err(CompileError {
                     kind: CompileErrorKind::Unsupported("arguments"),
@@ -1356,7 +1727,7 @@ fn writes_only_result(expr: &Expr<'_>) -> bool {
         } => writes_only_result(consequent) && writes_only_result(alternate),
         ExprKind::Sequence(exprs) => exprs.last().is_some_and(writes_only_result),
         // These store an intermediate value first.
-        ExprKind::Logical { .. } | ExprKind::Update { .. } => false,
+        ExprKind::Logical { .. } | ExprKind::Update { .. } | ExprKind::Object(_) => false,
         _ => true,
     }
 }

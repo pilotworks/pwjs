@@ -6,6 +6,7 @@
 //! their [`Heap`].
 
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 use std::ptr::NonNull;
 
@@ -53,6 +54,12 @@ impl<T: Cell> PartialEq for Gc<T> {
 }
 
 impl<T: Cell> Eq for Gc<T> {}
+
+impl<T: Cell> Hash for Gc<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
 
 impl<T: Cell> Deref for Gc<T> {
     type Target = T;

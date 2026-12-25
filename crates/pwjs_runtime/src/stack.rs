@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! register 0..n    <- the frame points here
-//! argument count
+//! argument count (low half), flags (high half)
 //! this
 //! callee
 //! code
@@ -17,8 +17,8 @@ use std::ptr::NonNull;
 
 use pwjs_gc::Gc;
 
-use crate::cells::Function;
 use crate::code::Code;
+use crate::object::Object;
 use crate::value::Value;
 
 /// Room for about 45,000 calls of a small function.
@@ -32,6 +32,9 @@ const CODE: usize = 4;
 const RETURN: usize = 5;
 const CALLER: usize = 6;
 
+/// Set in a frame that `new` created.
+const CONSTRUCTS: u64 = 1 << 32;
+
 pub(crate) struct Stack {
     /// Keeps the element type, so that it cannot differ from what was allocated.
     words: NonNull<[u64]>,
@@ -40,6 +43,18 @@ pub(crate) struct Stack {
 /// Points to register 0 of a frame.
 #[derive(Clone, Copy)]
 pub(crate) struct Frame(NonNull<u64>);
+
+/// What a frame starts with.
+#[derive(Clone, Copy)]
+pub(crate) struct Call<'a> {
+    pub function: Gc<Object>,
+    pub code: Gc<Code>,
+    pub this: Value,
+    pub args: &'a [Value],
+    /// Whether this is a call by `new`, which returns `this` unless the function
+    /// returns another object.
+    pub constructs: bool,
+}
 
 /// Where to continue once a frame returns.
 #[derive(Clone, Copy)]
@@ -63,7 +78,7 @@ impl Stack {
         self.words.cast()
     }
 
-    /// Creates a frame at `at`, passing `args`. Returns `None` if the stack is
+    /// Creates a frame at `at`. Returns `None` if the stack is
     /// full.
     ///
     /// # Safety
@@ -73,11 +88,10 @@ impl Stack {
     pub unsafe fn push(
         &self,
         at: NonNull<u64>,
-        function: Gc<Function>,
-        args: &[Value],
+        call: Call<'_>,
         return_to: Option<ReturnTo>,
     ) -> Option<Frame> {
-        let code = function.code;
+        let Call { code, args, .. } = call;
         let registers = code.registers as usize;
         // SAFETY: both point into the stack, or right after it.
         let used = unsafe { at.offset_from(self.bottom()) } as usize;
@@ -94,9 +108,10 @@ impl Stack {
         // SAFETY: the header and all registers are in bounds. `args` may be on
         // the stack too, but in an earlier frame, so nothing overlaps.
         unsafe {
-            frame.set_header(ARGUMENT_COUNT, args.len() as u64);
-            frame.set_value(THIS, Value::UNDEFINED);
-            frame.set_value(CALLEE, Value::from_cell(function));
+            let flags = if call.constructs { CONSTRUCTS } else { 0 };
+            frame.set_header(ARGUMENT_COUNT, args.len() as u64 | flags);
+            frame.set_value(THIS, call.this);
+            frame.set_value(CALLEE, Value::from_cell(call.function));
             frame.set_value(CODE, Value::from_cell(code));
             frame.set_header(RETURN, u64::from(pc) | u64::from(dst) << 32);
             frame.set_header(CALLER, caller as u64);
@@ -181,7 +196,24 @@ impl Frame {
     /// # Safety
     ///
     /// The frame must be on the stack.
-    pub unsafe fn callee(self) -> Gc<Function> {
+    pub unsafe fn this(self) -> Value {
+        // SAFETY: `push` stored the value there.
+        unsafe { self.value(THIS) }
+    }
+
+    /// # Safety
+    ///
+    /// The frame must be on the stack.
+    pub unsafe fn constructs(self) -> bool {
+        // SAFETY: `push` filled in the header.
+        let word = unsafe { self.0.sub(ARGUMENT_COUNT).read() };
+        word & CONSTRUCTS != 0
+    }
+
+    /// # Safety
+    ///
+    /// The frame must be on the stack.
+    pub unsafe fn callee(self) -> Gc<Object> {
         // SAFETY: `push` stored the function there.
         let callee = unsafe { self.value(CALLEE) };
         callee.downcast().expect("the callee is a function")
