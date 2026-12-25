@@ -975,7 +975,13 @@ fn function_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
     let text = match object.as_ref().map(|object| &object.kind) {
         Some(ObjectKind::Function(function)) => function.code.source_text().to_owned(),
         Some(ObjectKind::Native(native)) => {
-            format!("function {}() {{ [native code] }}", native.name)
+            // Names such as `get $&` would not be valid syntax there.
+            let name = &native.name;
+            let word = name.trim_start_matches("get ").trim_start_matches("set ");
+            let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+            let is_valid = word.starts_with('[') || word.chars().all(is_word);
+            let name = if is_valid { name } else { "" };
+            format!("function {name}() {{ [native code] }}")
         }
         Some(ObjectKind::Bound(_) | ObjectKind::Closure(_)) => {
             "function () { [native code] }".to_owned()

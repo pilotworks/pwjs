@@ -137,5 +137,6 @@ Each update adds a row, including the commit of the test262 suite because the nu
 | 2026-12-25 | calls in machine code and inlining, `87882fa`; the same with `PWJS_JIT=0` and `1` | `3bdf15a6` | 103,970 | 81,062 (78.0%) | 25 | 126 | 22,757 |
 | 2026-12-25 | allocation in machine code, `dc38ed0`; the same with `PWJS_JIT=0` and `1` | `3bdf15a6` | 103,970 | 81,062 (78.0%) | 25 | 126 | 22,757 |
 | 2026-12-25 | the optimizing JIT with SSA, `42bf96e`; the same with `PWJS_JIT=0` and `1` | `3bdf15a6` | 103,970 | 81,062 (78.0%) | 25 | 126 | 22,757 |
+| 2026-12-25 | small features after M6, and arrays in the optimizing JIT, `86a9f1e`; the same with `PWJS_JIT=0` and `1`. Two of the failures are fixed since | `3bdf15a6` | 103,970 | 82,306 (79.2%) | 27 | 126 | 21,511 |
 
 Report the pass rate over all tests, skipped ones included, so that skipping tests does not improve the number.

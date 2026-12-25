@@ -202,3 +202,25 @@ Measured on 2026-12-25 on the same machine, with 5 runs each. `before` is commit
 | strings | 34 | 28 | 36 | 26 | 23 | 1.24x | 0.95x | 1.31x | 1.48x |
 | tree | 46 | 46 | 99 | 92 | 33 | 1.00x | 0.47x | 0.51x | 1.41x |
 | geometric mean |  |  |  |  |  | 1.36x | 0.49x | 0.63x | 1.69x |
+
+### Arrays, several callees and virtual objects
+
+Measured on 2026-12-25 on the same machine, with 4 runs each. `before` is commit `42bf96e`, and `now` is `86a9f1e` with a change to `Function.prototype.toString` that does not matter here.
+
+| Program | before | now | jsc-nojit | jsc | now speed | jsc-nojit speed | jsc speed |
+|---|---|---|---|---|---|---|---|
+| allocation | 102 | 72 | 407 | 36 | 1.42x | 0.25x | 2.78x |
+| arrays | 29 | 13 | 53 | 26 | 2.33x | 0.56x | 1.15x |
+| closures | 23 | 25 | 40 | 26 | 0.91x | 0.57x | 0.87x |
+| fib | 35 | 36 | 84 | 19 | 0.97x | 0.42x | 1.91x |
+| garbage | 180 | 120 | 187 | 58 | 1.50x | 0.96x | 3.11x |
+| inlining | 30 | 30 | 638 | 47 | 1.01x | 0.05x | 0.63x |
+| nbody | 24 | 20 | 70 | 21 | 1.20x | 0.34x | 1.15x |
+| numeric | 46 | 48 | 227 | 52 | 0.95x | 0.20x | 0.88x |
+| polymorphic | 24 | 18 | 53 | 23 | 1.32x | 0.45x | 1.02x |
+| properties | 10 | 10 | 39 | 18 | 1.03x | 0.26x | 0.55x |
+| regexp | 26 | 27 | 14 | 14 | 0.98x | 1.87x | 1.84x |
+| sort | 47 | 51 | 33 | 27 | 0.92x | 1.44x | 1.72x |
+| strings | 23 | 22 | 20 | 18 | 1.05x | 1.13x | 1.29x |
+| tree | 37 | 37 | 71 | 26 | 1.00x | 0.52x | 1.42x |
+| geometric mean |  |  |  |  | 1.14x | 0.46x | 1.29x |

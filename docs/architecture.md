@@ -172,6 +172,14 @@ An error object records the running functions when it is created. The text of `s
 
 Features that pwjs does not support yet end the script with an error that JS code cannot catch, so that scripts do not mistake them for a `TypeError` or the like.
 
+## Limits
+
+`Runtime::interrupt_handle` gives something that stops scripts from any thread, and `Runtime::set_memory_limit` limits what objects take up, see `limits.rs`. Both set one byte, which every round of a loop and every call checks, in machine code too. The script then ends with an error that it cannot catch. Functions of the engine do not check that, apart from those that call back.
+
+## Functions written in JS
+
+A few functions of the library wait for promises, such as `Array.fromAsync`. Those are in `self_hosted.js`, which gets compiled when a script first needs one. Scripts only see a native function that calls it. As scripts can replace the methods of builtins, that code only uses syntax and the helpers it gets.
+
 ## JIT
 
 ### Tier 2: baseline
@@ -190,7 +198,7 @@ A function is compiled once its calls and rounds of loops add up to 100. `PWJS_J
 
 ### Tier 3: optimizing
 
-Works on one loop at a time, once it has run 1000 rounds in baseline code, and only if it can translate every instruction in it. Array literals, closures, `for...of` and `super` are among those it cannot. Calls and `throw` that never ran do not count: reaching one leaves the loop. See `optimizing/mod.rs` in `pwjs_jit`.
+Works on one loop at a time, once it has run 1000 rounds in baseline code, and only if it can translate every instruction in it. `await`, `yield`, template literals and spreading are among those it cannot. That is fine in code that is never reached, such as the handler of an exception. Calls and `throw` that never ran do not count: reaching one leaves the loop. See `optimizing/mod.rs` in `pwjs_jit`.
 
 1. **List the instructions**, with those of the functions that become a part of the loop. Look at what the registers of the frame hold right now, guess that their types stay like that, and find the types of all other values by following the code.
 2. **Build a graph in SSA form.** Guesses about objects come from the inline caches: which structure an object has, where the property is, which function a call leads to. Each check is an operation of its own, and what relies on it has it as an argument.
@@ -202,11 +210,13 @@ Works on one loop at a time, once it has run 1000 rounds in baseline code, and o
 
 The machine code contains the addresses of structures, prototypes and functions. The cell of the loop's function keeps these alive.
 
-**Inlining.** If a call always led to the same small function, its instructions become a part of the loop, behind a check that the callee still has that code. This works for calls in inlined functions too, up to three levels, and for `new` if the function creates `this` itself, which leaves out derived classes. The registers of the function are where they would be in a real frame, right after the frame of its caller. When a check fails, the code also completes the headers of all frames up to there, so the interpreter finds the stack that ordinary calls would have left. The same happens before calls of functions of the engine, for stack traces. A few functions of `Math` take an instruction instead of a call.
+**Inlining.** If a call always led to the same small function, its instructions become a part of the loop, behind a check that the callee still has that code. With up to three different functions, the code of all of them is there, and the callee decides. This works for calls in inlined functions too, up to three levels, and for `new` and `super()`. Classes with fields or private methods leave the loop. The registers of the function are where they would be in a real frame, right after the frame of its caller. When a check fails, the code also completes the headers of all frames up to there, so the interpreter finds the stack that ordinary calls would have left. The same happens before calls of functions of the engine, for stack traces. A few functions of `Math` take an instruction instead of a call.
 
-A loop stays in tier 2 if it calls functions that are too big or that contain loops, recursion, `try`, `arguments` or closures, or if one call leads to different functions.
+A loop stays in tier 2 if it calls functions that are too big or that contain recursion, `try` or `arguments`, or if one call leads to more than three functions.
 
-Objects that never leave the loop still get allocated, and elements of arrays go through a helper.
+**Arrays.** Machine code reads and replaces dense elements by itself, and only checks the kind of the object once as long as nothing can change its elements. Appending, `push` and iterators go through helpers that do nothing but the usual case, and leave the loop otherwise.
+
+**Objects that nobody sees.** If only snapshots use a new object, the loop does not create it. Its properties stay in registers, and an exit creates the object with them.
 
 `PWJS_JIT_GIVE_UP=1` makes each version of a loop give up at another instruction after three rounds, to test that the snapshots are right at each of them.
 
@@ -235,6 +245,6 @@ let result = runtime.enter(|cx| cx.call(&function, (), &[1.into()]))?;
 - The host holds JS values as `Value`. Numbers and strings are copies. An object is a handle that keeps it alive, and never a `Gc<T>`. Using a value with another runtime panics.
 - `Runtime::enter` and host functions give access to a `Context`, which reads properties and calls functions. Microtasks run at the end of `enter`, `eval` and `eval_module`.
 - The host provides a `ModuleLoader`. `FileLoader` is one for files.
-- Still missing: a heap limit, an interrupt flag to stop scripts that run too long, and more than one realm.
+- Still missing: more than one realm.
 
 See `crates/pwjs/examples/embed.rs` for a complete program.
