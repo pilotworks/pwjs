@@ -14,6 +14,8 @@ pub(crate) struct Global {
     /// A `let` or `const`, which hides the property.
     pub lexical: Option<Lexical>,
     pub property: Option<Slot>,
+    /// Orders the properties by when they were created.
+    created: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -27,6 +29,7 @@ pub(crate) struct Lexical {
 pub(crate) struct Globals {
     indices: HashMap<PropertyKey, u32>,
     globals: Vec<Global>,
+    created: u64,
 }
 
 type Failure = (ErrorKind, &'static str);
@@ -38,6 +41,7 @@ impl Globals {
             self.globals.push(Global {
                 lexical: None,
                 property: None,
+                created: 0,
             });
             self.globals.len() as u32 - 1
         })
@@ -57,7 +61,28 @@ impl Globals {
 
     pub fn set_property(&mut self, key: PropertyKey, property: Option<Slot>) {
         let index = self.index_of(key);
-        self.get_mut(index).property = property;
+        self.set_property_at(index, property);
+    }
+
+    fn set_property_at(&mut self, index: u32, property: Option<Slot>) {
+        self.created += 1;
+        let created = self.created;
+        let global = self.get_mut(index);
+        if global.property.is_none() {
+            global.created = created;
+        }
+        global.property = property;
+    }
+
+    /// Returns the keys of all properties, oldest first.
+    pub fn property_keys(&self) -> Vec<PropertyKey> {
+        let keys = self.indices.iter().filter_map(|(key, index)| {
+            let global = self.get(*index);
+            global.property.map(|_| (global.created, *key))
+        });
+        let mut keys: Vec<_> = keys.collect();
+        keys.sort_unstable_by_key(|(created, _)| *created);
+        keys.into_iter().map(|(_, key)| key).collect()
     }
 
     /// Checks whether a script may declare this name with `var`, or as a
@@ -95,17 +120,16 @@ impl Globals {
     /// Declares a `var` or function. A function replaces what is there, while a
     /// `var` keeps its value.
     pub fn declare_var(&mut self, index: u32, is_function: bool) {
-        let global = self.get_mut(index);
+        let global = self.get(index);
         let keeps_attributes = |slot: Slot| !slot.attributes.has(Attributes::CONFIGURABLE);
         let keep = match global.property {
             Some(slot) => !is_function || keeps_attributes(slot),
             None => false,
         };
         if !keep {
-            global.property = Some(Slot {
-                value: Value::UNDEFINED,
-                attributes: Attributes::WRITABLE | Attributes::ENUMERABLE,
-            });
+            let value = Value::UNDEFINED;
+            let attributes = Attributes::WRITABLE | Attributes::ENUMERABLE;
+            self.set_property_at(index, Some(Slot { value, attributes }));
         }
     }
 

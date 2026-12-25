@@ -1,5 +1,7 @@
 //! The interpreter loop.
 
+use std::cell::RefCell;
+
 use pwjs_bytecode::Op;
 use pwjs_gc::Gc;
 use pwjs_syntax::ast::FunctionKind;
@@ -8,48 +10,42 @@ use crate::cells::{Accessor, Environment, JsString};
 use crate::code::Code;
 use crate::convert::to_boolean;
 use crate::error::{ErrorKind, Throw};
-use crate::object::{Function, Object, ObjectKind, accessor};
-use crate::operators::strict_equals;
+use crate::object::{Function, MappedArguments, Object, ObjectKind, accessor};
+use crate::operators::{is_nullish, strict_equals};
 use crate::property::{Attributes, PropertyKey};
 use crate::stack::{Call, Frame, ReturnTo};
 use crate::value::Value;
 use crate::vm::Vm;
-
-/// How often native code may enter the interpreter, before that counts as a
-/// stack overflow. Sized for a 2 MiB native stack, like the limit of the parser.
-const MAX_NATIVE_DEPTH: u32 = if cfg!(debug_assertions) { 40 } else { 400 };
 
 impl Vm {
     /// Calls a JS function from native code and runs until it returns.
     ///
     /// Calls between JS functions push a frame and stay in the loop. This is only
     /// for calls that go through native code, such as getters and `valueOf`.
+    ///
+    /// `constructs` is for calls by `new`, where `this` is the new object.
     pub(crate) fn execute(
         &mut self,
         function: Gc<Object>,
         this: Value,
         args: &[Value],
+        constructs: bool,
     ) -> Result<Value, Throw> {
-        if self.native_depth == MAX_NATIVE_DEPTH {
-            return Err(self.throw_stack_overflow());
-        }
         let bottom = self.stack_top;
-        self.native_depth += 1;
-        let result = self.run(function, this, args);
-        self.native_depth -= 1;
-        self.stack_top = bottom;
-        result
-    }
-
-    fn run(&mut self, function: Gc<Object>, this: Value, args: &[Value]) -> Result<Value, Throw> {
-        let mut code = function.as_function().expect("the caller checked").code;
-        let call = Call {
+        let code = function.as_function().expect("the caller checked").code;
+        let result = self.run(Call {
             function,
             code,
             this,
             args,
-            constructs: false,
-        };
+            constructs,
+        });
+        self.stack_top = bottom;
+        result
+    }
+
+    fn run(&mut self, call: Call<'_>) -> Result<Value, Throw> {
+        let mut code = call.code;
         // SAFETY: `stack_top` is always the end of the last frame.
         let first = unsafe { self.stack.push(self.stack_top, call, None) };
         let Some(mut frame) = first else {
@@ -204,7 +200,7 @@ impl Vm {
                         Some(ObjectKind::Native(native)) => {
                             set!(a, check!((native.call)(self, this, args)));
                         }
-                        _ => check!(Err(self.throw_not_callable(callee))),
+                        _ => set!(a, check!(self.call(callee, this, args))),
                     }
                 }};
             }
@@ -320,6 +316,12 @@ impl Vm {
                 Op::GetKeyed => {
                     pc += 1;
                     let (base, key) = (get!(b), get!(c));
+                    if let (Some(object), Some(index)) = (base.downcast::<Object>(), index_of(key))
+                        && let Some(value) = object.elements.borrow().dense(index)
+                    {
+                        set!(a, value);
+                        continue;
+                    }
                     check!(self.check_has_properties(base, "read"));
                     let key = check!(self.to_property_key(key));
                     set!(a, check!(self.get_value(base, key)));
@@ -327,6 +329,11 @@ impl Vm {
                 Op::SetKeyed => {
                     pc += 1;
                     let (base, key, value) = (get!(a), get!(b), get!(c));
+                    if let (Some(object), Some(index)) = (base.downcast::<Object>(), index_of(key))
+                        && object.elements.borrow_mut().replace_dense(index, value)
+                    {
+                        continue;
+                    }
                     check!(self.check_has_properties(base, "set"));
                     let key = check!(self.to_property_key(key));
                     check!(self.set_value(base, key, value, code.strict));
@@ -355,6 +362,31 @@ impl Vm {
                 Op::NewObject => {
                     let object = self.new_object(Some(self.object_prototype));
                     set!(a, Value::from_cell(object));
+                }
+                Op::NewArray => {
+                    let count = word!();
+                    let array = self.new_array(count);
+                    set!(a, Value::from_cell(array));
+                }
+                Op::DefineElement => {
+                    let key = PropertyKey::Index(word!());
+                    self.define(object(get!(a)), key, get!(b), Attributes::DEFAULT);
+                }
+                Op::CreateArguments => {
+                    let env = get!(b);
+                    // SAFETY: `frame` is on the stack. The parameters cannot have
+                    // changed, as this runs before the body.
+                    let arguments = unsafe { self.create_arguments(frame, env) };
+                    set!(a, Value::from_cell(arguments));
+                }
+                Op::ForInStart => set!(a, check!(self.key_iterator(get!(b)))),
+                Op::ForInNext => {
+                    let target = word!();
+                    let iterator = get!(b).downcast().expect("the register holds an iterator");
+                    match self.next_key(iterator) {
+                        Some(key) => set!(a, key),
+                        None => pc = target,
+                    }
                 }
                 Op::DefineNamed => {
                     let name = word!();
@@ -484,6 +516,18 @@ impl Vm {
                         pc = target;
                     }
                 }
+                Op::JumpIfNullish => {
+                    let target = word!();
+                    if is_nullish(get!(a)) {
+                        pc = target;
+                    }
+                }
+                Op::JumpIfNotNullish => {
+                    let target = word!();
+                    if !is_nullish(get!(a)) {
+                        pc = target;
+                    }
+                }
                 Op::Call => {
                     let count = word!();
                     pc += 1;
@@ -513,22 +557,16 @@ impl Vm {
                             if function.code.kind == Some(FunctionKind::Normal) =>
                         {
                             let class = object.expect("just matched");
-                            let prototype = check!(self.get(class, self.names.prototype));
-                            let prototype = prototype.downcast::<Object>();
-                            let prototype = prototype.unwrap_or(self.object_prototype);
-                            let this = self.new_object(Some(prototype));
+                            let this = check!(self.new_instance(class));
                             enter!(Call {
                                 function: class,
                                 code: function.code,
-                                this: Value::from_cell(this),
+                                this,
                                 args,
                                 constructs: true,
                             });
                         }
-                        Some(ObjectKind::Native(native)) if native.is_constructor => {
-                            set!(a, check!((native.call)(self, Value::UNDEFINED, args)));
-                        }
-                        _ => check!(Err(self.throw_not_constructor(callee))),
+                        _ => set!(a, check!(self.construct(callee, args))),
                     }
                 }
                 Op::Return => return_!(get!(a)),
@@ -601,6 +639,58 @@ impl Vm {
         self.set_value(global, key, value, code.strict)
     }
 
+    /// <https://tc39.es/ecma262/#sec-arguments-exotic-objects>
+    ///
+    /// # Safety
+    ///
+    /// `frame` must be on the stack, and its parameters must be unchanged.
+    unsafe fn create_arguments(&mut self, frame: Frame, env: Value) -> Gc<Object> {
+        // SAFETY: the frame is on the stack.
+        let (code, callee, count) =
+            unsafe { (frame.code(), frame.callee(), frame.argument_count()) };
+        let mapped = MappedArguments {
+            env: env.downcast(),
+            slots: RefCell::new(
+                code.mapped_params
+                    .iter()
+                    .take(count as usize)
+                    .copied()
+                    .collect(),
+            ),
+        };
+        let structure = self.root_structure(Some(self.object_prototype));
+        let arguments = self.alloc(Object::new(structure, ObjectKind::Arguments(mapped)));
+        for index in 0..count {
+            // The mapped ones have their value in the environment already.
+            if code
+                .mapped_params
+                .get(index as usize)
+                .copied()
+                .flatten()
+                .is_none()
+            {
+                // SAFETY: `index` is in bounds, and only code that uses
+                // `arguments` gets here.
+                let value = unsafe { frame.argument(index) };
+                let key = PropertyKey::Index(index);
+                self.define(arguments, key, value, Attributes::DEFAULT);
+            }
+        }
+        let length = Value::from_f64(f64::from(count));
+        self.define(arguments, self.names.length, length, Attributes::HIDDEN);
+        let key = self.names.callee;
+        if code.strict {
+            let thrower = self.throw_type_error;
+            let (get, set) = (thrower, thrower);
+            let accessor = Value::from_cell(self.alloc(Accessor { get, set }));
+            self.define(arguments, key, accessor, Attributes::ACCESSOR);
+        } else {
+            let callee = Value::from_cell(callee);
+            self.define(arguments, key, callee, Attributes::HIDDEN);
+        }
+        arguments
+    }
+
     /// Adds a getter or setter to an object literal, keeping the other one if the
     /// property has it already.
     fn define_accessor(
@@ -668,7 +758,7 @@ impl Vm {
     }
 
     #[cold]
-    fn throw_stack_overflow(&mut self) -> Throw {
+    pub(crate) fn throw_stack_overflow(&mut self) -> Throw {
         self.throw(ErrorKind::RangeError, "maximum call stack size exceeded")
     }
 
@@ -679,7 +769,7 @@ impl Vm {
     }
 
     #[cold]
-    fn throw_not_constructor(&mut self, callee: Value) -> Throw {
+    pub(crate) fn throw_not_constructor(&mut self, callee: Value) -> Throw {
         let message = format!("{} is not a constructor", describe(callee));
         self.throw(ErrorKind::TypeError, message)
     }
@@ -711,6 +801,12 @@ fn decode_op(word: u32) -> Op {
 fn name_of(code: &Code, constant: u32) -> String {
     let name = code.constants[constant as usize].downcast::<JsString>();
     name.expect("names are strings").to_string_lossy()
+}
+
+/// Returns the array index that `key` stands for, if it is an int32.
+#[inline(always)]
+fn index_of(key: Value) -> Option<u32> {
+    u32::try_from(key.as_i32()?).ok()
 }
 
 fn key_of(code: &Code, constant: u32) -> PropertyKey {

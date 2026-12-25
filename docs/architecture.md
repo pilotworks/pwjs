@@ -61,13 +61,13 @@ Object
   └─ elements     → storage for indexed elements
 ```
 
-For now all named properties are in one vector, and elements in an ordered map. Inline slots come with M7, faster element kinds with arrays.
+For now all named properties are in one vector. Inline slots come with M7.
 
 Functions are objects as well. Their `length`, `name` and `prototype` are only created once something looks at the properties of the function, since most closures never need them.
 
 A **Structure** records the shape of an object: property key → offset and attributes, the prototype, and the object kind. Adding a property follows a transition, so objects built in the same order share a Structure. After many deletions or too many transitions, an object switches to dictionary mode and stops sharing.
 
-**Elements** come in the kinds `Int32`, `Double`, `Value` and `Sparse`. They only ever move to a more general kind. A hole in an array has to be looked up on the prototype chain.
+**Elements** come in the kinds `Int32`, `Double`, `Value` and `Sparse`. They only ever move to a more general kind. A hole in an array has to be looked up on the prototype chain. So far there are `Value` (called dense) and `Sparse`, which is for large gaps and for elements with special attributes. The JIT needs the other two.
 
 **Strings** are Latin-1, UTF-16, ropes (deferred concatenation) or slices. Property keys are interned, so comparing them is a pointer comparison. A JS string is a UTF-16 sequence that may contain lone surrogates, so Rust's `str` is not used as the internal representation.
 
@@ -97,6 +97,7 @@ What the compiler and the interpreter agree on:
 - Arguments arrive in registers `0..params`. All other registers start as `undefined`, which `var` relies on.
 - Variables that no closure captures live in registers and are used in place. An operand is copied first only if evaluating the operands after it can assign it.
 - `this` works like a variable that is loaded once on entry, so arrow functions capture it like any other.
+- The `arguments` object of a sloppy function shares its values with the parameters. All parameters of such a function are treated as captured, so that both sides use the same environment slots.
 - Captured variables live in environments, one for each scope that has any. A `for` with `let` copies its environment on every iteration.
 - Uses of an uninitialized `let` or `const` within one function are decided at compile time. Only closures and `switch` need checks at run time.
 

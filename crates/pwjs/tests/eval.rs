@@ -665,6 +665,18 @@ fn variables_start_as_undefined() {
 }
 
 #[test]
+fn many_captured_variables() {
+    let list = |f: &dyn Fn(usize) -> String| (0..300).map(f).collect::<Vec<_>>().join(", ");
+    let vars = list(&|i| format!("a{i} = {i}"));
+    let uses = list(&|i| format!("a{i}"));
+    let source = format!("(function () {{ let {vars}; return () => ({uses}) }})()()");
+    assert_eq!(eval(&source), Ok(Value::Number(299.0)));
+    // The slot is higher than the number of registers.
+    let source = format!("(function () {{ let {vars}; (() => ({uses})); return () => a7 }})()()");
+    assert_eq!(eval(&source), Ok(Value::Number(7.0)));
+}
+
+#[test]
 fn many_registers() {
     let list = |f: &dyn Fn(usize) -> String| (0..300).map(f).collect::<Vec<_>>().join(", ");
     let params = list(&|i| format!("a{i}"));
@@ -768,10 +780,7 @@ fn error_positions() {
 
 #[test]
 fn unsupported_features_are_not_js_errors() {
-    assert_errors(
-        ErrorKind::Unsupported,
-        &["[]", "`a`", "(function () { arguments })"],
-    );
+    assert_errors(ErrorKind::Unsupported, &["[...a]", "`a`", "throw 1"]);
 }
 
 #[test]

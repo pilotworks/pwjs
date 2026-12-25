@@ -184,6 +184,89 @@ fn property_access() {
 }
 
 #[test]
+fn arrays() {
+    assert_trees(&[
+        ("[]", "(array)"),
+        ("[a, b + c, [d],]", "(array a (+ b c) (array d))"),
+        ("[,]", "(array _)"),
+        ("[, a,, b,,]", "(array _ a _ b _)"),
+        ("[a][0]", "([] (array a) 0)"),
+    ]);
+    assert_unexpected(&[("[a b]", "b"), ("[a", ""), ("a[]", "]")]);
+    assert_errors(InvalidAssignmentTarget, &["([a]) = b"]);
+}
+
+#[test]
+fn optional_chains() {
+    assert_trees(&[
+        ("a?.b", "(chain (?. a b))"),
+        ("a?.[b].c(d)", "(chain (call (. (?[] a b) c) d))"),
+        ("a?.(b)", "(chain (?.call a b))"),
+        ("a.b?.()?.c", "(chain (?. (?.call (. a b)) c))"),
+        ("(a?.b).c", "(. (chain (?. a b)) c)"),
+        ("a?.if", "(chain (?. a if))"),
+        ("a?.b ? c : d", "(? (chain (?. a b)) c d)"),
+        ("delete a?.b", "(delete (chain (?. a b)))"),
+    ]);
+    assert_errors(
+        InvalidAssignmentTarget,
+        &["a?.b = 1", "a?.b++", "for (a?.b in c) ;"],
+    );
+    assert_unexpected(&[
+        ("new a?.b()", "?."),
+        ("a?.", ""),
+        ("a?.b`c`", "`c`"),
+        ("a?.`c`", "`c`"),
+    ]);
+}
+
+#[test]
+fn nullish_and_logical_assignment() {
+    assert_trees(&[
+        ("a ?? b ?? c", "(?? (?? a b) c)"),
+        ("a ?? (b || c)", "(?? a (|| b c))"),
+        ("a ?? b | c", "(?? a (| b c))"),
+        ("a ?? b ? c : d", "(? (?? a b) c d)"),
+        ("a ||= b &&= c ??= d", "(||= a (&&= b (??= c d)))"),
+        ("a.b ??= c", "(??= (. a b) c)"),
+    ]);
+    assert_errors(
+        MixedNullish,
+        &["a ?? b || c", "a || b ?? c", "a ?? b && c", "a && b ?? c"],
+    );
+    assert_errors(InvalidAssignmentTarget, &["1 ||= 2", "(a, b) ??= c"]);
+    assert_errors(EvalOrArgumentsInStrictMode, &["'use strict'; eval ??= 1"]);
+}
+
+#[test]
+fn for_in_loops() {
+    assert_trees(&[
+        ("for (var a in b) c", "(for-in (var (a)) b c)"),
+        (
+            "for (let a in b, c) ;",
+            "(for-in (let (a)) (, b c) (empty))",
+        ),
+        ("for (const a in b) ;", "(for-in (const (a)) b (empty))"),
+        ("for (a in b in c) ;", "(for-in a (in b c) (empty))"),
+        ("for (a.b in c) ;", "(for-in (. a b) c (empty))"),
+        ("for ((a) in b) ;", "(for-in a b (empty))"),
+        ("for (let in b) ;", "(for-in let b (empty))"),
+        (
+            "a: for (b in c) continue a",
+            "(label a (for-in b c (continue a)))",
+        ),
+    ]);
+    assert_errors(
+        InvalidForInDeclaration,
+        &["for (let a, b in c) ;", "for (let a = 1 in b) ;"],
+    );
+    assert_errors(
+        InvalidAssignmentTarget,
+        &["for (1 in a) ;", "for (a + b in c) ;"],
+    );
+}
+
+#[test]
 fn new_expressions() {
     assert_trees(&[
         ("new A", "(new A)"),
@@ -354,14 +437,7 @@ fn in_operator_inside_for_heads() {
         ),
     ]);
     // The body of a concise arrow is still part of the head.
-    assert_errors(
-        Unsupported("for-in"),
-        &[
-            "for (var f = () => a in b;;) ;",
-            "for (let in a) ;",
-            "for (var a in b) ;",
-        ],
-    );
+    assert_errors(InvalidForInDeclaration, &["for (var f = () => a in b;;) ;"]);
 }
 
 #[test]
@@ -577,16 +653,16 @@ fn strict_mode_errors() {
 #[test]
 fn syntax_for_later_milestones_is_reported_as_unsupported() {
     for (source, feature) in [
-        ("a?.b", "optional chaining"),
-        ("a ?? b", "`??`"),
-        ("a ||= b", "logical assignment"),
-        ("[a]", "array literals"),
         ("new.target", "new.target"),
         ("a.#b", "private members"),
         ("({...a})", "spread"),
         ("({*a() {}})", "generators"),
         ("({async a() {}})", "async functions"),
         ("({a = 1})", "destructuring"),
+        ("[a] = b", "destructuring"),
+        ("([a]) => b", "destructuring"),
+        ("[...a]", "spread"),
+        ("for ([a] in b) ;", "destructuring"),
         ("({a} = b)", "destructuring"),
         ("({a}) => b", "destructuring"),
         ("let[a] = b", "destructuring"),
@@ -680,6 +756,10 @@ fn deep_nesting_is_an_error() {
         ("(()=>{switch(a){case ", "a", ":}})"),
         ("function f(){", "", "}"),
         ("a[", "a", "]"),
+        ("[", "a", "]"),
+        ("a?.[", "a", "]"),
+        ("for(a in b)", ";", ""),
+        ("a??=", "a", ""),
         ("new ", "a", ""),
         ("({a:", "a", "})"),
         ("({a(){return ", "a", "}})"),
@@ -772,6 +852,10 @@ fn arbitrary_tokens_do_not_panic() {
         "new",
         "get",
         "set",
+        "?.",
+        "??",
+        "??=",
+        "||",
     ];
     let mut state: u32 = 1;
     for _ in 0..100_000 {

@@ -20,6 +20,9 @@ pub(crate) struct Code {
     pub kind: Option<FunctionKind>,
     pub strict: bool,
     pub params: u32,
+    pub uses_arguments: bool,
+    /// See `CodeBlock::mapped_params`.
+    pub mapped_params: Box<[Option<u32>]>,
     pub registers: u32,
     pub words: Box<[u32]>,
     pub constants: Box<[Value]>,
@@ -91,6 +94,8 @@ impl Vm {
             kind,
             strict: block.strict,
             params: block.params,
+            uses_arguments: block.uses_arguments,
+            mapped_params: block.mapped_params.into(),
             registers: block.registers,
             words: block.code.into(),
             constants,

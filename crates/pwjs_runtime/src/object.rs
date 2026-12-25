@@ -2,26 +2,32 @@
 //! <https://tc39.es/ecma262/#sec-ordinary-and-exotic-objects-behaviours>
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::HashSet;
 
 use pwjs_gc::Gc;
 use pwjs_syntax::ast::FunctionKind;
 
-use crate::cells::{Accessor, Environment, JsString};
+use crate::cells::{Accessor, Environment, JsString, KeyIterator};
 use crate::code::Code;
+use crate::elements::Elements;
 use crate::error::{ErrorKind, Throw};
 use crate::operators::same_value;
 use crate::property::{Attributes, Descriptor, PropertyKey, Slot};
+use crate::rooted::RootedVec;
 use crate::structure::Structure;
 use crate::value::Value;
 use crate::vm::Vm;
+
+/// How often native code may call into the engine again, before that counts as a
+/// stack overflow. Sized for a 2 MiB native stack, like the limit of the parser.
+const MAX_NATIVE_DEPTH: u32 = if cfg!(debug_assertions) { 40 } else { 400 };
 
 pub struct Object {
     pub(crate) structure: Cell<Gc<Structure>>,
     /// The values of the properties that the structure describes.
     slots: RefCell<Vec<Value>>,
-    /// Properties with an index as their key. Arrays will get faster kinds.
-    elements: RefCell<BTreeMap<u32, Slot>>,
+    pub(crate) elements: RefCell<Elements>,
+    pub(crate) is_extensible: Cell<bool>,
     /// The structure of objects that have this one as their prototype.
     pub(crate) structure_for_children: Cell<Option<Gc<Structure>>>,
     /// Whether `length`, `name` and `prototype` of a function still have to be
@@ -34,10 +40,52 @@ pub(crate) enum ObjectKind {
     Ordinary,
     Function(Function),
     Native(NativeFunction),
+    Bound(BoundFunction),
+    Array(ArrayLength),
+    Arguments(MappedArguments),
     /// The object form of a string, number or boolean.
     Primitive(Value),
     /// The global object. Its properties are in `Vm::globals`.
     Global,
+}
+
+/// The `length` property of an array.
+#[derive(Default)]
+pub(crate) struct ArrayLength {
+    pub value: Cell<u32>,
+    pub is_read_only: Cell<bool>,
+}
+
+/// The `arguments` object of a sloppy function, whose elements are the parameters
+/// themselves. Without such elements it works like an ordinary object.
+#[derive(Default)]
+pub(crate) struct MappedArguments {
+    pub env: Option<Gc<Environment>>,
+    /// The environment slot for each index that is still mapped. Those have no
+    /// entry in `elements`.
+    pub slots: RefCell<Vec<Option<u32>>>,
+}
+
+impl MappedArguments {
+    fn get(&self, index: u32) -> Option<(Gc<Environment>, usize)> {
+        let slot = self.slots.borrow().get(index as usize).copied()??;
+        Some((self.env?, slot as usize))
+    }
+
+    fn unmap(&self, index: u32) {
+        if let Some(slot) = self.slots.borrow_mut().get_mut(index as usize) {
+            *slot = None;
+        }
+    }
+}
+
+/// The result of `Function.prototype.bind`.
+pub(crate) struct BoundFunction {
+    pub target: Gc<Object>,
+    pub this: Value,
+    pub args: RootedVec,
+    pub name: Value,
+    pub length: Value,
 }
 
 /// A function written in JS.
@@ -62,11 +110,15 @@ pub(crate) struct NativeFunction {
 
 impl Object {
     pub(crate) fn new(structure: Gc<Structure>, kind: ObjectKind) -> Self {
-        let is_function = matches!(kind, ObjectKind::Function(_) | ObjectKind::Native(_));
+        let is_function = matches!(
+            kind,
+            ObjectKind::Function(_) | ObjectKind::Native(_) | ObjectKind::Bound(_)
+        );
         Self {
             structure: Cell::new(structure),
             slots: RefCell::default(),
             elements: RefCell::default(),
+            is_extensible: Cell::new(true),
             structure_for_children: Cell::new(None),
             is_incomplete: Cell::new(is_function),
             kind,
@@ -89,12 +141,29 @@ impl Object {
                 None => function.code.name.clone(),
             }),
             ObjectKind::Native(native) => Some(native.name.clone()),
+            ObjectKind::Bound(bound) => Some(bound.name.downcast::<JsString>()?.to_string_lossy()),
             _ => None,
         }
     }
 
     pub(crate) fn is_callable(&self) -> bool {
-        matches!(self.kind, ObjectKind::Function(_) | ObjectKind::Native(_))
+        matches!(
+            self.kind,
+            ObjectKind::Function(_) | ObjectKind::Native(_) | ObjectKind::Bound(_)
+        )
+    }
+
+    pub(crate) fn is_constructor(&self) -> bool {
+        match &self.kind {
+            ObjectKind::Function(function) => function.code.kind == Some(FunctionKind::Normal),
+            ObjectKind::Native(native) => native.is_constructor,
+            ObjectKind::Bound(bound) => bound.target.is_constructor(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn is_array(&self) -> bool {
+        matches!(self.kind, ObjectKind::Array(_))
     }
 
     pub(crate) fn prototype(&self) -> Option<Gc<Object>> {
@@ -120,6 +189,12 @@ impl Vm {
     #[cold]
     fn complete_function(&mut self, object: Gc<Object>) {
         object.is_incomplete.set(false);
+        if let ObjectKind::Bound(bound) = &object.kind {
+            let attributes = Attributes::CONFIGURABLE;
+            self.define(object, self.names.length, bound.length, attributes);
+            self.define(object, self.names.name, bound.name, attributes);
+            return;
+        }
         let (length, has_prototype) = match &object.kind {
             ObjectKind::Function(function) => (
                 function.code.params,
@@ -161,11 +236,30 @@ impl Vm {
             return Some(slot);
         }
         match key {
-            PropertyKey::Index(index) => object.elements.borrow().get(&index).copied(),
+            PropertyKey::Index(index) => {
+                if let ObjectKind::Arguments(mapped) = &object.kind
+                    && let Some((env, slot)) = mapped.get(index)
+                {
+                    return Some(Slot {
+                        value: env.get(slot),
+                        attributes: Attributes::DEFAULT,
+                    });
+                }
+                object.elements.borrow().get(index)
+            }
             PropertyKey::String(_) if matches!(object.kind, ObjectKind::Global) => {
                 self.globals.property(key)
             }
             PropertyKey::String(_) => {
+                if let ObjectKind::Array(length) = &object.kind
+                    && key == self.names.length
+                {
+                    let is_writable = !length.is_read_only.get();
+                    return Some(Slot {
+                        value: Value::from_f64(f64::from(length.value.get())),
+                        attributes: Attributes::when(is_writable, Attributes::WRITABLE),
+                    });
+                }
                 let (slot, attributes) = object.structure.get().lookup(key)?;
                 let value = object.slots.borrow()[slot];
                 Some(Slot { value, attributes })
@@ -206,8 +300,25 @@ impl Vm {
             self.complete_function(object);
         }
         if let PropertyKey::Index(index) = key {
+            match &object.kind {
+                ObjectKind::Array(length) if index >= length.value.get() => {
+                    length.value.set(index + 1);
+                }
+                ObjectKind::Arguments(mapped) => {
+                    if let Some((env, slot)) = mapped.get(index) {
+                        if !attributes.has(Attributes::ACCESSOR) {
+                            env.set(slot, value);
+                        }
+                        if attributes == Attributes::DEFAULT {
+                            return;
+                        }
+                        mapped.unmap(index);
+                    }
+                }
+                _ => {}
+            }
             let slot = Slot { value, attributes };
-            object.elements.borrow_mut().insert(index, slot);
+            object.elements.borrow_mut().set(index, slot);
             return;
         }
         if matches!(object.kind, ObjectKind::Global) {
@@ -247,7 +358,10 @@ impl Vm {
             return false;
         }
         if let PropertyKey::Index(index) = key {
-            object.elements.borrow_mut().remove(&index);
+            if let ObjectKind::Arguments(mapped) = &object.kind {
+                mapped.unmap(index);
+            }
+            object.elements.borrow_mut().remove(index);
         } else if matches!(object.kind, ObjectKind::Global) {
             self.globals.set_property(key, None);
         } else {
@@ -268,6 +382,9 @@ impl Vm {
         new: Descriptor,
     ) -> bool {
         let old = self.own_property(object, key);
+        if old.is_none() && !can_add(object, key) {
+            return false;
+        }
         let old_attributes = old.map_or(Attributes::NONE, |old| old.attributes);
         let old_accessor = old.filter(|_| old_attributes.has(Attributes::ACCESSOR));
         let old_accessor = old_accessor.map(|old| accessor(old.value));
@@ -313,8 +430,53 @@ impl Vm {
             let old = old.map_or(Value::UNDEFINED, |old| old.value);
             new.value.unwrap_or(old)
         };
+        if let ObjectKind::Array(length) = &object.kind
+            && key == self.names.length
+        {
+            let new = value.as_f64().expect("the caller converted the length");
+            let is_done = set_array_length(object, new as u32);
+            if !attributes.has(Attributes::WRITABLE) {
+                length.is_read_only.set(true);
+            }
+            return is_done;
+        }
         self.define(object, key, value, attributes);
         true
+    }
+
+    /// <https://tc39.es/ecma262/#sec-ordinaryownpropertykeys>
+    pub(crate) fn own_keys(&mut self, object: Gc<Object>) -> Vec<PropertyKey> {
+        if object.is_incomplete.get() {
+            self.complete_function(object);
+        }
+        let mut keys = Vec::new();
+        let mut indices = object.elements.borrow().indices();
+        let mut has_length = object.is_array();
+        match &object.kind {
+            ObjectKind::Primitive(value) => {
+                if let Some(string) = value.downcast::<JsString>() {
+                    keys.extend((0..string.units().len() as u32).map(PropertyKey::Index));
+                    has_length = true;
+                }
+            }
+            ObjectKind::Arguments(mapped) => {
+                let slots = mapped.slots.borrow();
+                let mapped = slots.iter().zip(0..).filter(|(slot, _)| slot.is_some());
+                indices.extend(mapped.map(|(_, index)| index));
+                indices.sort_unstable();
+            }
+            _ => {}
+        }
+        keys.extend(indices.into_iter().map(PropertyKey::Index));
+        if has_length {
+            keys.push(self.names.length);
+        }
+        if matches!(object.kind, ObjectKind::Global) {
+            keys.extend(self.globals.property_keys());
+        } else {
+            keys.extend(object.structure.get().keys());
+        }
+        keys
     }
 
     /// Returns `false` if that is not allowed.
@@ -327,7 +489,7 @@ impl Vm {
         if object.prototype() == prototype {
             return true;
         }
-        if object == self.object_prototype {
+        if object == self.object_prototype || !object.is_extensible.get() {
             return false;
         }
         let mut ancestor = prototype;
@@ -453,6 +615,10 @@ impl Vm {
                 return Ok(false);
             }
             if object == Some(holder) {
+                if holder.is_array() && key == self.names.length {
+                    let length = self.to_array_length(value)?;
+                    return Ok(set_array_length(holder, length));
+                }
                 self.define(holder, key, value, slot.attributes);
                 return Ok(true);
             }
@@ -462,6 +628,9 @@ impl Vm {
         let Some(object) = object else {
             return Ok(false);
         };
+        if !can_add(object, key) {
+            return Ok(false);
+        }
         self.define(object, key, value, Attributes::DEFAULT);
         Ok(true)
     }
@@ -492,6 +661,18 @@ impl Vm {
         Ok(self.alloc(Object::new(structure, ObjectKind::Primitive(value))))
     }
 
+    /// Runs `f`, which may end up here again. Throws once that nests too deeply
+    /// for the native stack.
+    fn nested<R>(&mut self, f: impl FnOnce(&mut Self) -> Result<R, Throw>) -> Result<R, Throw> {
+        if self.native_depth == MAX_NATIVE_DEPTH {
+            return Err(self.throw_stack_overflow());
+        }
+        self.native_depth += 1;
+        let result = f(self);
+        self.native_depth -= 1;
+        result
+    }
+
     /// Calls any value, throwing if it is not a function.
     pub(crate) fn call(
         &mut self,
@@ -499,23 +680,101 @@ impl Vm {
         this: Value,
         args: &[Value],
     ) -> Result<Value, Throw> {
-        let object = callee.downcast::<Object>();
-        match object.as_ref().map(|object| &object.kind) {
-            Some(ObjectKind::Function(_)) => {
-                let function = object.expect("just matched");
-                self.execute(function, this, args)
+        let Some(object) = callee.downcast::<Object>() else {
+            return Err(self.throw_not_callable(callee));
+        };
+        self.nested(|vm| match &object.kind {
+            ObjectKind::Function(_) => vm.execute(object, this, args, false),
+            ObjectKind::Native(native) => (native.call)(vm, this, args),
+            ObjectKind::Bound(bound) => {
+                let all = vm.bound_args(bound, args);
+                vm.call(Value::from_cell(bound.target), bound.this, &all.values())
             }
-            Some(ObjectKind::Native(native)) => (native.call)(self, this, args),
-            _ => Err(self.throw_not_callable(callee)),
+            _ => Err(vm.throw_not_callable(callee)),
+        })
+    }
+
+    /// Calls any value as a constructor.
+    pub(crate) fn construct(&mut self, callee: Value, args: &[Value]) -> Result<Value, Throw> {
+        let object = callee.downcast::<Object>();
+        let Some(object) = object.filter(|object| object.is_constructor()) else {
+            return Err(self.throw_not_constructor(callee));
+        };
+        self.nested(|vm| match &object.kind {
+            ObjectKind::Function(_) => {
+                let this = vm.new_instance(object)?;
+                vm.execute(object, this, args, true)
+            }
+            ObjectKind::Native(native) => (native.call)(vm, Value::UNDEFINED, args),
+            ObjectKind::Bound(bound) => {
+                let all = vm.bound_args(bound, args);
+                vm.construct(Value::from_cell(bound.target), &all.values())
+            }
+            _ => unreachable!("nothing else is a constructor"),
+        })
+    }
+
+    fn bound_args(&mut self, bound: &BoundFunction, args: &[Value]) -> RootedVec {
+        let all = RootedVec::new(self);
+        all.extend(&bound.args.values());
+        all.extend(args);
+        all
+    }
+
+    /// Creates the object that a constructor written in JS initializes.
+    pub(crate) fn new_instance(&mut self, class: Gc<Object>) -> Result<Value, Throw> {
+        let prototype = self.get(class, self.names.prototype)?;
+        let prototype = prototype.downcast::<Object>();
+        let prototype = prototype.unwrap_or(self.object_prototype);
+        Ok(Value::from_cell(self.new_object(Some(prototype))))
+    }
+
+    /// Lists the keys for a `for...in` over `value`.
+    /// <https://tc39.es/ecma262/#sec-enumerate-object-properties>
+    pub(crate) fn key_iterator(&mut self, value: Value) -> Result<Value, Throw> {
+        let mut keys = Vec::new();
+        if !value.is_undefined() && !value.is_null() {
+            let mut seen = HashSet::new();
+            let mut current = Some(self.to_object(value)?);
+            while let Some(object) = current {
+                for key in self.own_keys(object) {
+                    let slot = self.own_property(object, key);
+                    // A property hides those with the same name further up, even
+                    // if it is not enumerable itself.
+                    if seen.insert(key)
+                        && slot.is_some_and(|s| s.attributes.has(Attributes::ENUMERABLE))
+                    {
+                        keys.push((key, object));
+                    }
+                }
+                current = object.prototype();
+            }
+        }
+        let next = Cell::new(0);
+        Ok(Value::from_cell(self.alloc(KeyIterator { keys, next })))
+    }
+
+    /// Returns the next key as a string, skipping properties that were deleted in
+    /// the meantime.
+    pub(crate) fn next_key(&mut self, iterator: Gc<KeyIterator>) -> Option<Value> {
+        loop {
+            let (key, object) = *iterator.keys.get(iterator.next.get())?;
+            iterator.next.set(iterator.next.get() + 1);
+            if self.own_property(object, key).is_some() {
+                return Some(self.key_to_value(key));
+            }
         }
     }
 
     /// <https://tc39.es/ecma262/#sec-ordinaryhasinstance>
     pub(crate) fn instance_of(&mut self, value: Value, class: Value) -> Result<bool, Throw> {
-        let Some(class) = class.downcast::<Object>().filter(|c| c.is_callable()) else {
+        let Some(mut class) = class.downcast::<Object>().filter(|c| c.is_callable()) else {
             let message = "right side of `instanceof` is not callable";
             return Err(self.throw(ErrorKind::TypeError, message));
         };
+        while let ObjectKind::Bound(bound) = &class.kind {
+            class = bound.target;
+        }
         let Some(object) = value.downcast::<Object>() else {
             return Ok(false);
         };
@@ -538,4 +797,29 @@ impl Vm {
 /// Returns the accessor in a slot that is marked as one.
 pub(crate) fn accessor(value: Value) -> Gc<Accessor> {
     value.downcast().expect("the slot holds an accessor")
+}
+
+/// Whether a property that does not exist yet can be created.
+fn can_add(object: Gc<Object>, key: PropertyKey) -> bool {
+    let fits = match (&object.kind, key) {
+        (ObjectKind::Array(length), PropertyKey::Index(index)) => {
+            index < length.value.get() || !length.is_read_only.get()
+        }
+        _ => true,
+    };
+    fits && object.is_extensible.get()
+}
+
+/// Changes the length of an array, which must be writable, and removes the
+/// elements beyond it. Returns `false` if one of them cannot be removed.
+fn set_array_length(object: Gc<Object>, new: u32) -> bool {
+    let ObjectKind::Array(length) = &object.kind else {
+        unreachable!("only arrays have this kind of length");
+    };
+    let result = object.elements.borrow_mut().truncate(new);
+    length.value.set(match result {
+        Ok(()) => new,
+        Err(index) => index + 1,
+    });
+    result.is_ok()
 }

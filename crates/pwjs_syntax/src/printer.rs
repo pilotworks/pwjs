@@ -73,6 +73,10 @@ impl Display for Stmt<'_> {
                 }
                 write!(f, " {test} {update} {})", for_.body)
             }
+            StmtKind::ForIn(ForIn { head, object, body }) => match head {
+                ForInHead::Var(decl) => write!(f, "(for-in {decl} {object} {body})"),
+                ForInHead::Target(target) => write!(f, "(for-in {target} {object} {body})"),
+            },
             StmtKind::Switch {
                 discriminant,
                 cases,
@@ -169,12 +173,23 @@ impl Display for Expr<'_> {
                     write!(f, "({op} ")?;
                     left
                 }
-                ExprKind::Call { callee, .. } => {
-                    f.write_str("(call ")?;
+                ExprKind::Call {
+                    callee, optional, ..
+                } => {
+                    f.write_str(if optional { "(?.call " } else { "(call " })?;
                     callee
                 }
-                ExprKind::Member(Member { object, key }) => {
+                ExprKind::Member(Member {
+                    object,
+                    key,
+                    optional,
+                }) => {
+                    if optional {
+                        f.write_str("(?")?;
+                    }
                     f.write_str(match key {
+                        MemberKey::Name(_) if optional => ". ",
+                        MemberKey::Computed(_) if optional => "[] ",
                         MemberKey::Name(_) => "(. ",
                         MemberKey::Computed(_) => "([] ",
                     })?;
@@ -256,6 +271,13 @@ fn fmt_unchained(expr: &Expr<'_>, f: &mut Formatter<'_>) -> fmt::Result {
             spaced(f, properties)?;
             f.write_char(')')
         }
+        ExprKind::Array(elements) => {
+            f.write_str("(array")?;
+            spaced(f, elements.iter().map(|element| Optional(*element)))?;
+            f.write_char(')')
+        }
+        ExprKind::LogicalAssign { op, target, value } => write!(f, "({op}= {target} {value})"),
+        ExprKind::OptionalChain(chain) => write!(f, "(chain {chain})"),
         ExprKind::Binary { .. }
         | ExprKind::Logical { .. }
         | ExprKind::Call { .. }
@@ -267,7 +289,7 @@ impl Display for Target<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Ident(name) => name.fmt(f),
-            Self::Member(Member { object, key }) => match key {
+            Self::Member(Member { object, key, .. }) => match key {
                 MemberKey::Name(name) => write!(f, "(. {object} {name})"),
                 MemberKey::Computed(key) => write!(f, "([] {object} {key})"),
             },
@@ -325,6 +347,7 @@ impl Display for LogicalOp {
         f.write_str(match self {
             Self::And => "&&",
             Self::Or => "||",
+            Self::Nullish => "??",
         })
     }
 }

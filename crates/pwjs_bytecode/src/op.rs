@@ -138,6 +138,13 @@ ops! {
     /// Object, key, function.
     DefineGetter [Src Src Src] [],
     DefineSetter [Src Src Src] [],
+    /// Creates an array with this many holes.
+    NewArray [Dst] [Count],
+    /// Array, value. Fills the hole at an index.
+    DefineElement [Src Src] [Count],
+    /// Creates the `arguments` object. If the function maps it to parameters, the
+    /// source holds their environment, otherwise it is not used.
+    CreateArguments [Dst Src] [],
     /// Object, prototype. Does nothing unless that is an object or `null`.
     SetPrototype [Src Src] [],
     /// Function, key. Names an anonymous function after a key only known now.
@@ -191,6 +198,14 @@ ops! {
     Jump [] [Target],
     JumpIfTrue [Src] [Target],
     JumpIfFalse [Src] [Target],
+    /// Jumps if the register is `undefined` or `null`.
+    JumpIfNullish [Src] [Target],
+    JumpIfNotNullish [Src] [Target],
+    /// Lists the keys that a `for...in` over the source visits. The result is
+    /// not a JS value.
+    ForInStart [Dst Src] [],
+    /// Loads the next key, or jumps if there is none.
+    ForInNext [Dst Src] [Target],
     /// Jumps backward. This is the only way to do so, which makes it the place
     /// to count iterations and to check for interrupts.
     Loop [] [Target],

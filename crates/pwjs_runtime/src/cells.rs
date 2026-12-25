@@ -7,6 +7,7 @@ use pwjs_gc::{Cell, Gc};
 use crate::code::Code;
 use crate::object::Object;
 use crate::property::PropertyKey;
+use crate::rooted::ValueList;
 use crate::structure::Structure;
 use crate::value::Value;
 
@@ -42,6 +43,13 @@ impl JsString {
 pub(crate) struct Accessor {
     pub get: Value,
     pub set: Value,
+}
+
+/// The state of a `for...in` loop: the keys to visit, with the object that has
+/// each property.
+pub(crate) struct KeyIterator {
+    pub keys: Vec<(PropertyKey, Gc<Object>)>,
+    pub next: StdCell<usize>,
 }
 
 /// The captured variables of one scope.
@@ -94,4 +102,6 @@ cells! {
     Environment = 3,
     Code = 4,
     Structure = 5,
+    ValueList = 6,
+    KeyIterator = 7,
 }

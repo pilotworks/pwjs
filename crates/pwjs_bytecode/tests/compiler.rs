@@ -401,10 +401,48 @@ fn wide_operands() {
 }
 
 #[test]
-fn arguments_is_unsupported() {
-    let expected = Err(CompileErrorKind::Unsupported("arguments"));
-    assert_eq!(try_compile("(function () { arguments })"), expected);
-    assert!(try_compile("() => arguments").is_ok());
+fn arguments_object() {
+    let function = |source: &str| compile(source).functions.remove(0);
+    let code = function("(function (a, b, a) { arguments })");
+    assert!(code.uses_arguments);
+    // The first `a` is hidden by the second.
+    assert_eq!(code.mapped_params, [None, Some(1), Some(0)]);
+    let code = function("(function (a) { 'use strict'; arguments })");
+    assert!(code.uses_arguments && code.mapped_params.is_empty());
+    assert!(!function("(function (a) {})").uses_arguments);
+}
+
+#[test]
+fn optional_chains_share_one_exit() {
+    assert_function(
+        "(a, b) => a?.x.y?.(b)",
+        &[
+            "JumpIfNullish r0, -> 17",
+            "GetNamed r3, r0, \"x\", ic0",
+            "Move r5, r3",
+            "GetNamed r4, r5, \"y\", ic1",
+            "JumpIfNullish r4, -> 17",
+            "Move r6, r1",
+            "CallMethod r2, r4, r5, 1, ic2",
+            "Jump -> 18",
+            "LoadUndefined r2",
+            "Return r2",
+        ],
+    );
+}
+
+#[test]
+fn for_in_loops() {
+    assert_function(
+        "(o) => { for (let k in o) k }",
+        &[
+            "ForInStart r2, r0",
+            "ForInNext r3, r2, -> 6",
+            "Move r1, r3",
+            "Loop -> 1",
+            "ReturnUndefined",
+        ],
+    );
 }
 
 /// Runs on a test thread, whose stack is 2 MiB. Whatever the parser accepts, the
@@ -422,6 +460,11 @@ fn deep_nesting_and_long_chains() {
         ("for(let a;;)", ";", ""),
         ("a=>", "a", ""),
         ("a[", "a", "]"),
+        ("[", "a", "]"),
+        ("a?.[", "a", "]"),
+        ("(a?.b)(", "a", ")"),
+        ("for(let a in b)", ";", ""),
+        ("a??=", "a", ""),
         ("new ", "a", ""),
         ("({a:", "a", "})"),
         ("({a(){return ", "a", "}})"),

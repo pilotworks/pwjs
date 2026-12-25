@@ -46,6 +46,8 @@ pub enum ParseErrorKind {
     DuplicateLabel,
     DuplicatePrototype,
     AccessorParameters,
+    InvalidForInDeclaration,
+    MixedNullish,
     UndefinedLabel,
     ContinueLabelNotLoop,
     ReturnOutsideFunction,
@@ -93,6 +95,10 @@ impl fmt::Display for ParseError {
             DuplicateLabel => "duplicate label",
             DuplicatePrototype => "more than one `__proto__` in an object literal",
             AccessorParameters => "a getter takes no parameters, a setter takes one",
+            InvalidForInDeclaration => {
+                "a for-in loop declares one variable, without an initializer"
+            }
+            MixedNullish => "parenthesize `??` when mixing it with `&&` or `||`",
             UndefinedLabel => "undefined label",
             ContinueLabelNotLoop => "`continue` label does not belong to a loop",
             ReturnOutsideFunction => "`return` outside a function",
@@ -616,8 +622,10 @@ impl<'a> Parser<'a> {
         let init = self.parse_for_init();
         self.context.no_in = false;
         let init = init?;
-        if self.at(T::In) {
-            return Err(self.unsupported("for-in"));
+        if let Some(init) = &init
+            && self.at(T::In)
+        {
+            return self.parse_for_in(init);
         }
         if init.is_some() && self.at_word("of") {
             return Err(self.unsupported("for-of"));
@@ -637,6 +645,28 @@ impl<'a> Parser<'a> {
             init,
             test,
             update,
+            body,
+        })))
+    }
+
+    /// Parses from the `in`. `init` is what came before it.
+    fn parse_for_in(&mut self, init: &ForInit<'a>) -> Result<StmtKind<'a>> {
+        let head = match init {
+            ForInit::Var(decl) => {
+                if !matches!(decl.declarators, [Declarator { init: None, .. }]) {
+                    return Err(self.error(ParseErrorKind::InvalidForInDeclaration));
+                }
+                ForInHead::Var(*decl)
+            }
+            ForInit::Expr(expr) => ForInHead::Target(self.assignment_target(*expr)?),
+        };
+        self.advance()?;
+        let object = self.parse_expression()?;
+        self.expect(T::RParen, "`)`")?;
+        let body = self.parse_loop_body()?;
+        Ok(StmtKind::ForIn(self.arena.alloc(ForIn {
+            head,
+            object,
             body,
         })))
     }
@@ -871,7 +901,7 @@ impl<'a> Parser<'a> {
                     let feature = ParseErrorKind::Unsupported("default parameters");
                     return Err(error_at(expr.span, feature));
                 }
-                ExprKind::Object(_) => {
+                ExprKind::Object(_) | ExprKind::Array(_) => {
                     let feature = ParseErrorKind::Unsupported("destructuring");
                     return Err(error_at(expr.span, feature));
                 }
@@ -919,6 +949,19 @@ impl<'a> Parser<'a> {
                 _ => Err(self.unexpected(None)),
             };
         }
+        let logical = match self.current.kind {
+            T::AmpAmpEq => Some(LogicalOp::And),
+            T::PipePipeEq => Some(LogicalOp::Or),
+            T::QuestionQuestionEq => Some(LogicalOp::Nullish),
+            _ => None,
+        };
+        if let Some(op) = logical {
+            let target = self.assignment_target(left)?;
+            self.advance()?;
+            let value = self.parse_assignment()?;
+            let value = self.arena.alloc(value);
+            return Ok(self.expr(start, ExprKind::LogicalAssign { op, target, value }));
+        }
         let op = match self.current.kind {
             T::Eq => None,
             T::PlusEq => Some(BinaryOp::Add),
@@ -933,9 +976,6 @@ impl<'a> Parser<'a> {
             T::AmpEq => Some(BinaryOp::BitAnd),
             T::PipeEq => Some(BinaryOp::BitOr),
             T::CaretEq => Some(BinaryOp::BitXor),
-            T::AmpAmpEq | T::PipePipeEq | T::QuestionQuestionEq => {
-                return Err(self.unsupported("logical assignment"));
-            }
             _ => return Ok(left),
         };
         let target = self.assignment_target(left)?;
@@ -958,7 +998,9 @@ impl<'a> Parser<'a> {
             }
             ExprKind::Member(member) => return Ok(Target::Member(member)),
             // Not in parentheses, where it is not a pattern.
-            ExprKind::Object(_) if matches!(expr.kind, ExprKind::Object(_)) => {
+            ExprKind::Object(_) | ExprKind::Array(_)
+                if !matches!(expr.kind, ExprKind::Paren(_)) =>
+            {
                 ParseErrorKind::Unsupported("destructuring")
             }
             _ => ParseErrorKind::InvalidAssignmentTarget,
@@ -969,9 +1011,6 @@ impl<'a> Parser<'a> {
     fn parse_conditional(&mut self) -> Result<Expr<'a>> {
         let start = self.current.span.start;
         let test = self.parse_binary()?;
-        if self.at(T::QuestionQuestion) {
-            return Err(self.unsupported("`??`"));
-        }
         if !self.eat(T::Question)? {
             return Ok(test);
         }
@@ -997,7 +1036,7 @@ impl<'a> Parser<'a> {
             let next = infix_operator(self.current.kind, self.context.no_in);
             let precedence = next.map_or(0, |(_, precedence)| precedence);
             while let Some((left, op, _)) = pending.pop_if(|(_, _, p)| *p >= precedence) {
-                operand = self.infix_expr(op, left, operand);
+                operand = self.infix_expr(op, left, operand)?;
             }
             let Some((op, _)) = next else {
                 return Ok(operand);
@@ -1008,7 +1047,21 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn infix_expr(&self, op: Infix, left: Expr<'a>, right: Expr<'a>) -> Expr<'a> {
+    fn infix_expr(&self, op: Infix, left: Expr<'a>, right: Expr<'a>) -> Result<Expr<'a>> {
+        if let Infix::Logical(op) = op {
+            let is_nullish = op == LogicalOp::Nullish;
+            let mixes = |expr: &Expr<'a>| {
+                matches!(expr.kind, ExprKind::Logical { op, .. }
+                    if (op == LogicalOp::Nullish) != is_nullish)
+            };
+            if mixes(&left) || mixes(&right) {
+                let span = Span {
+                    start: left.span.start,
+                    end: right.span.end,
+                };
+                return Err(error_at(span, ParseErrorKind::MixedNullish));
+            }
+        }
         let span = Span {
             start: left.span.start,
             end: right.span.end,
@@ -1019,7 +1072,7 @@ impl<'a> Parser<'a> {
             Infix::Binary(op) => ExprKind::Binary { op, left, right },
             Infix::Logical(op) => ExprKind::Logical { op, left, right },
         };
-        Expr { kind, span }
+        Ok(Expr { kind, span })
     }
 
     /// Parses a unary expression, including any `**` that follows its operand.
@@ -1098,33 +1151,62 @@ impl<'a> Parser<'a> {
     /// Parses the property accesses and calls that follow `expr`.
     fn parse_suffixes(&mut self, start: u32, expr: Expr<'a>, calls: bool) -> Result<Expr<'a>> {
         let mut expr = expr;
+        let mut is_chain = false;
         loop {
+            // Not allowed in the callee of `new`.
+            let optional = calls && self.eat(T::QuestionDot)?;
+            is_chain |= optional;
             let kind = match self.current.kind {
                 T::LParen if calls => {
                     let args = self.with_in(Self::parse_arguments)?;
                     let callee = self.arena.alloc(expr);
-                    ExprKind::Call { callee, args }
-                }
-                T::Dot => {
-                    self.advance()?;
-                    let key = MemberKey::Name(self.parse_property_name()?);
-                    let object = self.arena.alloc(expr);
-                    ExprKind::Member(Member { object, key })
+                    ExprKind::Call {
+                        callee,
+                        args,
+                        optional,
+                    }
                 }
                 T::LBracket => {
                     let key = self.with_in(Self::parse_computed_key)?;
-                    let key = MemberKey::Computed(self.arena.alloc(key));
-                    let object = self.arena.alloc(expr);
-                    ExprKind::Member(Member { object, key })
+                    ExprKind::Member(Member {
+                        object: self.arena.alloc(expr),
+                        key: MemberKey::Computed(self.arena.alloc(key)),
+                        optional,
+                    })
                 }
-                T::QuestionDot => return Err(self.unsupported("optional chaining")),
+                T::TemplateNoSubstitution | T::TemplateHead if is_chain => {
+                    return Err(self.unexpected(None));
+                }
                 T::TemplateNoSubstitution | T::TemplateHead => {
                     return Err(self.unsupported("tagged templates"));
                 }
-                _ => return Ok(expr),
+                T::Dot | T::QuestionDot if !optional => {
+                    if self.at(T::QuestionDot) {
+                        return Err(self.unexpected(None));
+                    }
+                    self.advance()?;
+                    self.parse_named_member(expr, false)?
+                }
+                _ if optional => self.parse_named_member(expr, true)?,
+                _ => break,
             };
             expr = self.expr(start, kind);
         }
+        if is_chain {
+            let chain = self.arena.alloc(expr);
+            expr = self.expr(start, ExprKind::OptionalChain(chain));
+        }
+        Ok(expr)
+    }
+
+    /// Parses the name after `.` or `?.`.
+    fn parse_named_member(&mut self, object: Expr<'a>, optional: bool) -> Result<ExprKind<'a>> {
+        let key = MemberKey::Name(self.parse_property_name()?);
+        Ok(ExprKind::Member(Member {
+            object: self.arena.alloc(object),
+            key,
+            optional,
+        }))
     }
 
     /// Parses `new` with its callee, which cannot contain a call, and the
@@ -1182,6 +1264,26 @@ impl<'a> Parser<'a> {
         let key = self.parse_expression()?;
         self.expect(T::RBracket, "`]`")?;
         Ok(key)
+    }
+
+    fn parse_array(&mut self) -> Result<ExprKind<'a>> {
+        self.advance()?;
+        let mut elements = Vec::new();
+        while !self.at(T::RBracket) {
+            if self.eat(T::Comma)? {
+                elements.push(None);
+                continue;
+            }
+            if self.at(T::Ellipsis) {
+                return Err(self.unsupported("spread"));
+            }
+            elements.push(Some(self.parse_assignment()?));
+            if !self.at(T::RBracket) {
+                self.expect(T::Comma, "`,` or `]`")?;
+            }
+        }
+        self.advance()?;
+        Ok(ExprKind::Array(self.arena.alloc_slice(&elements)))
     }
 
     // Object literals
@@ -1369,7 +1471,7 @@ impl<'a> Parser<'a> {
                 return Err(self.unsupported("template literals"));
             }
             T::LBrace => self.with_in(Self::parse_object)?,
-            T::LBracket => return Err(self.unsupported("array literals")),
+            T::LBracket => self.with_in(Self::parse_array)?,
             T::This => {
                 self.advance()?;
                 ExprKind::This
@@ -1481,6 +1583,7 @@ enum Infix {
 fn infix_operator(kind: TokenKind, no_in: bool) -> Option<(Infix, u8)> {
     let (op, precedence) = match kind {
         T::PipePipe => return Some((Infix::Logical(LogicalOp::Or), 1)),
+        T::QuestionQuestion => return Some((Infix::Logical(LogicalOp::Nullish), 1)),
         T::AmpAmp => return Some((Infix::Logical(LogicalOp::And), 2)),
         T::Pipe => (BinaryOp::BitOr, 3),
         T::Caret => (BinaryOp::BitXor, 4),

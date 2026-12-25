@@ -5,16 +5,19 @@
     reason = "conversions are named after the spec and take the VM as `self`"
 )]
 
+mod arrays;
 mod builtins;
 mod cells;
 mod code;
 mod convert;
+mod elements;
 mod error;
 mod globals;
 mod interpreter;
 mod object;
 mod operators;
 mod property;
+mod rooted;
 mod stack;
 mod structure;
 pub mod value;

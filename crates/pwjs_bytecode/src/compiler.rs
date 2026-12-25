@@ -124,6 +124,8 @@ struct Compiler<'a, 't> {
     jump_targets: Vec<JumpTarget<'a>>,
     /// The labels in front of the statement being compiled.
     pending_labels: &'a [Ident<'a>],
+    /// Where an optional chain goes when it finds `undefined` or `null`.
+    chain_exit: Option<Label>,
 }
 
 struct JumpTarget<'a> {
@@ -194,6 +196,7 @@ impl<'a, 't> Compiler<'a, 't> {
             completion: None,
             jump_targets: Vec::new(),
             pending_labels: &[],
+            chain_exit: None,
         }
     }
 
@@ -215,6 +218,8 @@ impl<'a, 't> Compiler<'a, 't> {
             strict: self.strict,
             source: span.start..span.end,
             params,
+            uses_arguments: false,
+            mapped_params: Vec::new(),
             registers: self.builder.registers,
             ics: self.builder.ics,
             code: self.builder.code,
@@ -543,6 +548,7 @@ impl<'a, 't> Compiler<'a, 't> {
                     | StmtKind::While { .. }
                     | StmtKind::DoWhile { .. }
                     | StmtKind::For(_)
+                    | StmtKind::ForIn(_)
                     | StmtKind::Switch { .. }
             )
         {
@@ -592,6 +598,9 @@ impl<'a, 't> Compiler<'a, 't> {
             StmtKind::For(for_) => {
                 self.in_scope(stmt.span, |c| c.for_(for_, stmt.span, labels))?;
             }
+            StmtKind::ForIn(for_) => {
+                self.in_scope(stmt.span, |c| c.for_in(for_, stmt.span, labels))?
+            }
             StmtKind::Switch {
                 discriminant,
                 cases,
@@ -633,7 +642,10 @@ impl<'a, 't> Compiler<'a, 't> {
     fn labeled(&mut self, labels: &'a [Ident<'a>], body: &'a Stmt<'a>) -> Result<()> {
         let is_loop = matches!(
             body.kind,
-            StmtKind::While { .. } | StmtKind::DoWhile { .. } | StmtKind::For(_)
+            StmtKind::While { .. }
+                | StmtKind::DoWhile { .. }
+                | StmtKind::For(_)
+                | StmtKind::ForIn(_)
         );
         if is_loop {
             self.pending_labels = labels;
@@ -741,6 +753,51 @@ impl<'a, 't> Compiler<'a, 't> {
         })
     }
 
+    fn for_in(&mut self, for_: &'a ForIn<'a>, span: Span, labels: &'a [Ident<'a>]) -> Result<()> {
+        let keys = self.builder.alloc();
+        let mark = self.builder.mark();
+        let object = self.any(&for_.object)?;
+        self.builder
+            .emit_at(for_.object.span.start, Op::ForInStart, &[keys, object]);
+        self.builder.release(mark);
+
+        // The scope has an environment only if the variable is captured. The
+        // first one belongs to closures in the object expression, for which the
+        // variable stays uninitialized.
+        let scope = self.scopes.scope_at(span);
+        let env = self.envs.last().filter(|(id, _)| Some(*id) == scope);
+        let env = env.map(|(_, env)| *env);
+        self.loop_(labels, |c, start, target| {
+            c.builder.bind(start);
+            let mark = c.builder.mark();
+            let key = c.builder.alloc();
+            c.builder
+                .jump(Op::ForInNext, &[key, keys], target.break_label);
+            if let Some(env) = env {
+                c.builder.emit(Op::CopyEnv, &[env, env]);
+            }
+            match &for_.head {
+                ForInHead::Target(assigned) => {
+                    let reference = c.reference(*assigned, &[], false)?;
+                    c.write_reference(reference, key);
+                }
+                ForInHead::Var(decl) => {
+                    let name = decl.declarators[0].name;
+                    let place = c.place(name);
+                    if decl.kind == VarKind::Var {
+                        c.write(place, key);
+                    } else {
+                        c.store(place, key);
+                        let id = c.scopes.resolve(name.span);
+                        c.initialized.insert(id.expect("the name is declared"));
+                    }
+                }
+            }
+            c.builder.release(mark);
+            c.loop_body(&for_.body, target)
+        })
+    }
+
     fn switch(
         &mut self,
         value: Reg,
@@ -839,6 +896,33 @@ impl<'a, 't> Compiler<'a, 't> {
                 let first = self.args(args)?;
                 let operands = [dst, callee_value, first, args.len() as u32];
                 self.builder.emit_at(expr.span.start, Op::New, &operands);
+            }
+            ExprKind::Array(elements) => {
+                self.builder
+                    .emit(Op::NewArray, &[dst, elements.len() as u32]);
+                for (element, index) in elements.iter().zip(0..) {
+                    let Some(element) = element else { continue };
+                    let mark = self.builder.mark();
+                    let value = self.any(element)?;
+                    self.builder.emit(Op::DefineElement, &[dst, value, index]);
+                    self.builder.release(mark);
+                }
+            }
+            ExprKind::LogicalAssign { op, target, value } => {
+                let bare = target_start(&target) == Some(expr.span.start);
+                let value = self.logical_assign(op, target, value, bare)?;
+                self.copy(dst, value);
+            }
+            ExprKind::OptionalChain(chain) => {
+                let exit = self.builder.new_label();
+                let end = self.builder.new_label();
+                let outer = self.chain_exit.replace(exit);
+                self.expr(chain, dst)?;
+                self.chain_exit = outer;
+                self.builder.jump(Op::Jump, &[], end);
+                self.builder.bind(exit);
+                self.builder.emit(Op::LoadUndefined, &[dst]);
+                self.builder.bind(end);
             }
             ExprKind::Object(properties) => {
                 self.builder.emit(Op::NewObject, &[dst]);
@@ -981,6 +1065,31 @@ impl<'a, 't> Compiler<'a, 't> {
         self.any(operand)
     }
 
+    /// Compiles `delete` for the last part of an optional chain.
+    fn delete_link(&mut self, chain: &Expr<'a>, dst: Reg) -> Result<()> {
+        let ExprKind::Member(member) = chain.kind else {
+            self.effect(chain)?;
+            self.builder.emit(Op::LoadTrue, &[dst]);
+            return Ok(());
+        };
+        let object = self.any(member.object)?;
+        if member.optional {
+            self.exit_chain(object);
+        }
+        let (key, source) = match member.key {
+            MemberKey::Name(name) => {
+                let key = self.builder.alloc();
+                let constant = self.builder.name(name.name);
+                self.builder.emit(Op::LoadConst, &[key, constant]);
+                (key, name.span.start)
+            }
+            MemberKey::Computed(expr) => (self.any(expr)?, expr.span.start),
+        };
+        self.builder
+            .emit_at(source, Op::DeleteProperty, &[dst, object, key]);
+        Ok(())
+    }
+
     fn delete(&mut self, operand: &Expr<'a>, dst: Reg) -> Result<()> {
         let inner = operand.without_parens();
         let name = match inner.kind {
@@ -1000,6 +1109,18 @@ impl<'a, 't> Compiler<'a, 't> {
                 let operands = [dst, object, key];
                 self.builder
                     .emit_at(reference.source(), Op::DeleteProperty, &operands);
+                return Ok(());
+            }
+            ExprKind::OptionalChain(chain) => {
+                let exit = self.builder.new_label();
+                let end = self.builder.new_label();
+                let outer = self.chain_exit.replace(exit);
+                self.delete_link(chain, dst)?;
+                self.chain_exit = outer;
+                self.builder.jump(Op::Jump, &[], end);
+                self.builder.bind(exit);
+                self.builder.emit(Op::LoadTrue, &[dst]);
+                self.builder.bind(end);
                 return Ok(());
             }
             _ => {
@@ -1069,6 +1190,39 @@ impl<'a, 't> Compiler<'a, 't> {
         }
     }
 
+    /// Compiles `target &&= value` and the like, and returns a register with the
+    /// result.
+    fn logical_assign(
+        &mut self,
+        op: LogicalOp,
+        target: Target<'a>,
+        value: &Expr<'a>,
+        name_function: bool,
+    ) -> Result<Reg> {
+        let result = self.builder.alloc();
+        let reference = self.reference(target, std::slice::from_ref(value), true)?;
+        match reference {
+            Reference::Variable(place) => self.read(place, result),
+            _ => self.read_member(reference, result),
+        }
+        let end = self.builder.new_label();
+        self.builder.jump(short_circuit(op), &[result], end);
+        let name = match target {
+            Target::Ident(name) if name_function => name.name,
+            _ => "",
+        };
+        self.named_expr(value, name, result)?;
+        self.write_reference(reference, result);
+        self.builder.bind(end);
+        Ok(result)
+    }
+
+    /// Leaves the optional chain if `value` is `undefined` or `null`.
+    fn exit_chain(&mut self, value: Reg) {
+        let exit = self.chain_exit.expect("optional links are in a chain");
+        self.builder.jump(Op::JumpIfNullish, &[value], exit);
+    }
+
     // References
 
     /// Evaluates the parts of `target`. `later` is what gets evaluated before
@@ -1080,7 +1234,7 @@ impl<'a, 't> Compiler<'a, 't> {
         later: &[Expr<'a>],
         twice: bool,
     ) -> Result<Reference<'a>> {
-        let Member { object, key } = match target {
+        let Member { object, key, .. } = match target {
             Target::Ident(name) => return Ok(Reference::Variable(self.place(name))),
             Target::Member(member) => member,
         };
@@ -1300,21 +1454,39 @@ impl<'a, 't> Compiler<'a, 't> {
         } else {
             self.builder.alloc()
         };
-        let mut left = self.any(&innermost)?;
-        left = self.protect(left, mark, &[links[0].operands()]);
         let mut rest = links.iter().peekable();
+        let mut left = if let Some(Link {
+            kind: LinkKind::Call(args, optional),
+            span,
+        }) = links.first()
+            && let Some(member) = chained_member(&innermost)
+        {
+            // `(a?.b)(c)` passes `a` as `this` too.
+            rest.next();
+            let result = if rest.peek().is_none() { dst } else { temp };
+            let mark = self.builder.mark();
+            self.chained_method_call(member, args, *optional, span.start, result)?;
+            self.builder.release(mark);
+            result
+        } else {
+            let left = self.any(&innermost)?;
+            self.protect(left, mark, &[links[0].operands()])
+        };
         while let Some(link) = rest.next() {
             let mark = self.builder.mark();
             // `a.b(c)` is one step, as the call needs `a` for `this`.
-            if let LinkKind::Member(key) = &link.kind
+            if let LinkKind::Member(key, optional) = &link.kind
                 && let Some(Link {
-                    kind: LinkKind::Call(args),
+                    kind: LinkKind::Call(args, optional_call),
                     ..
                 }) = rest.peek()
             {
                 rest.next();
                 let result = if rest.peek().is_none() { dst } else { temp };
-                self.method_call(left, key, args, result)?;
+                if *optional {
+                    self.exit_chain(left);
+                }
+                self.method_call(left, key, args, *optional_call, result)?;
                 self.builder.release(mark);
                 left = result;
                 continue;
@@ -1330,20 +1502,22 @@ impl<'a, 't> Compiler<'a, 't> {
                 LinkKind::Logical(op, right) => {
                     self.copy(result, left);
                     let end = self.builder.new_label();
-                    let jump = match op {
-                        LogicalOp::And => Op::JumpIfFalse,
-                        LogicalOp::Or => Op::JumpIfTrue,
-                    };
-                    self.builder.jump(jump, &[result], end);
+                    self.builder.jump(short_circuit(op), &[result], end);
                     self.expr(right, result)?;
                     self.builder.bind(end);
                 }
-                LinkKind::Call(args) => {
+                LinkKind::Call(args, optional) => {
+                    if optional {
+                        self.exit_chain(left);
+                    }
                     let first = self.args(args)?;
                     let operands = [result, left, first, args.len() as u32];
                     self.builder.emit_at(source, Op::Call, &operands);
                 }
-                LinkKind::Member(ref key) => {
+                LinkKind::Member(ref key, optional) => {
+                    if optional {
+                        self.exit_chain(left);
+                    }
                     let member = self.member(left, key)?;
                     self.read_member(member, result);
                 }
@@ -1361,6 +1535,7 @@ impl<'a, 't> Compiler<'a, 't> {
         object: Reg,
         key: &MemberKey<'a>,
         args: &'a [Expr<'a>],
+        optional: bool,
         dst: Reg,
     ) -> Result<()> {
         let callee = self.builder.alloc();
@@ -1370,10 +1545,50 @@ impl<'a, 't> Compiler<'a, 't> {
         let member = self.member(this, key)?;
         self.read_member(member, callee);
         self.builder.release(mark);
+        if optional {
+            self.exit_chain(callee);
+        }
         self.args(args)?;
         let operands = [dst, callee, this, args.len() as u32];
         self.builder
             .emit_at(member.source(), Op::CallMethod, &operands);
+        Ok(())
+    }
+
+    /// Compiles `(member)(args)`, where `member` is the whole of an optional chain
+    /// in parentheses.
+    fn chained_method_call(
+        &mut self,
+        member: &Member<'a>,
+        args: &'a [Expr<'a>],
+        optional: bool,
+        source: u32,
+        dst: Reg,
+    ) -> Result<()> {
+        let callee = self.builder.alloc();
+        let this = self.builder.alloc();
+        let mark = self.builder.mark();
+        let exit = self.builder.new_label();
+        let end = self.builder.new_label();
+        let outer = self.chain_exit.replace(exit);
+        self.expr(member.object, this)?;
+        if member.optional {
+            self.exit_chain(this);
+        }
+        let reference = self.member(this, &member.key)?;
+        self.read_member(reference, callee);
+        self.chain_exit = outer;
+        self.builder.jump(Op::Jump, &[], end);
+        self.builder.bind(exit);
+        self.builder.emit(Op::LoadUndefined, &[callee]);
+        self.builder.bind(end);
+        self.builder.release(mark);
+        if optional {
+            self.exit_chain(callee);
+        }
+        self.args(args)?;
+        let operands = [dst, callee, this, args.len() as u32];
+        self.builder.emit_at(source, Op::CallMethod, &operands);
         Ok(())
     }
 
@@ -1405,7 +1620,7 @@ impl<'a, 't> Compiler<'a, 't> {
     /// Nested functions cannot, as that would make it a captured variable.
     fn assigns(&self, expr: &Expr<'a>, reg: Reg) -> bool {
         let any = |exprs: &[Expr<'a>]| exprs.iter().any(|expr| self.assigns(expr, reg));
-        let member = |Member { object, key }: &Member<'a>| {
+        let member = |Member { object, key, .. }: &Member<'a>| {
             any(key_operand(key)) || self.assigns(object, reg)
         };
         let target = |target: &Target<'a>| match target {
@@ -1433,7 +1648,19 @@ impl<'a, 't> Compiler<'a, 't> {
                         any(key) || self.assigns(&property.value, reg)
                     });
                 }
-                ExprKind::Paren(inner) => inner,
+                ExprKind::Array(elements) => {
+                    let mut elements = elements.iter().flatten();
+                    return elements.any(|element| self.assigns(element, reg));
+                }
+                ExprKind::LogicalAssign {
+                    target: t, value, ..
+                } => {
+                    if target(t) {
+                        return true;
+                    }
+                    value
+                }
+                ExprKind::Paren(inner) | ExprKind::OptionalChain(inner) => inner,
                 ExprKind::Unary { operand, .. } => operand,
                 ExprKind::Assign {
                     target: t, value, ..
@@ -1449,13 +1676,13 @@ impl<'a, 't> Compiler<'a, 't> {
                     }
                     left
                 }
-                ExprKind::Call { callee, args } | ExprKind::New { callee, args } => {
+                ExprKind::Call { callee, args, .. } | ExprKind::New { callee, args } => {
                     if any(args) {
                         return true;
                     }
                     callee
                 }
-                ExprKind::Member(Member { object, key }) => {
+                ExprKind::Member(Member { object, key, .. }) => {
                     if any(key_operand(key)) {
                         return true;
                     }
@@ -1488,7 +1715,7 @@ impl<'a, 't> Compiler<'a, 't> {
                 op: UnaryOp::Not,
                 operand,
             } => self.jump_if(operand, label, !when)?,
-            ExprKind::Logical { op, .. } => {
+            ExprKind::Logical { op, .. } if op != LogicalOp::Nullish => {
                 let mut operands = Vec::new();
                 let mut rest = test;
                 while let ExprKind::Logical { op: o, left, right } = rest.kind
@@ -1566,8 +1793,9 @@ struct Link<'a> {
 enum LinkKind<'a> {
     Binary(BinaryOp, &'a Expr<'a>),
     Logical(LogicalOp, &'a Expr<'a>),
-    Call(&'a [Expr<'a>]),
-    Member(MemberKey<'a>),
+    /// Whether it is optional comes last, also for members.
+    Call(&'a [Expr<'a>], bool),
+    Member(MemberKey<'a>, bool),
 }
 
 impl<'a> Link<'a> {
@@ -1575,7 +1803,11 @@ impl<'a> Link<'a> {
         let (kind, left) = match expr.kind {
             ExprKind::Binary { op, left, right } => (LinkKind::Binary(op, right), left),
             ExprKind::Logical { op, left, right } => (LinkKind::Logical(op, right), left),
-            ExprKind::Call { mut callee, args } => {
+            ExprKind::Call {
+                mut callee,
+                args,
+                optional,
+            } => {
                 // `(a.b)()` passes `a` as `this` too.
                 let mut inner = callee;
                 while let ExprKind::Paren(expr) = inner.kind {
@@ -1584,9 +1816,13 @@ impl<'a> Link<'a> {
                 if matches!(inner.kind, ExprKind::Member(_)) {
                     callee = inner;
                 }
-                (LinkKind::Call(args), callee)
+                (LinkKind::Call(args, optional), callee)
             }
-            ExprKind::Member(Member { object, key }) => (LinkKind::Member(key), object),
+            ExprKind::Member(Member {
+                object,
+                key,
+                optional,
+            }) => (LinkKind::Member(key, optional), object),
             _ => return None,
         };
         let span = expr.span;
@@ -1597,16 +1833,44 @@ impl<'a> Link<'a> {
     fn is_method_of(&self, next: &Self) -> bool {
         matches!(
             (&self.kind, &next.kind),
-            (LinkKind::Member(_), LinkKind::Call(_))
+            (LinkKind::Member(..), LinkKind::Call(..))
         )
     }
 
     fn operands(&self) -> &[Expr<'a>] {
         match &self.kind {
             LinkKind::Binary(_, right) | LinkKind::Logical(_, right) => std::slice::from_ref(right),
-            LinkKind::Call(args) => args,
-            LinkKind::Member(key) => key_operand(key),
+            LinkKind::Call(args, _) => args,
+            LinkKind::Member(key, _) => key_operand(key),
         }
+    }
+}
+
+/// Returns the last member of an optional chain in parentheses.
+fn chained_member<'e, 'a>(expr: &'e Expr<'a>) -> Option<&'e Member<'a>> {
+    match &expr.without_parens().kind {
+        ExprKind::OptionalChain(Expr {
+            kind: ExprKind::Member(member),
+            ..
+        }) if matches!(expr.kind, ExprKind::Paren(_)) => Some(member),
+        _ => None,
+    }
+}
+
+/// Returns the jump that skips the right operand.
+fn short_circuit(op: LogicalOp) -> Op {
+    match op {
+        LogicalOp::And => Op::JumpIfFalse,
+        LogicalOp::Or => Op::JumpIfTrue,
+        LogicalOp::Nullish => Op::JumpIfNotNullish,
+    }
+}
+
+/// Returns where the name of a variable starts.
+fn target_start(target: &Target<'_>) -> Option<u32> {
+    match target {
+        Target::Ident(name) => Some(name.span.start),
+        Target::Member(_) => None,
     }
 }
 
@@ -1646,7 +1910,7 @@ fn compile_function<'a>(
     c.registers.extend(params.iter().copied());
     c.open_scope(scope);
     for id in &scopes.scope(scope).bindings {
-        c.enter_binding(*id, function)?;
+        c.enter_binding(*id);
     }
     match &function.body {
         FunctionBody::Block(body) => {
@@ -1661,12 +1925,27 @@ fn compile_function<'a>(
     }
     let name = function.name.map_or(name, |name| name.name).to_owned();
     let kind = CodeKind::Function(function.kind);
-    c.finish(kind, name, params.len() as u32, function.span)
+    let code = c.finish(kind, name, params.len() as u32, function.span)?;
+    let scope = scopes.scope(scope);
+    let mut bindings = scope.bindings.iter();
+    let uses_arguments = bindings.any(|id| scopes.binding(*id).kind == BindingKind::Arguments);
+    let mapped_params = if scope.maps_arguments {
+        let is_hidden = |i: usize| params[i + 1..].iter().any(|(id, _)| *id == params[i].0);
+        let slot = |i: usize| (!is_hidden(i)).then(|| slots[&params[i].0]);
+        (0..params.len()).map(slot).collect()
+    } else {
+        Vec::new()
+    };
+    Ok(CodeBlock {
+        uses_arguments,
+        mapped_params,
+        ..code
+    })
 }
 
 impl<'a> Compiler<'a, '_> {
     /// Gives a variable of the function scope the value it has on entry.
-    fn enter_binding(&mut self, id: BindingId, function: &Function<'a>) -> Result<()> {
+    fn enter_binding(&mut self, id: BindingId) {
         let binding = self.scopes.binding(id);
         let env = self.envs.last().map(|(_, env)| *env);
         // Where to load the value, and the slot to move it to if captured.
@@ -1692,22 +1971,19 @@ impl<'a> Compiler<'a, '_> {
             BindingKind::FunctionName => self.builder.emit(Op::LoadCallee, &[reg]),
             BindingKind::This => self.builder.emit(Op::LoadThis, &[reg]),
             BindingKind::Arguments => {
-                return Err(CompileError {
-                    kind: CompileErrorKind::Unsupported("arguments"),
-                    span: function.span,
-                });
+                let env = env.unwrap_or(reg);
+                self.builder.emit(Op::CreateArguments, &[reg, env]);
             }
             // Set when hoisted, or when the declaration runs.
             BindingKind::Function | BindingKind::Let | BindingKind::Const => {
                 self.builder.release(mark);
-                return Ok(());
+                return;
             }
         }
         if let Some((env, slot)) = slot {
             self.builder.emit(Op::SetEnv, &[env, slot, reg]);
         }
         self.builder.release(mark);
-        Ok(())
     }
 }
 
@@ -1727,7 +2003,10 @@ fn writes_only_result(expr: &Expr<'_>) -> bool {
         } => writes_only_result(consequent) && writes_only_result(alternate),
         ExprKind::Sequence(exprs) => exprs.last().is_some_and(writes_only_result),
         // These store an intermediate value first.
-        ExprKind::Logical { .. } | ExprKind::Update { .. } | ExprKind::Object(_) => false,
+        ExprKind::Logical { .. }
+        | ExprKind::Update { .. }
+        | ExprKind::Object(_)
+        | ExprKind::Array(_) => false,
         _ => true,
     }
 }

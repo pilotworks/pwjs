@@ -23,7 +23,7 @@ pub enum ScopeKind {
     /// parameters are plain names.
     Function(FunctionKind),
     Block,
-    /// The head of a `for` that declares with `let` or `const`. Each iteration
+    /// The head of a `for` or `for...in` that declares with `let` or `const`. Each iteration
     /// needs its own copy of the captured bindings.
     For,
     Switch,
@@ -38,6 +38,9 @@ pub struct Scope {
     /// Whether any binding is captured, so that the scope needs an environment
     /// on the heap.
     pub has_captures: bool,
+    /// Whether this is a sloppy function with parameters and an `arguments`
+    /// object, which share their values. All parameters are captured then.
+    pub maps_arguments: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +132,7 @@ pub fn analyze_scopes<'a>(program: &Program<'a>) -> Result<ScopeTree<'a>, ParseE
             resolved: HashMap::new(),
         },
         references: Vec::new(),
+        sloppy_functions: Vec::new(),
         current: ScopeTree::SCRIPT,
         strict: program.strict,
     };
@@ -136,6 +140,7 @@ pub fn analyze_scopes<'a>(program: &Program<'a>) -> Result<ScopeTree<'a>, ParseE
     analyzer.hoist(program.body)?;
     analyzer.visit_stmts(program.body)?;
     analyzer.resolve_references();
+    analyzer.map_arguments();
     Ok(analyzer.tree)
 }
 
@@ -144,6 +149,7 @@ struct Analyzer<'a> {
     /// Identifiers with the scope they appear in. Resolved last, because a `var`
     /// further down can still declare them.
     references: Vec<(ScopeId, Ident<'a>)>,
+    sloppy_functions: Vec<ScopeId>,
     current: ScopeId,
     strict: bool,
 }
@@ -160,6 +166,7 @@ impl<'a> Analyzer<'a> {
             parent,
             bindings: Vec::new(),
             has_captures: false,
+            maps_arguments: false,
         });
         id
     }
@@ -312,9 +319,28 @@ impl<'a> Analyzer<'a> {
             if let Some((id, captured)) = self.find(scope, name.name) {
                 self.tree.resolved.insert(name.span.start, id);
                 if captured {
-                    let binding = &mut self.tree.bindings[id.0 as usize];
-                    binding.captured = true;
-                    self.tree.scopes[binding.scope.0 as usize].has_captures = true;
+                    self.capture(id);
+                }
+            }
+        }
+    }
+
+    fn capture(&mut self, id: BindingId) {
+        let binding = &mut self.tree.bindings[id.0 as usize];
+        binding.captured = true;
+        self.tree.scopes[binding.scope.0 as usize].has_captures = true;
+    }
+
+    /// Finds the functions whose parameters change along with `arguments`.
+    fn map_arguments(&mut self) {
+        for id in std::mem::take(&mut self.sloppy_functions) {
+            if self.declared(id, "arguments") != Some(BindingKind::Arguments) {
+                continue;
+            }
+            for binding in self.tree.scope(id).bindings.clone() {
+                if self.tree.binding(binding).kind == BindingKind::Param {
+                    self.capture(binding);
+                    self.tree.scopes[id.0 as usize].maps_arguments = true;
                 }
             }
         }
@@ -394,6 +420,16 @@ impl<'a> Analyzer<'a> {
                 }
                 _ => self.visit_for(for_),
             },
+            StmtKind::ForIn(for_) => match &for_.head {
+                // The names exist, uninitialized, while `object` is evaluated.
+                ForInHead::Var(decl) if decl.kind != VarKind::Var => {
+                    self.in_scope(ScopeKind::For, stmt.span, |a| {
+                        a.hoist_lexical(decl)?;
+                        a.visit_for_in(for_)
+                    })
+                }
+                _ => self.visit_for_in(for_),
+            },
             StmtKind::Switch {
                 discriminant,
                 cases,
@@ -436,6 +472,15 @@ impl<'a> Analyzer<'a> {
         self.visit_stmt(&for_.body)
     }
 
+    fn visit_for_in(&mut self, for_: &ForIn<'a>) -> Result<()> {
+        match &for_.head {
+            ForInHead::Var(decl) => self.visit_var_decl(decl)?,
+            ForInHead::Target(target) => self.visit_target(target)?,
+        }
+        self.visit_expr(&for_.object)?;
+        self.visit_stmt(&for_.body)
+    }
+
     fn visit_cases(&mut self, cases: &[SwitchCase<'a>]) -> Result<()> {
         for case in cases {
             if let Some(test) = &case.test {
@@ -449,6 +494,9 @@ impl<'a> Analyzer<'a> {
     fn visit_function(&mut self, function: &Function<'a>) -> Result<()> {
         let outer_strict = std::mem::replace(&mut self.strict, function.strict);
         self.in_scope(ScopeKind::Function(function.kind), function.span, |a| {
+            if !function.strict {
+                a.sloppy_functions.push(a.current);
+            }
             for param in function.params {
                 // Sloppy functions may repeat a name.
                 if a.declared(a.current, param.name).is_none() {
@@ -502,7 +550,17 @@ impl<'a> Analyzer<'a> {
                     return Ok(());
                 }
                 ExprKind::Update { target, .. } => return self.visit_target(&target),
-                ExprKind::Paren(inner) => inner,
+                ExprKind::Paren(inner) | ExprKind::OptionalChain(inner) => inner,
+                ExprKind::Array(elements) => {
+                    return elements
+                        .iter()
+                        .flatten()
+                        .try_for_each(|element| self.visit_expr(element));
+                }
+                ExprKind::LogicalAssign { target, value, .. } => {
+                    self.visit_target(&target)?;
+                    value
+                }
                 ExprKind::Unary { operand, .. } => operand,
                 ExprKind::Assign { target, value, .. } => {
                     self.visit_target(&target)?;
@@ -512,7 +570,7 @@ impl<'a> Analyzer<'a> {
                     self.visit_expr(right)?;
                     left
                 }
-                ExprKind::Call { callee, args } => {
+                ExprKind::Call { callee, args, .. } => {
                     self.visit_exprs(args)?;
                     callee
                 }
@@ -520,7 +578,7 @@ impl<'a> Analyzer<'a> {
                     self.visit_exprs(args)?;
                     callee
                 }
-                ExprKind::Member(Member { object, key }) => {
+                ExprKind::Member(Member { object, key, .. }) => {
                     if let MemberKey::Computed(key) = key {
                         self.visit_expr(key)?;
                     }
@@ -556,7 +614,7 @@ impl<'a> Analyzer<'a> {
                 self.refer(*name);
                 Ok(())
             }
-            Target::Member(Member { object, key }) => {
+            Target::Member(Member { object, key, .. }) => {
                 self.visit_expr(object)?;
                 match key {
                     MemberKey::Name(_) => Ok(()),

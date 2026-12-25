@@ -4,6 +4,7 @@
 //! a header and then the registers. The layout is shared with the JIT:
 //!
 //! ```text
+//! extra arguments, only for code that uses `arguments`
 //! register 0..n    <- the frame points here
 //! argument count (low half), flags (high half)
 //! this
@@ -93,9 +94,15 @@ impl Stack {
     ) -> Option<Frame> {
         let Call { code, args, .. } = call;
         let registers = code.registers as usize;
+        let params = code.params as usize;
+        let extra = if code.uses_arguments {
+            args.get(params..).unwrap_or(&[])
+        } else {
+            &[]
+        };
         // SAFETY: both point into the stack, or right after it.
         let used = unsafe { at.offset_from(self.bottom()) } as usize;
-        if used + HEADER_WORDS + registers > self.words.len() {
+        if used + HEADER_WORDS + registers + extra.len() > self.words.len() {
             return None;
         }
         // SAFETY: that is in bounds, as just checked.
@@ -104,7 +111,7 @@ impl Stack {
             Some(to) => (to.pc, to.dst, to.frame.0.as_ptr().expose_provenance()),
             None => (0, 0, 0),
         };
-        let passed = args.len().min(code.params as usize);
+        let passed = args.len().min(params);
         // SAFETY: the header and all registers are in bounds. `args` may be on
         // the stack too, but in an earlier frame, so nothing overlaps.
         unsafe {
@@ -121,6 +128,8 @@ impl Stack {
             for i in passed..registers {
                 first.add(i).write(Value::UNDEFINED);
             }
+            let first = first.add(registers);
+            first.copy_from_nonoverlapping(NonNull::from(extra).cast(), extra.len());
         }
         Some(frame)
     }
@@ -228,14 +237,50 @@ impl Frame {
         code.downcast().expect("the code slot holds code")
     }
 
-    /// Returns the address right after the registers.
+    /// Returns how many arguments were passed.
+    ///
+    /// # Safety
+    ///
+    /// The frame must be on the stack.
+    pub unsafe fn argument_count(self) -> u32 {
+        // SAFETY: `push` filled in the header.
+        unsafe { self.0.sub(ARGUMENT_COUNT).read() as u32 }
+    }
+
+    /// Returns an argument, as long as the parameters have not changed.
+    ///
+    /// # Safety
+    ///
+    /// The frame must be on the stack, its code must use `arguments`, and `index`
+    /// must be less than [`Self::argument_count`].
+    pub unsafe fn argument(self, index: u32) -> Value {
+        // SAFETY: arguments without a parameter are right after the registers.
+        unsafe {
+            let code = self.code();
+            if index < code.params {
+                self.get(index)
+            } else {
+                self.get(code.registers + (index - code.params))
+            }
+        }
+    }
+
+    /// Returns the address right after the frame.
     ///
     /// # Safety
     ///
     /// The frame must be on the stack.
     pub unsafe fn end(self) -> NonNull<u64> {
-        // SAFETY: `push` checked that all registers are in bounds.
-        unsafe { self.0.add(self.code().registers as usize) }
+        // SAFETY: `push` checked that all of this is in bounds.
+        unsafe {
+            let code = self.code();
+            let extra = if code.uses_arguments {
+                self.argument_count().saturating_sub(code.params)
+            } else {
+                0
+            };
+            self.0.add((code.registers + extra) as usize)
+        }
     }
 
     /// Returns `None` for the first frame.

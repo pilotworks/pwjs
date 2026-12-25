@@ -86,6 +86,14 @@ impl Structure {
         })
     }
 
+    /// Returns the keys in the order they were added.
+    pub fn keys(&self) -> Vec<PropertyKey> {
+        self.with_table(|table| {
+            let entries = table.entries.iter().flatten();
+            entries.map(|(key, _)| *key).collect()
+        })
+    }
+
     pub fn has_no_properties(&self) -> bool {
         self.with_table(|table| table.slots.is_empty())
     }

@@ -271,6 +271,37 @@ fn identifiers_inside_objects_and_members() {
 }
 
 #[test]
+fn sloppy_arguments_share_their_values_with_parameters() {
+    let maps = |source: &str| {
+        let arena = Arena::new();
+        let tree = analyze_scopes(&parse_script(&arena, source).unwrap()).unwrap();
+        let function = &tree.scopes()[1];
+        assert_eq!(function.maps_arguments, function.has_captures);
+        function.maps_arguments
+    };
+    assert!(maps("(function (a) { arguments })"));
+    assert!(maps("(function (a) { var arguments })"));
+    assert!(!maps("(function () { arguments })"));
+    assert!(!maps("(function (a) { 'use strict'; arguments })"));
+    assert!(!maps("(function (a) {})"));
+    assert!(!maps("(function (a, arguments) { arguments })"));
+}
+
+#[test]
+fn for_in_scopes() {
+    assert_scopes("for (let a in b) ;", &["script", "for a:let"]);
+    assert_scopes("for (var a in b) ;", &["script a:var"]);
+    assert_scopes(
+        "for (const a in b) () => a",
+        &["script", "for a:const*", "arrow"],
+    );
+    assert_scopes(
+        "(a, b, c) => () => { for (a.b in b) [, c, a?.c] }",
+        &["script", "arrow a:param* b:param* c:param*", "arrow"],
+    );
+}
+
+#[test]
 fn conflicting_declarations() {
     for source in [
         "let a; let a",
@@ -289,6 +320,7 @@ fn conflicting_declarations() {
         "{ let a; function a() {} }",
         "for (let a, a;;) ;",
         "for (let a;;) var a",
+        "for (let a in b) { var a }",
         "for (let a;;) { { var a } }",
         "switch (1) { case 1: let a; case 2: let a }",
         "switch (1) { case 1: let a; case 2: var a }",

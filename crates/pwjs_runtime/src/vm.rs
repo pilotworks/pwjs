@@ -34,6 +34,11 @@ pub struct Vm {
     pub(crate) global_object: Gc<Object>,
     pub(crate) object_prototype: Gc<Object>,
     pub(crate) function_prototype: Gc<Object>,
+    pub(crate) array_prototype: Gc<Object>,
+    /// Throws for the `callee` of a strict `arguments` object.
+    pub(crate) throw_type_error: Value,
+    /// The arrays being joined, to notice one that contains itself.
+    pub(crate) joining: Vec<Gc<Object>>,
     pub(crate) number_prototype: Gc<Object>,
     pub(crate) string_prototype: Gc<Object>,
     pub(crate) boolean_prototype: Gc<Object>,
@@ -79,6 +84,7 @@ impl Vm {
         };
         let mut key = |text: &str| PropertyKey::String(atom(text));
         let names = Names {
+            callee: key("callee"),
             configurable: key("configurable"),
             constructor: key("constructor"),
             enumerable: key("enumerable"),
@@ -107,6 +113,7 @@ impl Vm {
             is_constructor: false,
             call: Box::new(|_, _, _| Ok(Value::UNDEFINED)),
         }));
+        let array_prototype = object(ObjectKind::Array(Default::default()));
         let number_prototype = object(ObjectKind::Primitive(Value::from_i32(0)));
         let string_prototype = object(ObjectKind::Primitive(empty));
         let boolean_prototype = object(ObjectKind::Primitive(Value::FALSE));
@@ -126,6 +133,9 @@ impl Vm {
             global_object,
             object_prototype,
             function_prototype,
+            array_prototype,
+            throw_type_error: Value::UNDEFINED,
+            joining: Vec::new(),
             number_prototype,
             string_prototype,
             boolean_prototype,
@@ -160,6 +170,31 @@ impl Vm {
         self.define(self.global_object, key, value, Attributes::HIDDEN);
     }
 
+    /// Defines a global function that converts its arguments to strings and passes
+    /// them to the host, with spaces in between.
+    pub fn define_print(&mut self, name: &str, print: impl Fn(&str) + 'static) {
+        let call = move |vm: &mut Self, _, args: &[Value]| {
+            let mut line = Vec::new();
+            for (i, arg) in args.iter().enumerate() {
+                if i > 0 {
+                    line.push(u16::from(b' '));
+                }
+                vm.append_string(*arg, &mut line)?;
+            }
+            print(&String::from_utf16_lossy(&line));
+            Ok(Value::UNDEFINED)
+        };
+        let function = self.new_native(NativeFunction {
+            name: name.to_owned(),
+            length: 0,
+            is_constructor: false,
+            call: Box::new(call),
+        });
+        let key = self.key_from_str(name);
+        let value = Value::from_cell(function);
+        self.define(self.global_object, key, value, Attributes::HIDDEN);
+    }
+
     /// Records an error. The caller returns the result to the interpreter.
     pub(crate) fn throw(&mut self, kind: ErrorKind, message: impl Into<String>) -> Throw {
         self.error = Some(Error {
@@ -188,7 +223,7 @@ impl Vm {
             };
             let structure = self.null_structure;
             let function = self.alloc(Object::new(structure, ObjectKind::Function(function)));
-            self.execute(function, Value::UNDEFINED, &[])
+            self.execute(function, Value::UNDEFINED, &[], false)
         });
         result.map_err(|Throw| self.error.take().expect("a throw records its error"))
     }

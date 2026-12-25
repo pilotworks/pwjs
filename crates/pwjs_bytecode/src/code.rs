@@ -19,6 +19,12 @@ pub struct CodeBlock {
     /// The source range of the function, which `toString` returns.
     pub source: Range<u32>,
     pub params: u32,
+    /// Whether the function needs all arguments, not only `params` of them.
+    pub uses_arguments: bool,
+    /// For a function whose `arguments` object shares its values with the
+    /// parameters, the environment slot of each parameter. `None` for one that
+    /// is hidden by a later parameter with the same name.
+    pub mapped_params: Vec<Option<u32>>,
     pub registers: u32,
     /// How many inline cache slots the code uses.
     pub ics: u32,
@@ -163,16 +169,21 @@ impl CodeBlock {
                 Operand::Slot | Operand::Hops | Operand::Int | Operand::Count => true,
             });
             let [_, _, first] = instruction.narrow.map(u32::from);
+            // How many registers from the last operand on hold arguments.
             let used = match instruction.op {
-                Op::Call | Op::New => Some(instruction.words[0]),
-                Op::CallMethod => instruction.words[0].checked_add(1),
-                _ => Some(0),
+                Op::Call | Op::New => instruction.words[0],
+                Op::CallMethod => instruction.words[0].saturating_add(1),
+                _ => 0,
             };
-            let args_in_bounds = used
-                .and_then(|count| first.checked_add(count))
-                .is_some_and(|end| end <= self.registers);
+            let args_in_bounds = used == 0
+                || first
+                    .checked_add(used)
+                    .is_some_and(|end| end <= self.registers);
             if !in_bounds || !args_in_bounds || instruction.op == Op::Wide {
-                return Err(format!("invalid operand at {}", instruction.offset));
+                return Err(format!(
+                    "invalid operand at {} in `{}`: {:?}",
+                    instruction.offset, self.name, instruction.op
+                ));
             }
         }
         self.functions.iter().try_for_each(Self::verify)

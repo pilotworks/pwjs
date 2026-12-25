@@ -1,20 +1,26 @@
-//! The builtins that the object model needs. The rest of `Object` and
-//! `Function` comes with arrays, the other classes in milestone M4.
+//! `Object`, `Function`, and what the object model needs of the other classes,
+//! which come with milestone M4.
 
 use pwjs_gc::Gc;
 
+use crate::arrays::{ARRAY_METHODS, array_constructor, array_is_array, array_of};
 use crate::cells::JsString;
 use crate::convert::to_boolean;
 use crate::error::{ErrorKind, Throw};
-use crate::object::{NativeFunction, Object, ObjectKind, accessor, is_callable};
+use crate::object::{BoundFunction, NativeFunction, Object, ObjectKind, accessor, is_callable};
+use crate::operators::{is_nullish, same_value};
 use crate::property::{Attributes, Descriptor, PropertyKey, Slot};
+use crate::rooted::RootedVec;
 use crate::value::Value;
 use crate::vm::Vm;
 
-type Result<T = Value> = std::result::Result<T, Throw>;
-type Builtin = fn(&mut Vm, Value, &[Value]) -> Result;
+pub(crate) type Result<T = Value> = std::result::Result<T, Throw>;
+/// The most arguments that `apply` passes, which is less than the stack holds.
+const MAX_ARGUMENTS: u64 = 1 << 17;
 
-fn arg(args: &[Value], index: usize) -> Value {
+pub(crate) type Builtin = fn(&mut Vm, Value, &[Value]) -> Result;
+
+pub(crate) fn arg(args: &[Value], index: usize) -> Value {
     args.get(index).copied().unwrap_or(Value::UNDEFINED)
 }
 
@@ -42,26 +48,65 @@ impl Vm {
         ];
         self.define_methods(prototype, &methods);
         let class = self.define_class("Object", 1, object_constructor, prototype);
-        let methods: [(&str, u32, Builtin); 5] = [
+        let methods: [(&str, u32, Builtin); 20] = [
+            ("assign", 2, object_assign),
             ("create", 2, object_create),
+            ("defineProperties", 2, object_define_properties),
             ("defineProperty", 3, object_define_property),
+            ("entries", 1, object_entries),
+            ("freeze", 1, object_freeze),
             (
                 "getOwnPropertyDescriptor",
                 2,
                 object_get_own_property_descriptor,
             ),
+            (
+                "getOwnPropertyDescriptors",
+                1,
+                object_get_own_property_descriptors,
+            ),
+            ("getOwnPropertyNames", 1, object_get_own_property_names),
             ("getPrototypeOf", 1, object_get_prototype_of),
+            ("hasOwn", 2, object_has_own),
+            ("is", 2, object_is),
+            ("isExtensible", 1, object_is_extensible),
+            ("isFrozen", 1, object_is_frozen),
+            ("isSealed", 1, object_is_sealed),
+            ("keys", 1, object_keys),
+            ("preventExtensions", 1, object_prevent_extensions),
+            ("seal", 1, object_seal),
             ("setPrototypeOf", 2, object_set_prototype_of),
+            ("values", 1, object_values),
         ];
         self.define_methods(class, &methods);
 
         let prototype = self.function_prototype;
-        let methods: [(&str, u32, Builtin); 2] = [
+        let methods: [(&str, u32, Builtin); 4] = [
+            ("apply", 2, function_apply),
+            ("bind", 1, function_bind),
             ("call", 1, function_call),
             ("toString", 0, function_to_string),
         ];
         self.define_methods(prototype, &methods);
         self.define_class("Function", 1, function_constructor, prototype);
+
+        let prototype = self.array_prototype;
+        self.define_methods(prototype, &ARRAY_METHODS);
+        let class = self.define_class("Array", 1, array_constructor, prototype);
+        let methods: [(&str, u32, Builtin); 2] =
+            [("isArray", 1, array_is_array), ("of", 0, array_of)];
+        self.define_methods(class, &methods);
+
+        let thrower = self.new_native(NativeFunction {
+            name: String::new(),
+            length: 0,
+            is_constructor: false,
+            call: Box::new(|vm: &mut Vm, _, _| {
+                let message = "`callee` is not available in strict mode";
+                Err(vm.throw(ErrorKind::TypeError, message))
+            }),
+        });
+        self.throw_type_error = Value::from_cell(thrower);
 
         for prototype in [
             self.number_prototype,
@@ -187,12 +232,70 @@ fn object_constructor(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
 /// <https://tc39.es/ecma262/#sec-object.create>
 fn object_create(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     let prototype = vm.to_prototype(arg(args, 0))?;
+    let object = vm.new_object(prototype);
     if !arg(args, 1).is_undefined() {
-        // Needs a way to list the properties of an object.
-        let message = "the second argument of Object.create";
-        return Err(vm.throw(ErrorKind::Unsupported, message));
+        define_properties(vm, object, arg(args, 1))?;
     }
-    Ok(Value::from_cell(vm.new_object(prototype)))
+    Ok(Value::from_cell(object))
+}
+
+/// <https://tc39.es/ecma262/#sec-objectdefineproperties>
+fn define_properties(vm: &mut Vm, object: Gc<Object>, properties: Value) -> Result<()> {
+    let properties = vm.to_object(properties)?;
+    // Reads all descriptors before defining anything. They stay reachable
+    // through this list, as `Descriptor` itself is not visible to the GC.
+    let list = RootedVec::new(vm);
+    let mut keys = Vec::new();
+    for key in vm.own_keys(properties) {
+        if is_enumerable(vm, properties, key) {
+            let value = vm.get(properties, key)?;
+            let descriptor = vm.to_descriptor(value)?;
+            for value in [descriptor.value, descriptor.get, descriptor.set] {
+                list.push(value.unwrap_or(Value::UNDEFINED));
+            }
+            keys.push((key, descriptor));
+        }
+    }
+    for (key, descriptor) in keys {
+        define_or_throw(vm, object, key, descriptor)?;
+    }
+    Ok(())
+}
+
+fn define_or_throw(
+    vm: &mut Vm,
+    object: Gc<Object>,
+    key: PropertyKey,
+    mut descriptor: Descriptor,
+) -> Result<()> {
+    if object.is_array()
+        && key == vm.names.length
+        && let Some(length) = descriptor.value
+    {
+        let length = vm.to_array_length(length)?;
+        descriptor.value = Some(Value::from_f64(f64::from(length)));
+    }
+    if !vm.define_own_property(object, key, descriptor) {
+        let message = format!("cannot define `{}`", key.to_string_lossy());
+        return Err(vm.throw(ErrorKind::TypeError, message));
+    }
+    Ok(())
+}
+
+fn is_enumerable(vm: &mut Vm, object: Gc<Object>, key: PropertyKey) -> bool {
+    let slot = vm.own_property(object, key);
+    slot.is_some_and(|slot| slot.attributes.has(Attributes::ENUMERABLE))
+}
+
+/// <https://tc39.es/ecma262/#sec-object.defineproperties>
+fn object_define_properties(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    let target = arg(args, 0);
+    let Some(object) = target.downcast::<Object>() else {
+        let message = "Object.defineProperties needs an object";
+        return Err(vm.throw(ErrorKind::TypeError, message));
+    };
+    define_properties(vm, object, arg(args, 1))?;
+    Ok(target)
 }
 
 /// <https://tc39.es/ecma262/#sec-object.defineproperty>
@@ -204,10 +307,7 @@ fn object_define_property(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     };
     let key = vm.to_property_key(arg(args, 1))?;
     let descriptor = vm.to_descriptor(arg(args, 2))?;
-    if !vm.define_own_property(object, key, descriptor) {
-        let message = format!("cannot redefine `{}`", key.to_string_lossy());
-        return Err(vm.throw(ErrorKind::TypeError, message));
-    }
+    define_or_throw(vm, object, key, descriptor)?;
     Ok(target)
 }
 
@@ -215,9 +315,15 @@ fn object_define_property(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
 fn object_get_own_property_descriptor(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     let object = vm.to_object(arg(args, 0))?;
     let key = vm.to_property_key(arg(args, 1))?;
-    let Some(Slot { value, attributes }) = vm.own_property(object, key) else {
-        return Ok(Value::UNDEFINED);
-    };
+    Ok(match vm.own_property(object, key) {
+        Some(slot) => from_descriptor(vm, slot),
+        None => Value::UNDEFINED,
+    })
+}
+
+/// <https://tc39.es/ecma262/#sec-frompropertydescriptor>
+fn from_descriptor(vm: &mut Vm, slot: Slot) -> Value {
+    let Slot { value, attributes } = slot;
     let flag = |flag| Value::from_bool(attributes.has(flag));
     let names = &vm.names;
     let first = if attributes.has(Attributes::ACCESSOR) {
@@ -235,7 +341,166 @@ fn object_get_own_property_descriptor(vm: &mut Vm, _: Value, args: &[Value]) -> 
     for (key, value) in first.into_iter().chain(rest) {
         vm.define(result, key, value, Attributes::DEFAULT);
     }
+    Value::from_cell(result)
+}
+
+/// <https://tc39.es/ecma262/#sec-object.getownpropertydescriptors>
+fn object_get_own_property_descriptors(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    let object = vm.to_object(arg(args, 0))?;
+    let result = vm.new_object(Some(vm.object_prototype));
+    for key in vm.own_keys(object) {
+        if let Some(slot) = vm.own_property(object, key) {
+            let descriptor = from_descriptor(vm, slot);
+            vm.define(result, key, descriptor, Attributes::DEFAULT);
+        }
+    }
     Ok(Value::from_cell(result))
+}
+
+/// <https://tc39.es/ecma262/#sec-object.assign>
+fn object_assign(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    let target = Value::from_cell(vm.to_object(arg(args, 0))?);
+    for source in args.iter().skip(1).filter(|source| !is_nullish(**source)) {
+        let source = vm.to_object(*source)?;
+        for key in vm.own_keys(source) {
+            if is_enumerable(vm, source, key) {
+                let value = vm.get(source, key)?;
+                vm.set_value(target, key, value, true)?;
+            }
+        }
+    }
+    Ok(target)
+}
+
+/// <https://tc39.es/ecma262/#sec-object.getownpropertynames>
+fn object_get_own_property_names(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    let object = vm.to_object(arg(args, 0))?;
+    let names = RootedVec::new(vm);
+    for key in vm.own_keys(object) {
+        names.push(vm.key_to_value(key));
+    }
+    Ok(Value::from_cell(vm.array_from(names)))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listing {
+    Keys,
+    Values,
+    Entries,
+}
+
+/// <https://tc39.es/ecma262/#sec-enumerableownproperties>
+fn list_properties(vm: &mut Vm, args: &[Value], listing: Listing) -> Result {
+    let object = vm.to_object(arg(args, 0))?;
+    let list = RootedVec::new(vm);
+    for key in vm.own_keys(object) {
+        // A getter may have removed it.
+        if !is_enumerable(vm, object, key) {
+            continue;
+        }
+        if listing == Listing::Keys {
+            list.push(vm.key_to_value(key));
+            continue;
+        }
+        let value = vm.get(object, key)?;
+        if listing == Listing::Values {
+            list.push(value);
+            continue;
+        }
+        let entry = RootedVec::new(vm);
+        entry.push(vm.key_to_value(key));
+        entry.push(value);
+        list.push(Value::from_cell(vm.array_from(entry)));
+    }
+    Ok(Value::from_cell(vm.array_from(list)))
+}
+
+fn object_keys(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    list_properties(vm, args, Listing::Keys)
+}
+
+fn object_values(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    list_properties(vm, args, Listing::Values)
+}
+
+fn object_entries(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    list_properties(vm, args, Listing::Entries)
+}
+
+fn object_has_own(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    let object = vm.to_object(arg(args, 0))?;
+    let key = vm.to_property_key(arg(args, 1))?;
+    Ok(Value::from_bool(vm.own_property(object, key).is_some()))
+}
+
+fn object_is(_: &mut Vm, _: Value, args: &[Value]) -> Result {
+    Ok(Value::from_bool(same_value(arg(args, 0), arg(args, 1))))
+}
+
+fn object_is_extensible(_: &mut Vm, _: Value, args: &[Value]) -> Result {
+    let object = arg(args, 0).downcast::<Object>();
+    Ok(Value::from_bool(
+        object.is_some_and(|o| o.is_extensible.get()),
+    ))
+}
+
+fn object_prevent_extensions(_: &mut Vm, _: Value, args: &[Value]) -> Result {
+    if let Some(object) = arg(args, 0).downcast::<Object>() {
+        object.is_extensible.set(false);
+    }
+    Ok(arg(args, 0))
+}
+
+fn object_seal(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    restrict(vm, arg(args, 0), false)
+}
+
+fn object_freeze(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    restrict(vm, arg(args, 0), true)
+}
+
+/// <https://tc39.es/ecma262/#sec-setintegritylevel>
+fn restrict(vm: &mut Vm, target: Value, freeze: bool) -> Result {
+    let Some(object) = target.downcast::<Object>() else {
+        return Ok(target);
+    };
+    object.is_extensible.set(false);
+    for key in vm.own_keys(object) {
+        let Some(slot) = vm.own_property(object, key) else {
+            continue;
+        };
+        let is_accessor = slot.attributes.has(Attributes::ACCESSOR);
+        let descriptor = Descriptor {
+            configurable: Some(false),
+            writable: (freeze && !is_accessor).then_some(false),
+            ..Descriptor::default()
+        };
+        define_or_throw(vm, object, key, descriptor)?;
+    }
+    Ok(target)
+}
+
+fn object_is_sealed(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    Ok(Value::from_bool(is_restricted(vm, arg(args, 0), false)))
+}
+
+fn object_is_frozen(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    Ok(Value::from_bool(is_restricted(vm, arg(args, 0), true)))
+}
+
+/// <https://tc39.es/ecma262/#sec-testintegritylevel>
+fn is_restricted(vm: &mut Vm, target: Value, frozen: bool) -> bool {
+    let Some(object) = target.downcast::<Object>() else {
+        return true;
+    };
+    !object.is_extensible.get()
+        && vm.own_keys(object).into_iter().all(|key| {
+            let slot = vm.own_property(object, key);
+            slot.is_none_or(|Slot { attributes, .. }| {
+                !attributes.has(Attributes::CONFIGURABLE)
+                    && !(frozen && attributes.has(Attributes::WRITABLE))
+            })
+        })
 }
 
 /// <https://tc39.es/ecma262/#sec-object.getprototypeof>
@@ -293,14 +558,16 @@ fn object_property_is_enumerable(vm: &mut Vm, this: Value, args: &[Value]) -> Re
 }
 
 /// <https://tc39.es/ecma262/#sec-object.prototype.tostring>, without symbols.
-fn object_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
+pub(crate) fn object_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
     let tag = if this.is_undefined() {
         "Undefined"
     } else if this.is_null() {
         "Null"
     } else {
         match vm.to_object(this)?.kind {
-            ObjectKind::Function(_) | ObjectKind::Native(_) => "Function",
+            ObjectKind::Function(_) | ObjectKind::Native(_) | ObjectKind::Bound(_) => "Function",
+            ObjectKind::Array(_) => "Array",
+            ObjectKind::Arguments(_) => "Arguments",
             ObjectKind::Primitive(value) if value.is_number() => "Number",
             ObjectKind::Primitive(value) if value.as_bool().is_some() => "Boolean",
             ObjectKind::Primitive(_) => "String",
@@ -327,6 +594,60 @@ fn function_call(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     vm.call(this, *this_arg, rest)
 }
 
+/// <https://tc39.es/ecma262/#sec-function.prototype.apply>
+fn function_apply(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let list = arg(args, 1);
+    if !is_callable(this) || is_nullish(list) {
+        return vm.call(this, arg(args, 0), &[]);
+    }
+    let Some(list) = list.downcast::<Object>() else {
+        let message = "the arguments for `apply` must be in an object";
+        return Err(vm.throw(ErrorKind::TypeError, message));
+    };
+    let length = vm.length_of(list)?;
+    if length > MAX_ARGUMENTS {
+        return Err(vm.throw(ErrorKind::RangeError, "too many arguments"));
+    }
+    let values = RootedVec::new(vm);
+    for index in 0..length {
+        values.push(vm.get_index(list, index)?);
+    }
+    vm.call(this, arg(args, 0), &values.values())
+}
+
+/// <https://tc39.es/ecma262/#sec-function.prototype.bind>
+fn function_bind(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let Some(target) = this.downcast::<Object>().filter(|o| o.is_callable()) else {
+        return Err(vm.throw_not_callable(this));
+    };
+    let bound = args.get(1..).unwrap_or(&[]);
+    let list = RootedVec::new(vm);
+    list.extend(bound);
+
+    let mut length = 0.0;
+    if vm.own_property(target, vm.names.length).is_some() {
+        let value = vm.get(target, vm.names.length)?;
+        if let Some(n) = value.as_f64().filter(|n| !n.is_nan()) {
+            // Infinity stays as it is.
+            length = (n.trunc() - bound.len() as f64).max(0.0);
+        }
+    }
+    let mut name: Vec<u16> = "bound ".encode_utf16().collect();
+    let value = vm.get(target, vm.names.name)?;
+    if value.downcast::<JsString>().is_some() {
+        vm.append_string(value, &mut name)?;
+    }
+    let bound = ObjectKind::Bound(BoundFunction {
+        target,
+        this: arg(args, 0),
+        args: list,
+        name: vm.new_string(name),
+        length: Value::from_f64(length),
+    });
+    let structure = vm.root_structure(target.prototype());
+    Ok(Value::from_cell(vm.alloc(Object::new(structure, bound))))
+}
+
 /// <https://tc39.es/ecma262/#sec-function.prototype.tostring>
 fn function_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
     let object = this.downcast::<Object>();
@@ -335,6 +656,7 @@ fn function_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
         Some(ObjectKind::Native(native)) => {
             format!("function {}() {{ [native code] }}", native.name)
         }
+        Some(ObjectKind::Bound(_)) => "function () { [native code] }".to_owned(),
         _ => {
             let message = "Function.prototype.toString needs a function";
             return Err(vm.throw(ErrorKind::TypeError, message));

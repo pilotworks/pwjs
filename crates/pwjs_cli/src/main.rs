@@ -84,10 +84,9 @@ fn run(args: &Args) -> Result<(), String> {
 /// Runs a script that can use `print` for output.
 fn run_script(source: &str) -> Result<(), pwjs::Error> {
     let mut runtime = pwjs::Runtime::new();
-    runtime.define_function("print", |args| {
-        let args: Vec<_> = args.iter().map(ToString::to_string).collect();
+    runtime.define_print("print", |line| {
         // Like most tools, end quietly if nobody reads the output.
-        if writeln!(std::io::stdout(), "{}", args.join(" ")).is_err() {
+        if writeln!(std::io::stdout(), "{line}").is_err() {
             std::process::exit(0);
         }
     });

@@ -35,7 +35,7 @@ pub(crate) fn same_value(a: Value, b: Value) -> bool {
     a == b || (!a.is_number() && strict_equals(a, b))
 }
 
-fn is_nullish(value: Value) -> bool {
+pub(crate) fn is_nullish(value: Value) -> bool {
     value.is_undefined() || value.is_null()
 }
 
@@ -111,6 +111,13 @@ impl Vm {
         }))
     }
 
+    pub(crate) fn check_string_length(&mut self, length: usize) -> Result<(), Throw> {
+        if length > MAX_STRING_LENGTH {
+            return Err(self.throw(ErrorKind::RangeError, "string is too long"));
+        }
+        Ok(())
+    }
+
     /// <https://tc39.es/ecma262/#sec-applystringornumericbinaryoperator>
     fn add(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
         let a = self.to_primitive(a, Hint::Number)?;
@@ -121,9 +128,7 @@ impl Vm {
         let mut units = Vec::new();
         self.append_string(a, &mut units)?;
         self.append_string(b, &mut units)?;
-        if units.len() > MAX_STRING_LENGTH {
-            return Err(self.throw(ErrorKind::RangeError, "string is too long"));
-        }
+        self.check_string_length(units.len())?;
         Ok(self.new_string(units))
     }
 

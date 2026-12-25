@@ -50,6 +50,12 @@ impl Runtime {
         self.vm.run_script(code, source).map(Value::from_engine)
     }
 
+    /// Defines a global function that converts its arguments to strings, joins them
+    /// with spaces, and passes the result to `print`.
+    pub fn define_print(&mut self, name: &str, print: impl Fn(&str) + 'static) {
+        self.vm.define_print(name, print);
+    }
+
     /// Defines a global function that calls `call`. In JS it returns
     /// `undefined`.
     pub fn define_function(&mut self, name: &str, call: impl Fn(&[Value]) + 'static) {

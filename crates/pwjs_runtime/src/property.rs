@@ -103,6 +103,7 @@ impl Descriptor {
 
 /// Property keys that the engine itself uses.
 pub(crate) struct Names {
+    pub callee: PropertyKey,
     pub configurable: PropertyKey,
     pub constructor: PropertyKey,
     pub enumerable: PropertyKey,

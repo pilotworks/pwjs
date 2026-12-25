@@ -51,6 +51,8 @@ args.push(cx.new_object()?);
 args.push(cx.new_object()?);
 ```
 
+`RootedVec` exists already, so code written before the GC follows this rule too.
+
 Boxed closures and iterators that hold a `Value` on the heap have the same problem.
 
 ## `Gc<T>`

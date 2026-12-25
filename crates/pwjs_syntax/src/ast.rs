@@ -73,6 +73,7 @@ pub enum StmtKind<'a> {
         test: Expr<'a>,
     },
     For(&'a For<'a>),
+    ForIn(&'a ForIn<'a>),
     Switch {
         discriminant: Expr<'a>,
         cases: &'a [SwitchCase<'a>],
@@ -93,6 +94,20 @@ pub struct For<'a> {
     pub test: Option<Expr<'a>>,
     pub update: Option<Expr<'a>>,
     pub body: Stmt<'a>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ForIn<'a> {
+    pub head: ForInHead<'a>,
+    pub object: Expr<'a>,
+    pub body: Stmt<'a>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ForInHead<'a> {
+    /// Has one declarator, without an initializer.
+    Var(VarDecl<'a>),
+    Target(Target<'a>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -208,6 +223,8 @@ pub enum ExprKind<'a> {
     Call {
         callee: &'a Expr<'a>,
         args: &'a [Expr<'a>],
+        /// Whether this is `callee?.(args)`.
+        optional: bool,
     },
     Sequence(&'a [Expr<'a>]),
     Function(&'a Function<'a>),
@@ -218,6 +235,17 @@ pub enum ExprKind<'a> {
         args: &'a [Expr<'a>],
     },
     Object(&'a [Property<'a>]),
+    /// `None` for holes.
+    Array(&'a [Option<Expr<'a>>]),
+    /// `target &&= value` and the like.
+    LogicalAssign {
+        op: LogicalOp,
+        target: Target<'a>,
+        value: &'a Expr<'a>,
+    },
+    /// Marks where the parts of a chain with `?.` end. If one of them finds
+    /// `undefined` or `null`, this is `undefined`.
+    OptionalChain(&'a Expr<'a>),
 }
 
 /// What an assignment or update writes to.
@@ -232,6 +260,8 @@ pub enum Target<'a> {
 pub struct Member<'a> {
     pub object: &'a Expr<'a>,
     pub key: MemberKey<'a>,
+    /// Whether this is `object?.name` or `object?.[key]`.
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -298,6 +328,8 @@ pub enum UpdateOp {
 pub enum LogicalOp {
     And,
     Or,
+    /// `??`
+    Nullish,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

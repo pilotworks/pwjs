@@ -1,0 +1,756 @@
+//! Arrays and `Array`: <https://tc39.es/ecma262/#sec-array-objects>
+//!
+//! As in the spec, the methods work on anything with a `length`. New arrays never
+//! come from `Symbol.species`, which needs symbols.
+
+use pwjs_gc::Gc;
+
+use crate::builtins::{Builtin, Result, arg};
+use crate::convert::{f64_to_int32, to_boolean};
+use crate::elements::Elements;
+use crate::error::ErrorKind;
+use crate::object::{Object, ObjectKind, is_callable};
+use crate::operators::{is_nullish, same_value, strict_equals};
+use crate::property::{Attributes, PropertyKey};
+use crate::rooted::RootedVec;
+use crate::value::Value;
+use crate::vm::Vm;
+
+/// 2^53 - 1, the largest length an object can have.
+const MAX_LENGTH: u64 = (1 << 53) - 1;
+
+pub(crate) const ARRAY_METHODS: [(&str, u32, Builtin); 28] = [
+    ("at", 1, at),
+    ("concat", 1, concat),
+    ("every", 1, every),
+    ("fill", 1, fill),
+    ("filter", 1, filter),
+    ("find", 1, find),
+    ("findIndex", 1, find_index),
+    ("findLast", 1, find_last),
+    ("findLastIndex", 1, find_last_index),
+    ("forEach", 1, for_each),
+    ("includes", 1, includes),
+    ("indexOf", 1, index_of),
+    ("join", 1, join),
+    ("lastIndexOf", 1, last_index_of),
+    ("map", 1, map),
+    ("pop", 0, pop),
+    ("push", 1, push),
+    ("reduce", 1, reduce),
+    ("reduceRight", 1, reduce_right),
+    ("reverse", 0, reverse),
+    ("shift", 0, shift),
+    ("slice", 2, slice),
+    ("some", 1, some),
+    ("sort", 1, sort),
+    ("splice", 2, splice),
+    ("toLocaleString", 0, to_string),
+    ("toString", 0, to_string),
+    ("unshift", 1, unshift),
+];
+
+fn key_at(vm: &mut Vm, index: u64) -> PropertyKey {
+    match u32::try_from(index) {
+        Ok(index) if index != u32::MAX => PropertyKey::Index(index),
+        _ => vm.key_from_str(&index.to_string()),
+    }
+}
+
+fn number(n: u64) -> Value {
+    Value::from_f64(n as f64)
+}
+
+/// Helpers for arrays and objects with a `length`
+impl Vm {
+    /// Creates an array with `length` holes.
+    pub(crate) fn new_array(&mut self, length: u32) -> Gc<Object> {
+        let structure = self.root_structure(Some(self.array_prototype));
+        let array = Object::new(structure, ObjectKind::Array(Default::default()));
+        if let ObjectKind::Array(own) = &array.kind {
+            own.value.set(length);
+        }
+        self.alloc(array)
+    }
+
+    pub(crate) fn array_from(&mut self, values: RootedVec) -> Gc<Object> {
+        let array = self.new_array(values.len() as u32);
+        *array.elements.borrow_mut() = Elements::Dense(values.values().to_vec());
+        array
+    }
+
+    /// Converts a value that is assigned to the `length` of an array.
+    /// <https://tc39.es/ecma262/#sec-arraysetlength>
+    pub(crate) fn to_array_length(&mut self, value: Value) -> Result<u32> {
+        // The spec converts twice, which `valueOf` can notice.
+        let length = f64_to_int32(self.to_number(value)?) as u32;
+        if f64::from(length) != self.to_number(value)? {
+            return Err(self.throw(ErrorKind::RangeError, "invalid array length"));
+        }
+        Ok(length)
+    }
+
+    /// <https://tc39.es/ecma262/#sec-tointegerorinfinity>
+    fn to_integer(&mut self, value: Value) -> Result<f64> {
+        let n = self.to_number(value)?;
+        // Adding zero turns -0 into 0.
+        Ok(if n.is_nan() { 0.0 } else { n.trunc() + 0.0 })
+    }
+
+    /// <https://tc39.es/ecma262/#sec-lengthofarraylike>
+    pub(crate) fn length_of(&mut self, object: Gc<Object>) -> Result<u64> {
+        if let ObjectKind::Array(length) = &object.kind {
+            return Ok(u64::from(length.value.get()));
+        }
+        let length = self.get(object, self.names.length)?;
+        let length = self.to_integer(length)?;
+        Ok(length.clamp(0.0, MAX_LENGTH as f64) as u64)
+    }
+
+    /// Converts an argument that counts from the end if it is negative.
+    fn to_position(&mut self, value: Value, length: u64, default: u64) -> Result<u64> {
+        if value.is_undefined() {
+            return Ok(default);
+        }
+        let relative = self.to_integer(value)?;
+        let length = length as f64;
+        let position = if relative < 0.0 {
+            (length + relative).max(0.0)
+        } else {
+            relative.min(length)
+        };
+        Ok(position as u64)
+    }
+
+    pub(crate) fn get_index(&mut self, object: Gc<Object>, index: u64) -> Result {
+        let key = key_at(self, index);
+        self.get(object, key)
+    }
+
+    /// Returns `None` for holes.
+    fn get_present(&mut self, object: Gc<Object>, index: u64) -> Result<Option<Value>> {
+        let key = key_at(self, index);
+        match self.find_property(object, key) {
+            Some(slot) => self.slot_value(slot, Value::from_cell(object)).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Assigns, or deletes if there is no value. Throws if that fails.
+    fn put(&mut self, object: Gc<Object>, index: u64, value: Option<Value>) -> Result<()> {
+        let key = key_at(self, index);
+        match value {
+            Some(value) => self.set_value(Value::from_cell(object), key, value, true),
+            None if self.delete(object, key) => Ok(()),
+            None => {
+                let message = format!("cannot delete `{}`", key.to_string_lossy());
+                Err(self.throw(ErrorKind::TypeError, message))
+            }
+        }
+    }
+
+    fn put_length(&mut self, object: Gc<Object>, length: u64) -> Result<()> {
+        let key = self.names.length;
+        self.set_value(Value::from_cell(object), key, number(length), true)
+    }
+
+    fn check_callable(&mut self, value: Value) -> Result {
+        if is_callable(value) {
+            Ok(value)
+        } else {
+            Err(self.throw_not_callable(value))
+        }
+    }
+
+    fn check_length(&mut self, length: u64) -> Result<()> {
+        if length > MAX_LENGTH {
+            return Err(self.throw(ErrorKind::TypeError, "the array would be too long"));
+        }
+        Ok(())
+    }
+
+    /// Creates an array for a result with this length.
+    fn result_array(&mut self, length: u64) -> Result<Gc<Object>> {
+        match u32::try_from(length) {
+            Ok(length) => Ok(self.new_array(length)),
+            Err(_) => Err(self.throw(ErrorKind::RangeError, "invalid array length")),
+        }
+    }
+
+    fn define_index(&mut self, array: Gc<Object>, index: u64, value: Value) {
+        let key = key_at(self, index);
+        self.define(array, key, value, Attributes::DEFAULT);
+    }
+}
+
+// Array itself
+
+/// <https://tc39.es/ecma262/#sec-array>
+pub(crate) fn array_constructor(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    let array = match args {
+        [length] if length.is_number() => {
+            let length = vm.to_array_length(*length)?;
+            vm.new_array(length)
+        }
+        _ => return array_of(vm, Value::UNDEFINED, args),
+    };
+    Ok(Value::from_cell(array))
+}
+
+pub(crate) fn array_is_array(_: &mut Vm, _: Value, args: &[Value]) -> Result {
+    let object = arg(args, 0).downcast::<Object>();
+    Ok(Value::from_bool(object.is_some_and(|o| o.is_array())))
+}
+
+pub(crate) fn array_of(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    let values = RootedVec::new(vm);
+    values.extend(args);
+    Ok(Value::from_cell(vm.array_from(values)))
+}
+
+// Access from the ends
+
+fn at(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let length = vm.length_of(object)? as f64;
+    let relative = vm.to_integer(arg(args, 0))?;
+    let index = if relative < 0.0 {
+        length + relative
+    } else {
+        relative
+    };
+    if index < 0.0 || index >= length {
+        return Ok(Value::UNDEFINED);
+    }
+    vm.get_index(object, index as u64)
+}
+
+fn push(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let length = vm.length_of(object)?;
+    vm.check_length(length + args.len() as u64)?;
+    for (value, index) in args.iter().zip(length..) {
+        vm.put(object, index, Some(*value))?;
+    }
+    let length = length + args.len() as u64;
+    vm.put_length(object, length)?;
+    Ok(number(length))
+}
+
+fn pop(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let Some(last) = vm.length_of(object)?.checked_sub(1) else {
+        vm.put_length(object, 0)?;
+        return Ok(Value::UNDEFINED);
+    };
+    let value = vm.get_index(object, last)?;
+    vm.put(object, last, None)?;
+    vm.put_length(object, last)?;
+    Ok(value)
+}
+
+fn shift(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let length = vm.length_of(object)?;
+    if length == 0 {
+        vm.put_length(object, 0)?;
+        return Ok(Value::UNDEFINED);
+    }
+    if let ObjectKind::Array(own) = &object.kind
+        && !own.is_read_only.get()
+        && object.elements.borrow().dense_len() == Some(length as usize)
+        && let Some(first) = object.elements.borrow_mut().shift()
+    {
+        own.value.set(own.value.get() - 1);
+        return Ok(first);
+    }
+    let first = vm.get_index(object, 0)?;
+    for index in 1..length {
+        let value = vm.get_present(object, index)?;
+        vm.put(object, index - 1, value)?;
+    }
+    vm.put(object, length - 1, None)?;
+    vm.put_length(object, length - 1)?;
+    Ok(first)
+}
+
+fn unshift(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let length = vm.length_of(object)?;
+    let count = args.len() as u64;
+    if count > 0 {
+        vm.check_length(length + count)?;
+        for index in (0..length).rev() {
+            let value = vm.get_present(object, index)?;
+            vm.put(object, index + count, value)?;
+        }
+        for (value, index) in args.iter().zip(0..) {
+            vm.put(object, index, Some(*value))?;
+        }
+    }
+    vm.put_length(object, length + count)?;
+    Ok(number(length + count))
+}
+
+// Copying and rearranging
+
+fn slice(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let length = vm.length_of(object)?;
+    let start = vm.to_position(arg(args, 0), length, 0)?;
+    let end = vm.to_position(arg(args, 1), length, length)?;
+    let result = vm.result_array(end.saturating_sub(start))?;
+    for index in start..end {
+        if let Some(value) = vm.get_present(object, index)? {
+            vm.define_index(result, index - start, value);
+        }
+    }
+    Ok(Value::from_cell(result))
+}
+
+/// <https://tc39.es/ecma262/#sec-array.prototype.splice>
+fn splice(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let length = vm.length_of(object)?;
+    let start = vm.to_position(arg(args, 0), length, 0)?;
+    let items = args.get(2..).unwrap_or(&[]);
+    let removed = match args {
+        [] => 0,
+        [_] => length - start,
+        _ => vm.to_integer(args[1])?.clamp(0.0, (length - start) as f64) as u64,
+    };
+    let added = items.len() as u64;
+    vm.check_length(length - removed + added)?;
+
+    let result = vm.result_array(removed)?;
+    for index in 0..removed {
+        if let Some(value) = vm.get_present(object, start + index)? {
+            vm.define_index(result, index, value);
+        }
+    }
+    let tail = start + removed..length;
+    if added < removed {
+        for index in tail {
+            let value = vm.get_present(object, index)?;
+            vm.put(object, index - removed + added, value)?;
+        }
+        for index in (length - removed + added..length).rev() {
+            vm.put(object, index, None)?;
+        }
+    } else if added > removed {
+        for index in tail.rev() {
+            let value = vm.get_present(object, index)?;
+            vm.put(object, index - removed + added, value)?;
+        }
+    }
+    for (item, index) in items.iter().zip(start..) {
+        vm.put(object, index, Some(*item))?;
+    }
+    vm.put_length(object, length - removed + added)?;
+    Ok(Value::from_cell(result))
+}
+
+fn concat(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let result = vm.new_array(0);
+    let mut length = 0;
+    for item in std::iter::once(&Value::from_cell(object)).chain(args) {
+        match item.downcast::<Object>().filter(|o| o.is_array()) {
+            Some(array) => {
+                let count = vm.length_of(array)?;
+                vm.check_length(length + count)?;
+                for index in 0..count {
+                    if let Some(value) = vm.get_present(array, index)? {
+                        vm.define_index(result, length + index, value);
+                    }
+                }
+                length += count;
+            }
+            None => {
+                vm.define_index(result, length, *item);
+                length += 1;
+            }
+        }
+    }
+    // Holes at the end count as well.
+    vm.put_length(result, length)?;
+    Ok(Value::from_cell(result))
+}
+
+fn reverse(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let length = vm.length_of(object)?;
+    for low in 0..length / 2 {
+        let high = length - 1 - low;
+        let low_value = vm.get_present(object, low)?;
+        let high_value = vm.get_present(object, high)?;
+        if low_value.is_some() || high_value.is_some() {
+            vm.put(object, low, high_value)?;
+            vm.put(object, high, low_value)?;
+        }
+    }
+    Ok(Value::from_cell(object))
+}
+
+fn fill(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let length = vm.length_of(object)?;
+    let start = vm.to_position(arg(args, 1), length, 0)?;
+    let end = vm.to_position(arg(args, 2), length, length)?;
+    for index in start..end {
+        vm.put(object, index, Some(arg(args, 0)))?;
+    }
+    Ok(Value::from_cell(object))
+}
+
+/// <https://tc39.es/ecma262/#sec-array.prototype.sort>
+fn sort(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let compare = arg(args, 0);
+    if !compare.is_undefined() {
+        vm.check_callable(compare)?;
+    }
+    let object = vm.to_object(this)?;
+    let length = vm.length_of(object)?;
+    // `undefined` sorts after everything else, and holes after that.
+    let values = RootedVec::new(vm);
+    let mut undefined = 0;
+    for index in 0..length {
+        match vm.get_present(object, index)? {
+            Some(value) if value.is_undefined() => undefined += 1,
+            Some(value) => values.push(value),
+            None => {}
+        }
+    }
+    let order = sorted_order(vm, values, compare)?;
+    let mut index = 0;
+    for position in order {
+        vm.put(object, index, Some(values.get(position)))?;
+        index += 1;
+    }
+    for _ in 0..undefined {
+        vm.put(object, index, Some(Value::UNDEFINED))?;
+        index += 1;
+    }
+    for hole in index..length {
+        vm.put(object, hole, None)?;
+    }
+    Ok(Value::from_cell(object))
+}
+
+/// Returns the positions of `values` in sorted order. This is a stable merge
+/// sort, since the one in the standard library cannot stop when `compare`
+/// throws.
+fn sorted_order(vm: &mut Vm, values: RootedVec, compare: Value) -> Result<Vec<usize>> {
+    let by_string = compare.is_undefined();
+    let strings = RootedVec::new(vm);
+    if by_string {
+        for i in 0..values.len() {
+            let mut units = Vec::new();
+            vm.append_string(values.get(i), &mut units)?;
+            strings.push(vm.new_string(units));
+        }
+    }
+    let is_greater = |vm: &mut Vm, a: usize, b: usize| -> Result<bool> {
+        if by_string {
+            let units = |i| strings.get(i).downcast::<crate::cells::JsString>();
+            let (a, b) = (units(a), units(b));
+            let (a, b) = (a.expect("a string"), b.expect("a string"));
+            return Ok(a.units() > b.units());
+        }
+        let args = RootedVec::new(vm);
+        args.extend(&[values.get(a), values.get(b)]);
+        let result = vm.call(compare, Value::UNDEFINED, &args.values())?;
+        Ok(vm.to_number(result)? > 0.0)
+    };
+
+    let mut order: Vec<usize> = (0..values.len()).collect();
+    let mut merged = Vec::with_capacity(order.len());
+    let mut width = 1;
+    while width < order.len() {
+        merged.clear();
+        for pair in order.chunks(width * 2) {
+            let (mut left, mut right) = pair.split_at(width.min(pair.len()));
+            while let ([a, left_rest @ ..], [b, right_rest @ ..]) = (left, right) {
+                if is_greater(vm, *a, *b)? {
+                    merged.push(*b);
+                    right = right_rest;
+                } else {
+                    merged.push(*a);
+                    left = left_rest;
+                }
+            }
+            merged.extend_from_slice(left);
+            merged.extend_from_slice(right);
+        }
+        std::mem::swap(&mut order, &mut merged);
+        width *= 2;
+    }
+    Ok(order)
+}
+
+// Searching
+
+fn index_of(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let length = vm.length_of(object)?;
+    let start = vm.to_position(arg(args, 1), length, 0)?;
+    for index in start..length {
+        if let Some(value) = vm.get_present(object, index)?
+            && strict_equals(value, arg(args, 0))
+        {
+            return Ok(number(index));
+        }
+    }
+    Ok(Value::from_i32(-1))
+}
+
+fn last_index_of(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let length = vm.length_of(object)?;
+    // Unlike elsewhere, passing `undefined` is not the same as passing nothing.
+    let end = match args.get(1) {
+        Some(from) => {
+            let from = vm.to_integer(*from)?;
+            let from = if from < 0.0 {
+                length as f64 + from
+            } else {
+                from
+            };
+            (from + 1.0).clamp(0.0, length as f64) as u64
+        }
+        None => length,
+    };
+    for index in (0..end).rev() {
+        if let Some(value) = vm.get_present(object, index)?
+            && strict_equals(value, arg(args, 0))
+        {
+            return Ok(number(index));
+        }
+    }
+    Ok(Value::from_i32(-1))
+}
+
+fn includes(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let length = vm.length_of(object)?;
+    let start = vm.to_position(arg(args, 1), length, 0)?;
+    let wanted = arg(args, 0);
+    for index in start..length {
+        let value = vm.get_index(object, index)?;
+        // Finds NaN, and does not tell the zeros apart.
+        if strict_equals(value, wanted) || same_value(value, wanted) {
+            return Ok(Value::TRUE);
+        }
+    }
+    Ok(Value::FALSE)
+}
+
+// Methods that call a function for each element
+
+/// Calls the first argument of a method with an element, its index and the
+/// object.
+struct Callback {
+    object: Gc<Object>,
+    length: u64,
+    function: Value,
+    this: Value,
+}
+
+impl Callback {
+    fn new(vm: &mut Vm, this: Value, args: &[Value]) -> Result<Self> {
+        let object = vm.to_object(this)?;
+        let length = vm.length_of(object)?;
+        Ok(Self {
+            object,
+            length,
+            function: vm.check_callable(arg(args, 0))?,
+            this: arg(args, 1),
+        })
+    }
+
+    fn call(&self, vm: &mut Vm, value: Value, index: u64) -> Result {
+        let args = [value, number(index), Value::from_cell(self.object)];
+        vm.call(self.function, self.this, &args)
+    }
+
+    /// Calls `visit` with the value and result for each element that is not a
+    /// hole, until that returns `true`. Returns whether it did.
+    fn visit(
+        &self,
+        vm: &mut Vm,
+        mut visit: impl FnMut(&mut Vm, u64, Value, Value) -> bool,
+    ) -> Result<bool> {
+        for index in 0..self.length {
+            if let Some(value) = vm.get_present(self.object, index)? {
+                let result = self.call(vm, value, index)?;
+                if visit(vm, index, value, result) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Returns the first element, holes included, that the function accepts.
+    fn search(
+        &self,
+        vm: &mut Vm,
+        indices: impl Iterator<Item = u64>,
+    ) -> Result<Option<(u64, Value)>> {
+        for index in indices {
+            let value = vm.get_index(self.object, index)?;
+            if to_boolean(self.call(vm, value, index)?) {
+                return Ok(Some((index, value)));
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn for_each(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    Callback::new(vm, this, args)?.visit(vm, |_, _, _, _| false)?;
+    Ok(Value::UNDEFINED)
+}
+
+fn map(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let callback = Callback::new(vm, this, args)?;
+    let array = vm.result_array(callback.length)?;
+    callback.visit(vm, |vm, index, _, result| {
+        vm.define_index(array, index, result);
+        false
+    })?;
+    Ok(Value::from_cell(array))
+}
+
+fn filter(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let callback = Callback::new(vm, this, args)?;
+    let array = vm.new_array(0);
+    let mut next = 0;
+    callback.visit(vm, |vm, _, value, result| {
+        if to_boolean(result) {
+            vm.define_index(array, next, value);
+            next += 1;
+        }
+        false
+    })?;
+    Ok(Value::from_cell(array))
+}
+
+fn some(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let callback = Callback::new(vm, this, args)?;
+    let found = callback.visit(vm, |_, _, _, result| to_boolean(result))?;
+    Ok(Value::from_bool(found))
+}
+
+fn every(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let callback = Callback::new(vm, this, args)?;
+    let failed = callback.visit(vm, |_, _, _, result| !to_boolean(result))?;
+    Ok(Value::from_bool(!failed))
+}
+
+fn find(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let callback = Callback::new(vm, this, args)?;
+    let found = callback.search(vm, 0..callback.length)?;
+    Ok(found.map_or(Value::UNDEFINED, |(_, value)| value))
+}
+
+fn find_index(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let callback = Callback::new(vm, this, args)?;
+    let found = callback.search(vm, 0..callback.length)?;
+    Ok(found.map_or(Value::from_i32(-1), |(index, _)| number(index)))
+}
+
+fn find_last(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let callback = Callback::new(vm, this, args)?;
+    let found = callback.search(vm, (0..callback.length).rev())?;
+    Ok(found.map_or(Value::UNDEFINED, |(_, value)| value))
+}
+
+fn find_last_index(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let callback = Callback::new(vm, this, args)?;
+    let found = callback.search(vm, (0..callback.length).rev())?;
+    Ok(found.map_or(Value::from_i32(-1), |(index, _)| number(index)))
+}
+
+fn reduce(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let callback = Callback::new(vm, this, args)?;
+    fold(vm, &callback, args, 0..callback.length)
+}
+
+fn reduce_right(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let callback = Callback::new(vm, this, args)?;
+    fold(vm, &callback, args, (0..callback.length).rev())
+}
+
+fn fold(
+    vm: &mut Vm,
+    callback: &Callback,
+    args: &[Value],
+    indices: impl Iterator<Item = u64>,
+) -> Result {
+    let object = callback.object;
+    let mut result = args.get(1).copied();
+    for index in indices {
+        let Some(value) = vm.get_present(object, index)? else {
+            continue;
+        };
+        result = Some(match result {
+            Some(previous) => {
+                let args = [previous, value, number(index), Value::from_cell(object)];
+                vm.call(callback.function, Value::UNDEFINED, &args)?
+            }
+            None => value,
+        });
+    }
+    result.ok_or_else(|| {
+        let message = "cannot reduce an empty array without an initial value";
+        vm.throw(ErrorKind::TypeError, message)
+    })
+}
+
+// Conversion
+
+fn join(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    // Engines agree on this for an array inside itself, although the spec would
+    // recurse forever.
+    if vm.joining.contains(&object) {
+        return Ok(vm.new_string([]));
+    }
+    vm.joining.push(object);
+    let result = join_elements(vm, object, arg(args, 0));
+    vm.joining.pop();
+    result
+}
+
+fn join_elements(vm: &mut Vm, object: Gc<Object>, separator: Value) -> Result {
+    let length = vm.length_of(object)?;
+    let mut separator_units = vec![u16::from(b',')];
+    if !separator.is_undefined() {
+        separator_units.clear();
+        vm.append_string(separator, &mut separator_units)?;
+    }
+    let mut units = Vec::new();
+    for index in 0..length {
+        if index > 0 {
+            units.extend_from_slice(&separator_units);
+        }
+        let value = vm.get_index(object, index)?;
+        if !is_nullish(value) {
+            vm.append_string(value, &mut units)?;
+        }
+        vm.check_string_length(units.len())?;
+    }
+    Ok(vm.new_string(units))
+}
+
+/// <https://tc39.es/ecma262/#sec-array.prototype.tostring>
+fn to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let key = vm.key_from_str("join");
+    let method = vm.get(object, key)?;
+    if is_callable(method) {
+        return vm.call(method, Value::from_cell(object), &[]);
+    }
+    crate::builtins::object_to_string(vm, Value::from_cell(object), &[])
+}
