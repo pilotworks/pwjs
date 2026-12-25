@@ -3,17 +3,23 @@
 use std::fmt::{self, Display, Formatter, Write};
 
 use crate::ast::*;
+use crate::stack;
+
+/// Stands for what is nested too deeply to print.
+const TOO_DEEP: &str = "…";
 
 /// Writes one top-level statement per line. Parentheses are not shown.
 impl Display for Program<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        for (i, stmt) in self.body.iter().enumerate() {
-            if i > 0 {
-                f.write_char('\n')?;
+        stack::enter(|| {
+            for (i, stmt) in self.body.iter().enumerate() {
+                if i > 0 {
+                    f.write_char('\n')?;
+                }
+                stmt.fmt(f)?;
             }
-            stmt.fmt(f)?;
-        }
-        Ok(())
+            Ok(())
+        })
     }
 }
 
@@ -95,6 +101,9 @@ impl Display for ExportDecl<'_> {
 
 impl Display for Stmt<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if stack::is_exhausted() {
+            return f.write_str(TOO_DEEP);
+        }
         match self.kind {
             StmtKind::Empty => f.write_str("(empty)"),
             StmtKind::Debugger => f.write_str("(debugger)"),
@@ -300,6 +309,9 @@ impl Display for ClassKey<'_> {
 
 impl Display for Expr<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if stack::is_exhausted() {
+            return f.write_str(TOO_DEEP);
+        }
         // Left-nested chains can be arbitrarily long, so open them in a loop and
         // close them on the way back.
         let mut chain = Vec::new();
@@ -490,6 +502,9 @@ impl Display for Target<'_> {
 
 impl Display for Pattern<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if stack::is_exhausted() {
+            return f.write_str(TOO_DEEP);
+        }
         match self {
             Self::Ident(name) => name.fmt(f),
             Self::Member(member) => Target::Member(*member).fmt(f),
