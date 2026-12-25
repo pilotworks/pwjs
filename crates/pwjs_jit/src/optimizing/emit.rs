@@ -756,6 +756,9 @@ impl Emitter<'_> {
                     Intrinsic::Floor => self.asm.round_down(dst, x),
                     Intrinsic::Sqrt => self.asm.fsqrt(dst, x),
                     Intrinsic::Trunc => self.asm.round_to_zero(dst, x),
+                    Intrinsic::ArrayPush | Intrinsic::CharCodeAt => {
+                        unreachable!("these are operations of their own")
+                    }
                     Intrinsic::Max | Intrinsic::Min => {
                         let y = self.float(args[1], Float(1));
                         if intrinsic == Intrinsic::Max {
@@ -923,8 +926,126 @@ impl Emitter<'_> {
                 self.set_unless_empty(id);
             }
             Op::SetElement => {
-                self.call(id, helpers.set_element as usize, 0, &args, &[]);
+                self.call(id, helpers.set_element as usize, 1, &args, &[]);
                 self.exit_if_empty(id);
+            }
+            Op::CheckDense => {
+                let exit = self.exit(id);
+                let value = self.reg(args[0], Reg(10));
+                if !self.is_object(args[0]) {
+                    self.unless_object(value, exit);
+                }
+                self.asm.load8(Reg(9), value, helpers.elements_tag);
+                self.asm.cmp(Reg(9), ZERO);
+                self.asm.jump_if(Cond::Ne, exit);
+                // Lengths are ints from here on.
+                self.asm.load(Reg(9), value, helpers.elements_length);
+                self.asm.shr_imm(Reg(9), Reg(9), 31);
+                self.asm.cmp(Reg(9), ZERO);
+                self.asm.jump_if(Cond::Ne, exit);
+            }
+            Op::CheckArray => {
+                let exit = self.exit(id);
+                let value = self.reg(args[0], Reg(10));
+                if !self.is_object(args[0]) {
+                    self.unless_object(value, exit);
+                }
+                self.asm.load8(Reg(9), value, helpers.object_tag);
+                self.check_equal(Reg(9), helpers.array_tag.into(), exit);
+            }
+            Op::ElementsStart | Op::ElementsLength => {
+                let offset = if op == Op::ElementsStart {
+                    helpers.elements_start
+                } else {
+                    helpers.elements_length
+                };
+                let object = self.reg(args[0], Reg(10));
+                let dst = self.target(id, Reg(9));
+                self.asm.load(dst, object, offset);
+                self.set(id, dst);
+            }
+            Op::CheckIndex => {
+                let exit = self.exit(id);
+                let (index, length) = (self.reg(args[0], Reg(9)), self.reg(args[1], Reg(10)));
+                self.asm.cmp32(index, length);
+                self.asm.jump_if(Cond::Hs, exit);
+            }
+            Op::LoadElement => {
+                let (start, index) = (self.reg(args[0], Reg(9)), self.reg(args[1], Reg(10)));
+                let dst = self.target(id, Reg(9));
+                self.asm.load_indexed(dst, start, index);
+                self.set(id, dst);
+            }
+            Op::StoreElement => {
+                let (start, index) = (self.reg(args[0], Reg(9)), self.reg(args[1], Reg(10)));
+                let value = self.reg(args[3], Reg(11));
+                self.asm.store_indexed(value, start, index);
+            }
+            Op::ArrayLength => {
+                let exit = self.exit(id);
+                let array = self.reg(args[0], Reg(10));
+                self.asm.load32(Reg(9), array, helpers.array_length);
+                self.asm.cmp32(Reg(9), ZERO);
+                self.asm.jump_if(Cond::Lt, exit);
+                self.set(id, Reg(9));
+            }
+            Op::PushElement => {
+                self.call(id, helpers.push_element as usize, 1, &args, &[]);
+                self.set_unless_empty(id);
+            }
+            Op::CharCodeAt => {
+                self.call(id, helpers.char_code_at as usize, 0, &args, &[]);
+                self.set_unless_empty(id);
+            }
+            Op::NewArray(length) => {
+                self.call(id, helpers.new_array as usize, 1, &[], &[length.into()]);
+                self.set(id, Reg(9));
+            }
+            Op::DefineElement(index) => {
+                let helper = helpers.define_element as usize;
+                self.call(id, helper, 1, &args, &[index.into()]);
+            }
+            Op::AppendElement => {
+                self.call(id, helpers.append_element as usize, 1, &args, &[]);
+                self.exit_if_empty(id);
+            }
+            Op::GetArrayIterator => {
+                self.call(id, helpers.get_array_iterator as usize, 1, &args, &[]);
+                self.set_unless_empty(id);
+            }
+            Op::StepArray => {
+                self.call(id, helpers.step_array as usize, 1, &args, &[]);
+                self.exit_if_empty(id);
+                self.set(id, Reg(10));
+            }
+            Op::CloseArrayIterator => {
+                self.call(id, helpers.close_array_iterator as usize, 1, &args, &[]);
+                self.exit_if_empty(id);
+            }
+            Op::NewClosure(code) => {
+                let helper = helpers.new_closure as usize;
+                self.call(id, helper, 1, &args, &[code as u64]);
+                self.set(id, Reg(9));
+            }
+            Op::NewEnv(count) => {
+                let helper = helpers.new_environment as usize;
+                self.call(id, helper, 1, &args, &[count.into()]);
+                self.set(id, Reg(9));
+            }
+            Op::CopyEnv => {
+                self.call(id, helpers.copy_environment as usize, 1, &args, &[]);
+                self.set(id, Reg(9));
+            }
+            Op::CheckExact => {
+                let exit = self.exit(id);
+                let value = self.float(args[0], Float(0));
+                self.asm.float_to_int32(Reg(13), value);
+                self.asm.int32_to_float(Float(2), Reg(13));
+                self.asm.from_float_bits(Reg(9), value);
+                self.asm.from_float_bits(Reg(10), Float(2));
+                self.asm.cmp(Reg(9), Reg(10));
+                self.asm.jump_if(Cond::Ne, exit);
+                self.set(id, Reg(13));
             }
             Op::GetNamed(ic) => self.get_named(id, args[0], ic),
             Op::SetNamed(ic) => self.set_named(id, &args, ic),

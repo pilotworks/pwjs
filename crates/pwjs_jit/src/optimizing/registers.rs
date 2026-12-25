@@ -51,6 +51,17 @@ pub fn calls(op: Op) -> Calls {
         | Op::SetNamed(_)
         | Op::GetElement
         | Op::SetElement
+        | Op::PushElement
+        | Op::CharCodeAt
+        | Op::NewArray(_)
+        | Op::DefineElement(_)
+        | Op::AppendElement
+        | Op::GetArrayIterator
+        | Op::StepArray
+        | Op::CloseArrayIterator
+        | Op::NewClosure(_)
+        | Op::NewEnv(_)
+        | Op::CopyEnv
         | Op::OuterEnv(_)
         | Op::LoadGlobal(_)
         | Op::StoreGlobal(_)

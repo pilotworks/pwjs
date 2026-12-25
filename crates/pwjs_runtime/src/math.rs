@@ -4,7 +4,6 @@ use crate::builtins::{Builtin, Result, arg};
 use crate::convert::f64_to_int32;
 use crate::error::ErrorKind;
 use crate::jit::Intrinsic;
-use crate::object::{Object, ObjectKind};
 use crate::operators::exponentiate;
 use crate::property::Attributes;
 use crate::value::Value;
@@ -99,12 +98,7 @@ impl Vm {
             ("sqrt", Intrinsic::Sqrt),
             ("trunc", Intrinsic::Trunc),
         ] {
-            let key = self.key_from_str(name);
-            let method = self.own_property(math, key).expect("just defined").value;
-            let method = method.downcast::<Object>().expect("that is a function");
-            if let ObjectKind::Native(native) = &method.kind {
-                native.intrinsic.set(Some(intrinsic));
-            }
+            self.mark_intrinsic(math, name, intrinsic);
         }
         let key = self.key_from_str("Math");
         let value = Value::from_cell(math);

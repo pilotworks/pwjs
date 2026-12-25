@@ -52,6 +52,8 @@ pub enum Op {
     DoubleOf,
     CheckInt,
     CheckNumber,
+    /// The double is an int, and not -0.
+    CheckExact,
     IntToDouble,
     /// Like `| 0`.
     Truncate,
@@ -135,7 +137,40 @@ pub enum Op {
     GetElement,
     SetElement,
 
+    // Arrays and other objects with elements
+    /// The value is an object with dense elements.
+    CheckDense,
+    /// The value is an array.
+    CheckArray,
+    /// The address of the elements, and their number with holes.
+    ElementsStart,
+    ElementsLength,
+    /// The first argument is less than the second one, and not negative.
+    CheckIndex,
+    /// Start, index and object. Gives `empty` for a hole.
+    LoadElement,
+    /// Start, index, object and value.
+    StoreElement,
+    /// The `length` of an array.
+    ArrayLength,
+    /// Returns the new length.
+    PushElement,
+    CharCodeAt,
+    NewArray(u32),
+    DefineElement(u32),
+    AppendElement,
+    /// Gets the iterable, and gives the iterator.
+    GetArrayIterator,
+    /// Gets the iterator and its `next`, and gives `empty` at the end.
+    StepArray,
+    /// Gets the iterator, and whether it is done.
+    CloseArrayIterator,
+
     // Variables
+    /// Gets the environment. The number is where the pointer to the code is.
+    NewClosure(usize),
+    NewEnv(u32),
+    CopyEnv,
     /// The environment of a function, or one further out.
     OuterEnv(u16),
     LoadEnv(u16),
@@ -162,6 +197,11 @@ impl Op {
             | Self::DefineNamed { .. }
             | Self::SetNamed(_)
             | Self::SetElement
+            | Self::CheckIndex
+            | Self::StoreElement
+            | Self::DefineElement(_)
+            | Self::AppendElement
+            | Self::CloseArrayIterator
             | Self::StoreEnv(_)
             | Self::StoreGlobal(_)
             | Self::CheckInterrupt
@@ -169,6 +209,9 @@ impl Op {
             Self::Int(_)
             | Self::IntOf
             | Self::CheckInt
+            | Self::CheckExact
+            | Self::ElementsLength
+            | Self::ArrayLength
             | Self::Truncate
             | Self::AddInt
             | Self::SubInt
@@ -199,7 +242,7 @@ impl Op {
             | Self::StrictEquals
             | Self::IsTrue
             | Self::Not => Repr::Bool,
-            Self::Slots => Repr::Address,
+            Self::Slots | Self::ElementsStart => Repr::Address,
             _ => Repr::Any,
         }
     }
@@ -213,6 +256,8 @@ impl Op {
                 | Self::CheckCode(_)
                 | Self::CheckNotEmpty
                 | Self::CheckGrows
+                | Self::CheckDense
+                | Self::CheckArray
                 | Self::AddProperty { .. }
         )
     }
@@ -226,6 +271,11 @@ impl Op {
                 | Self::CheckCode(_)
                 | Self::CheckGrows
                 | Self::AddProperty { .. }
+                | Self::CheckDense
+                | Self::CheckArray
+                | Self::NewArray(_)
+                | Self::NewClosure(_)
+                | Self::GetArrayIterator
                 | Self::NewObject(_)
                 | Self::ObjectOr
         )
@@ -241,6 +291,17 @@ impl Op {
                 | Self::DefineNamed { .. }
                 | Self::SetNamed(_)
                 | Self::SetElement
+                | Self::StoreElement
+                | Self::PushElement
+                | Self::NewArray(_)
+                | Self::DefineElement(_)
+                | Self::AppendElement
+                | Self::GetArrayIterator
+                | Self::StepArray
+                | Self::CloseArrayIterator
+                | Self::NewClosure(_)
+                | Self::NewEnv(_)
+                | Self::CopyEnv
                 | Self::StoreEnv(_)
                 | Self::StoreGlobal(_)
                 | Self::AddStrings

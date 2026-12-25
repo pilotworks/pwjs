@@ -29,6 +29,7 @@ macro_rules! scripts {
 }
 
 scripts! {
+    arrays,
     calls,
     inline_caches,
     inlining,

@@ -53,6 +53,9 @@ pub enum Step {
     CallNative,
     /// Do what this function of the engine would, which is given as a value.
     Intrinsic { function: u64, intrinsic: Intrinsic },
+    /// Nothing that this compiler can do. That is fine if no code gets there, such as in the
+    /// handler of an exception.
+    Unsupported,
     /// Leave the loop. This never happened before, or it ends the loop anyway.
     Leave { is_expected: bool },
 }
@@ -151,6 +154,17 @@ pub fn is_supported(i: &Instruction) -> bool {
             | Op::LoadOuterEnv
             | Op::NewObject
             | Op::DefineNamed
+            | Op::LoadCallee
+            | Op::NewArray
+            | Op::DefineElement
+            | Op::ArrayPush
+            | Op::ArrayHole
+            | Op::GetIterator
+            | Op::IteratorNext
+            | Op::IteratorClose
+            | Op::NewClosure
+            | Op::NewEnv
+            | Op::CopyEnv
     )
 }
 
@@ -189,7 +203,11 @@ impl<'a> Program<'a> {
             .collect();
         program.types = vec![None; program.nodes.len()];
         program.infer();
-        Some(program)
+        let is_reached = program.types.iter().map(Option::is_some);
+        let is_possible = is_reached
+            .zip(&program.nodes)
+            .all(|(is_reached, node)| !is_reached || node.step != Step::Unsupported);
+        is_possible.then_some(program)
     }
 
     /// Adds the instructions between two positions, with those of the functions they call.
@@ -219,7 +237,10 @@ impl<'a> Program<'a> {
                         Intrinsic::Max | Intrinsic::Min => 2,
                         _ => 1,
                     };
-                    if i.words[0] == wanted {
+                    // These two are methods.
+                    let needs_this =
+                        matches!(intrinsic, Intrinsic::ArrayPush | Intrinsic::CharCodeAt);
+                    if i.words[0] == wanted && (!needs_this || i.op == Op::CallMethod) {
                         Step::Intrinsic {
                             function,
                             intrinsic,
@@ -242,9 +263,8 @@ impl<'a> Program<'a> {
                     Step::Leave { is_expected: true }
                 }
                 (Op::Return | Op::ReturnUndefined, _) => Step::Return,
-                (Op::Loop, _) if function != 0 => return None,
                 _ if is_supported(&i) => Step::Normal,
-                _ => return None,
+                _ => Step::Unsupported,
             };
             self.nodes.push(Node { i, function, step });
             if self.nodes.len() > MAX_INSTRUCTIONS {
@@ -363,7 +383,7 @@ impl<'a> Program<'a> {
     /// Whether an instruction decides which one comes next.
     pub fn ends_block(&self, node: &Node) -> bool {
         match node.step {
-            Step::Return | Step::Leave { .. } => true,
+            Step::Return | Step::Leave { .. } | Step::Unsupported => true,
             Step::Normal => matches!(
                 node.i.op,
                 Op::Jump
@@ -373,6 +393,7 @@ impl<'a> Program<'a> {
                     | Op::JumpIfNullish
                     | Op::JumpIfNotNullish
                     | Op::JumpIfNotUndefined
+                    | Op::IteratorNext
             ),
             _ => false,
         }
@@ -384,7 +405,7 @@ impl<'a> Program<'a> {
         let target = || self.index.get(&(node.function, node.i.words[0])).copied();
         let next = Some(at + 1).filter(|next| *next < self.nodes.len());
         match node.step {
-            Step::Leave { .. } => [None, None],
+            Step::Leave { .. } | Step::Unsupported => [None, None],
             Step::Return => [Some(self.way_back(node.function)), None],
             Step::Normal if matches!(node.i.op, Op::Jump | Op::Loop) => [target(), None],
             _ if self.ends_block(node) => [target(), next],
@@ -398,13 +419,16 @@ impl<'a> Program<'a> {
         let [a, b, c] = i.narrow.map(usize::from);
         match node.step {
             Step::Normal => {}
-            Step::Nothing | Step::Leave { .. } => return,
+            Step::Nothing | Step::Leave { .. } | Step::Unsupported => return,
             Step::CallNative => {
                 types[a] = Type::Any;
                 return;
             }
-            Step::Intrinsic { .. } => {
-                types[a] = Type::Double;
+            Step::Intrinsic { intrinsic, .. } => {
+                types[a] = match intrinsic {
+                    Intrinsic::ArrayPush | Intrinsic::CharCodeAt => Type::Any,
+                    _ => Type::Double,
+                };
                 return;
             }
             Step::Enter { callee, .. } => {
@@ -425,6 +449,13 @@ impl<'a> Program<'a> {
                 types[usize::from(self.result_of(node.function))] = result;
                 return;
             }
+        }
+        if i.op == Op::GetIterator {
+            types[a..a + 3].fill(Type::Any);
+        }
+        if i.op == Op::IteratorNext {
+            types[a] = Type::Any;
+            types[b + 2] = Type::Any;
         }
         let Some(dst) = super::live::written(i) else {
             return;

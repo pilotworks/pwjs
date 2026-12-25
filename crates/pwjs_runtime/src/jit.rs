@@ -19,12 +19,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use pwjs_bytecode::Handler;
 use pwjs_gc::{AnyGc, Gc, Heap};
 
+use crate::buffers::Raw;
 use crate::cells::{Environment, JsString};
 use crate::code::{Code, JitState};
 use crate::convert::to_boolean;
+use crate::elements::ElementsCell;
 use crate::error::Throw;
 use crate::ic::{CallIc, PropertyIc};
-use crate::object::{Function, Object, ObjectKind, use_inline_slots};
+use crate::object::{ArrayLength, Function, Object, ObjectKind, use_inline_slots};
 use crate::operators::{MAX_STRING_LENGTH, is_nullish, strict_equals};
 use crate::property::{Attributes, PropertyKey};
 use crate::slots::Slots;
@@ -54,6 +56,8 @@ pub struct Request<'a> {
     pub handlers: &'a [Handler],
     /// How many parameters `arguments` can still get from their registers.
     pub used_params: u32,
+    /// The address of the pointer to the code of the first nested function.
+    pub closures: usize,
 }
 
 pub struct CompiledCode {
@@ -156,7 +160,7 @@ pub struct Class {
     pub instances: u64,
 }
 
-/// The functions of `Math` that take an instruction or two.
+/// The functions of the engine that machine code can do by itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Intrinsic {
     Abs,
@@ -166,6 +170,8 @@ pub enum Intrinsic {
     Min,
     Sqrt,
     Trunc,
+    ArrayPush,
+    CharCodeAt,
 }
 
 /// Where a property has always been so far. Structures are addresses, and `holder` is a value.
@@ -173,6 +179,8 @@ pub enum Intrinsic {
 pub enum Property {
     /// There is no single answer.
     Unknown,
+    /// The `length` of an array.
+    ArrayLength,
     Own {
         structure: u64,
         slot: u32,
@@ -218,6 +226,8 @@ pub struct LoopRequest<'a> {
     pub failed: &'a [(usize, Failure)],
     /// The address of the structure of new objects from literals.
     pub object_structure: u64,
+    /// The `next` method of array iterators, as a value.
+    pub array_iterator_next: u64,
     /// For testing: leave the loop at the instruction with this index, counted from the start
     /// of the loop and starting over after the last one, as if a guess was wrong there.
     pub give_up_at: Option<usize>,
@@ -366,7 +376,35 @@ pub struct Helpers {
     /// Compares like `==`. Returns `empty` if that could run JS.
     pub loosely_equals: unsafe extern "C" fn(*mut Vm, Value, Value) -> Value,
     pub get_element: extern "C" fn(Value, Value) -> Value,
-    pub set_element: extern "C" fn(Value, Value, Value) -> u64,
+    /// Can also append to an array.
+    pub set_element: unsafe extern "C" fn(*mut Vm, Value, Value, Value) -> u64,
+    /// Where an object has the tag of its elements, which is 0 if they are dense, their
+    /// address and their number.
+    pub elements_tag: usize,
+    pub elements_start: usize,
+    pub elements_length: usize,
+    /// The tag of arrays, see `object_tag`, and where they have their `length`.
+    pub array_tag: u8,
+    pub array_length: usize,
+    /// Appends a value. Returns the new length, or `empty`.
+    pub push_element: unsafe extern "C" fn(*mut Vm, Value, Value) -> Value,
+    pub char_code_at: extern "C" fn(Value, Value) -> Value,
+    /// These two are for array literals. `define_element` gets the index, and
+    /// `append_element` adds a hole for `empty`, and returns 0 if there are too many.
+    pub new_array: unsafe extern "C" fn(*mut Vm, u64) -> Value,
+    pub define_element: unsafe extern "C" fn(*mut Vm, Value, Value, u64),
+    pub append_element: unsafe extern "C" fn(*mut Vm, Value, Value) -> u64,
+    /// Gets the environment, and where the pointer to the code is.
+    pub new_closure: unsafe extern "C" fn(*mut Vm, Value, *const usize) -> Value,
+    pub copy_environment: unsafe extern "C" fn(*mut Vm, Value) -> Value,
+    /// Creates the iterator for an array, or returns `empty` if something is different from
+    /// usual.
+    pub get_array_iterator: unsafe extern "C" fn(*mut Vm, Value) -> Value,
+    /// Gets an array iterator and its `next`. The value is `empty` at the end.
+    pub step_array: unsafe extern "C" fn(*mut Vm, Value, Value) -> CallResult,
+    /// Gets an iterator, and whether it is done. Returns 0 if closing it takes more than
+    /// nothing.
+    pub close_array_iterator: unsafe extern "C" fn(*mut Vm, Value, Value) -> u64,
     pub get_named: unsafe extern "C" fn(Value, *const PropertyIc, *const Vm) -> Value,
     pub set_named: unsafe extern "C" fn(Value, *const PropertyIc, Value, *mut Vm) -> u64,
     pub get_outer: extern "C" fn(Value, u64, u64) -> Value,
@@ -374,6 +412,8 @@ pub struct Helpers {
     pub set_global: unsafe extern "C" fn(*mut Vm, u64, Value) -> u64,
     pub get_global: unsafe extern "C" fn(*const Vm, u64) -> Value,
 }
+
+const ELEMENTS: usize = Gc::<Object>::VALUE_OFFSET + offset_of!(Object, elements);
 
 pub(crate) static HELPERS: Helpers = Helpers {
     vm_stack_top: offset_of!(Vm, stack_top),
@@ -447,6 +487,24 @@ pub(crate) static HELPERS: Helpers = Helpers {
     loosely_equals,
     get_element,
     set_element,
+    elements_tag: ELEMENTS + ElementsCell::TAG,
+    elements_start: ELEMENTS + ElementsCell::START,
+    elements_length: ELEMENTS + ElementsCell::LENGTH,
+    array_tag: ObjectKind::ARRAY,
+    array_length: Gc::<Object>::VALUE_OFFSET
+        + offset_of!(Object, kind)
+        + ObjectKind::CONTENTS
+        + offset_of!(ArrayLength, value),
+    push_element,
+    char_code_at,
+    new_array,
+    define_element,
+    append_element,
+    new_closure,
+    copy_environment,
+    get_array_iterator,
+    step_array,
+    close_array_iterator,
     get_named,
     set_named,
     get_outer,
@@ -484,17 +542,155 @@ fn index_of(key: Value) -> Option<u32> {
 extern "C" fn get_element(base: Value, key: Value) -> Value {
     let element = || {
         let object = base.downcast::<Object>()?;
-        let elements = object.elements.borrow();
-        elements.dense(index_of(key)?)
+        let index = index_of(key)?;
+        if let ObjectKind::TypedArray(array) = &object.kind {
+            // The others need a new cell.
+            return match array.get(index as usize)? {
+                Raw::Number(number) => Some(Value::from_f64(number)),
+                _ => None,
+            };
+        }
+        object.elements.borrow().dense(index)
     };
     element().unwrap_or(Value::EMPTY)
 }
 
-extern "C" fn set_element(base: Value, key: Value, value: Value) -> u64 {
+/// # Safety
+///
+/// `vm` must be valid.
+unsafe extern "C" fn set_element(vm: *mut Vm, base: Value, key: Value, value: Value) -> u64 {
     let (Some(object), Some(index)) = (base.downcast::<Object>(), index_of(key)) else {
         return 0;
     };
-    object.elements_mut().replace_dense(index, value).into()
+    if let ObjectKind::TypedArray(array) = &object.kind {
+        let Some(number) = value.as_f64().filter(|_| !array.kind.is_bigint()) else {
+            return 0;
+        };
+        array.set(index as usize, Raw::Number(number));
+        return 1;
+    }
+    if object.elements_mut().replace_dense(index, value) {
+        return 1;
+    }
+    // SAFETY: as in `call`.
+    let vm = unsafe { &mut *vm };
+    vm.append_quietly(object, Some(index), value)
+        .is_some()
+        .into()
+}
+
+/// # Safety
+///
+/// `vm` must be valid.
+unsafe extern "C" fn push_element(vm: *mut Vm, array: Value, value: Value) -> Value {
+    // SAFETY: as in `call`.
+    let vm = unsafe { &mut *vm };
+    let array = array.downcast();
+    let length = array.and_then(|array| vm.append_quietly(array, None, value));
+    length.map_or(Value::EMPTY, |length| Value::from_i32(length as i32))
+}
+
+extern "C" fn char_code_at(string: Value, index: Value) -> Value {
+    let (Some(string), Some(index)) = (string.downcast::<JsString>(), index.as_i32()) else {
+        return Value::EMPTY;
+    };
+    let index = usize::try_from(index).unwrap_or(usize::MAX);
+    match string.units().get(index) {
+        Some(unit) => Value::from_i32((*unit).into()),
+        None => Value::from_f64(f64::NAN),
+    }
+}
+
+/// # Safety
+///
+/// `vm` must be valid.
+unsafe extern "C" fn new_array(vm: *mut Vm, length: u64) -> Value {
+    // SAFETY: as in `call`.
+    Value::from_cell(unsafe { &mut *vm }.new_array(length as u32))
+}
+
+/// # Safety
+///
+/// `vm` must be valid, and `array` from [`new_array`].
+unsafe extern "C" fn define_element(vm: *mut Vm, array: Value, value: Value, index: u64) {
+    // SAFETY: as in `call`.
+    let vm = unsafe { &mut *vm };
+    let array = array.downcast().expect("the register holds an array");
+    let key = PropertyKey::Index(index as u32);
+    vm.define(array, key, value, Attributes::DEFAULT);
+}
+
+/// # Safety
+///
+/// `vm` must be valid, and `array` from [`new_array`].
+unsafe extern "C" fn append_element(vm: *mut Vm, array: Value, value: Value) -> u64 {
+    // SAFETY: as in `call`.
+    let vm = unsafe { &mut *vm };
+    let array: Gc<Object> = array.downcast().expect("the register holds an array");
+    if let ObjectKind::Array(length) = &array.kind
+        && length.value.get() == u32::MAX
+    {
+        return 0;
+    }
+    let value = (!value.is_empty()).then_some(value);
+    vm.append_element(array, value).is_ok().into()
+}
+
+/// # Safety
+///
+/// `vm` and `code` must be valid.
+unsafe extern "C" fn new_closure(vm: *mut Vm, env: Value, code: *const usize) -> Value {
+    // SAFETY: as in `call`. `Request::closures` is the address of such pointers.
+    let (vm, code) = unsafe { (&mut *vm, *code.cast::<Gc<Code>>()) };
+    Value::from_cell(vm.new_function(code, env.downcast()))
+}
+
+/// # Safety
+///
+/// `vm` must be valid, and `env` an environment.
+unsafe extern "C" fn copy_environment(vm: *mut Vm, env: Value) -> Value {
+    // SAFETY: as in `call`.
+    let vm = unsafe { &mut *vm };
+    let env = env
+        .downcast::<Environment>()
+        .expect("the register holds one");
+    let copy = env.duplicate();
+    Value::from_cell(vm.alloc(copy))
+}
+
+/// # Safety
+///
+/// `vm` must be valid.
+unsafe extern "C" fn get_array_iterator(vm: *mut Vm, value: Value) -> Value {
+    // SAFETY: as in `call`.
+    let vm = unsafe { &mut *vm };
+    let array = value.downcast::<Object>();
+    let iterator = array.and_then(|array| vm.new_plain_array_iterator(array));
+    iterator.map_or(Value::EMPTY, Value::from_cell)
+}
+
+/// # Safety
+///
+/// `vm` must be valid.
+unsafe extern "C" fn step_array(vm: *mut Vm, iterator: Value, next: Value) -> CallResult {
+    // SAFETY: as in `call`.
+    let vm = unsafe { &mut *vm };
+    match vm.step_array_quietly(iterator, next) {
+        Some(value) => CallResult {
+            address: CallResult::DONE,
+            value: value.unwrap_or(Value::EMPTY).to_bits(),
+        },
+        None => CallResult::new(CallResult::EXIT),
+    }
+}
+
+/// # Safety
+///
+/// `vm` must be valid.
+unsafe extern "C" fn close_array_iterator(vm: *mut Vm, iterator: Value, done: Value) -> u64 {
+    // SAFETY: as in `call`.
+    let vm = unsafe { &mut *vm };
+    (done == Value::TRUE || vm.closes_quietly(iterator)).into()
 }
 
 /// # Safety

@@ -50,6 +50,8 @@ pub type Live = HashMap<u32, Set>;
 /// Returns the register that a known instruction does nothing but write to.
 pub fn written(i: &Instruction) -> Option<u16> {
     let is_known = super::nodes::is_supported(i) || super::nodes::is_call(i.op);
+    // These write to more registers, or not in every case.
+    let is_known = is_known && !matches!(i.op, Op::GetIterator | Op::IteratorNext);
     let has_dst = i.op.narrow_operands().first() == Some(&Operand::Dst);
     (is_known && has_dst).then_some(i.narrow[0])
 }

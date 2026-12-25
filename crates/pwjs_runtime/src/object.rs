@@ -1,7 +1,7 @@
 //! Objects and their internal methods:
 //! <https://tc39.es/ecma262/#sec-ordinary-and-exotic-objects-behaviours>
 
-use std::cell::{Cell, RefCell, RefMut};
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 use pwjs_gc::Gc;
@@ -14,7 +14,7 @@ use crate::code::Code;
 use crate::collections::{MapIterator, Table, WeakTable};
 use crate::convert::to_boolean;
 use crate::coroutines::Coroutine;
-use crate::elements::Elements;
+use crate::elements::{ElementsCell, ElementsMut};
 use crate::error::{ErrorKind, Throw};
 use crate::errors::ErrorData;
 use crate::iterator_helpers::IteratorHelper;
@@ -39,7 +39,7 @@ pub struct Object {
     pub(crate) structure: Cell<Gc<Structure>>,
     /// The values of the properties that the structure describes.
     pub(crate) slots: Slots,
-    pub(crate) elements: RefCell<Elements>,
+    pub(crate) elements: ElementsCell,
     pub(crate) is_extensible: Cell<bool>,
     /// The structure of objects that have this one as their prototype.
     pub(crate) structure_for_children: Cell<Option<Gc<Structure>>>,
@@ -61,7 +61,7 @@ pub(crate) enum ObjectKind {
     Bound(BoundFunction),
     Proxy(ProxyData),
     Closure(NativeClosure),
-    Array(ArrayLength),
+    Array(ArrayLength) = ObjectKind::ARRAY,
     Arguments(MappedArguments),
     Error(Box<ErrorData>),
     /// The object form of a string, number, boolean or symbol.
@@ -102,6 +102,8 @@ pub(crate) enum ObjectKind {
 impl ObjectKind {
     /// The tag of functions.
     pub const FUNCTION: u8 = 1;
+    /// The tag of arrays.
+    pub const ARRAY: u8 = 6;
     pub const fn ordinary() -> Self {
         Self::Ordinary(InlineSlots::new())
     }
@@ -268,7 +270,7 @@ impl Object {
         self.structure_for_children.set(Some(structure));
     }
 
-    pub(crate) fn elements_mut(&self) -> RefMut<'_, Elements> {
+    pub(crate) fn elements_mut(&self) -> ElementsMut<'_> {
         self.slots.mark_dirty();
         self.elements.borrow_mut()
     }
@@ -293,7 +295,7 @@ impl Object {
         Self {
             structure: Cell::new(structure),
             slots: Slots::new(),
-            elements: RefCell::default(),
+            elements: ElementsCell::default(),
             is_extensible: Cell::new(true),
             structure_for_children: Cell::new(None),
             is_incomplete: Cell::new(is_incomplete),

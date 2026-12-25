@@ -199,6 +199,9 @@ impl PropertyIc {
         let (Some(entry), None) = (used.next(), used.next()) else {
             return Property::Unknown;
         };
+        if matches!(entry.found, Found::ArrayLength) {
+            return Property::ArrayLength;
+        }
         let Some(structure) = entry.structure else {
             return Property::Unknown;
         };

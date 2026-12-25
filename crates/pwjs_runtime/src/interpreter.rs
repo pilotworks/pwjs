@@ -393,16 +393,7 @@ impl Vm {
                 Op::NewClosure => {
                     let index = word!();
                     let env = optional_env(get!(b));
-                    let code = code.functions[index as usize];
-                    let function = ObjectKind::Function(Function::new(code, env));
-                    let prototype = match code.flow {
-                        Flow::Normal => self.function_prototype,
-                        Flow::Generator => self.proto(Proto::GeneratorFunction),
-                        Flow::Async => self.proto(Proto::AsyncFunction),
-                        Flow::AsyncGenerator => self.proto(Proto::AsyncGeneratorFunction),
-                    };
-                    let structure = self.root_structure(Some(prototype));
-                    let function = self.alloc(Object::new(structure, function));
+                    let function = self.new_function(code.functions[index as usize], env);
                     set!(a, Value::from_cell(function));
                 }
                 Op::NewEnv => {
@@ -1438,6 +1429,7 @@ fn jit_request<'a>(code: &'a Code, ics: &'a [usize], is_test: bool) -> Request<'
         call_ics: code.call_ics.as_ptr().expose_provenance(),
         keys: code.keys.as_ptr().expose_provenance(),
         handlers: &code.handlers,
+        closures: code.functions.as_ptr().expose_provenance(),
         used_params: if code.uses_arguments { code.params } else { 0 },
     }
 }
@@ -1582,6 +1574,23 @@ fn can_be_inlined(code: &Code) -> bool {
 }
 
 impl Vm {
+    /// Creates a function that closes over an environment.
+    pub(crate) fn new_function(
+        &mut self,
+        code: Gc<Code>,
+        env: Option<Gc<Environment>>,
+    ) -> Gc<Object> {
+        let prototype = match code.flow {
+            Flow::Normal => self.function_prototype,
+            Flow::Generator => self.proto(Proto::GeneratorFunction),
+            Flow::Async => self.proto(Proto::AsyncFunction),
+            Flow::AsyncGenerator => self.proto(Proto::AsyncGeneratorFunction),
+        };
+        let structure = self.root_structure(Some(prototype));
+        let function = ObjectKind::Function(Function::new(code, env));
+        self.alloc(Object::new(structure, function))
+    }
+
     /// Runs optimized code for a loop that is about to start another round, if the loop is
     /// busy enough. Returns where to go on.
     ///
@@ -1663,6 +1672,7 @@ impl Vm {
                     kinds: &kinds,
                     failed: &failed,
                     object_structure: AnyGc::from(object_structure).addr() as u64,
+                    array_iterator_next: self.array_iterator_next.to_bits(),
                     give_up_at: self.jit_give_up_at,
                 });
                 if let Some(at) = &mut self.jit_give_up_at {

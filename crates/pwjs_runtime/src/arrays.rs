@@ -110,9 +110,42 @@ impl Vm {
         self.alloc(array)
     }
 
+    /// Appends a value to an array if that takes nothing but adding an element. Returns the
+    /// new length.
+    #[inline]
+    pub(crate) fn append_quietly(
+        &mut self,
+        array: Gc<Object>,
+        index: Option<u32>,
+        value: Value,
+    ) -> Option<u32> {
+        let ObjectKind::Array(own) = &array.kind else {
+            return None;
+        };
+        let length = own.value.get();
+        // A prototype with elements could have a setter there.
+        let has_plain_prototypes = array.prototype() == Some(self.array_prototype)
+            && self.array_prototype.prototype() == Some(self.object_prototype)
+            && [self.array_prototype, self.object_prototype]
+                .iter()
+                .all(|prototype| prototype.elements.borrow().dense_len() == Some(0));
+        let is_possible = has_plain_prototypes
+            && array.is_extensible.get()
+            && !own.is_read_only.get()
+            && index.is_none_or(|index| index == length)
+            && length < i32::MAX as u32
+            && array.elements_mut().push_dense(length, value);
+        if !is_possible {
+            return None;
+        }
+        self.heap.add_bytes(size_of::<Value>());
+        own.value.set(length + 1);
+        Some(length + 1)
+    }
+
     pub(crate) fn array_from(&mut self, values: &RootedVec) -> Gc<Object> {
         let array = self.new_array(values.len() as u32);
-        *array.elements_mut() = Elements::Dense(values.values().to_vec());
+        *array.elements_mut() = Elements::of(values.values().to_vec());
         array
     }
 

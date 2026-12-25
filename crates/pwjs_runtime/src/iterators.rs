@@ -228,6 +228,81 @@ impl Vm {
         }))
     }
 
+    /// Returns the value of a property if every object like this gets it from `prototype`,
+    /// without running anything.
+    fn plain_property(&mut self, prototype: Gc<Object>, key: PropertyKey) -> Option<Value> {
+        let slot = self.own_property(prototype, key)?;
+        (!slot.attributes.has(Attributes::ACCESSOR)).then_some(slot.value)
+    }
+
+    /// Creates an iterator for the values of an array, if scripts have not changed how that
+    /// works.
+    pub(crate) fn new_plain_array_iterator(&mut self, array: Gc<Object>) -> Option<Gc<Object>> {
+        let is_plain = array.is_array()
+            && array.structure.get().has_no_properties()
+            && array.prototype() == Some(self.array_prototype)
+            && self.plain_property(self.array_prototype, self.symbols.iterator)?
+                == self.array_values
+            && self.plain_property(self.array_iterator_prototype, self.names.next)?
+                == self.array_iterator_next;
+        if !is_plain {
+            return None;
+        }
+        let structure = self.root_structure(Some(self.array_iterator_prototype));
+        let state = ObjectKind::ArrayIterator(ArrayIterator::new(array, Listing::Values));
+        Some(self.alloc(Object::new(structure, state)))
+    }
+
+    /// Returns the next value of an iterator, or `None` at the end. Fails if that is not an
+    /// array iterator, or takes more than reading an element.
+    pub(crate) fn step_array_quietly(
+        &mut self,
+        iterator: Value,
+        next: Value,
+    ) -> Option<Option<Value>> {
+        let object = iterator.downcast::<Object>()?;
+        let ObjectKind::ArrayIterator(state) = &object.kind else {
+            return None;
+        };
+        if next != self.array_iterator_next || state.listing != Listing::Values {
+            return None;
+        }
+        let Some(array) = state.object.get() else {
+            return Some(None);
+        };
+        let ObjectKind::Array(length) = &array.kind else {
+            return None;
+        };
+        let index = state.next.get();
+        if index >= length.value.get().into() {
+            state.object.set(None);
+            return Some(None);
+        }
+        let value = array.elements.borrow().dense(index as u32)?;
+        state.next.set(index + 1);
+        Some(Some(value))
+    }
+
+    /// Whether closing an iterator has no effect, as it is one of an array without a `return`.
+    pub(crate) fn closes_quietly(&mut self, iterator: Value) -> bool {
+        let key = self.names.return_;
+        let object = iterator.downcast::<Object>();
+        object.is_some_and(|object| {
+            matches!(object.kind, ObjectKind::ArrayIterator(_))
+                && object.structure.get().has_no_properties()
+                && object.prototype() == Some(self.array_iterator_prototype)
+                && self.array_iterator_prototype.prototype() == Some(self.iterator_prototype)
+                && self.iterator_prototype.prototype() == Some(self.object_prototype)
+                && [
+                    self.array_iterator_prototype,
+                    self.iterator_prototype,
+                    self.object_prototype,
+                ]
+                .iter()
+                .all(|prototype| self.own_property(*prototype, key).is_none())
+        })
+    }
+
     /// <https://tc39.es/ecma262/#sec-createiterresultobject>
     pub(crate) fn iterator_result(&mut self, value: Option<Value>) -> Value {
         let result = self.new_object(Some(self.object_prototype));

@@ -25,7 +25,12 @@ enum Area {
     /// A variable at this place of any environment.
     Env(u16),
     Global(u32),
+    /// What the elements of objects are.
     Elements,
+    /// Whether they are dense, where they are, and how many.
+    Shape,
+    /// The `length` of arrays.
+    Length,
     /// Where the slots of objects are.
     Slots,
     /// Which objects can get more properties in their cells.
@@ -44,7 +49,9 @@ fn area(op: Op) -> Option<Area> {
         Op::LoadSlot { structure, slot } => Area::Slot(structure, slot),
         Op::LoadEnv(slot) => Area::Env(slot),
         Op::LoadGlobal(index) => Area::Global(index),
-        Op::GetElement => Area::Elements,
+        Op::GetElement | Op::LoadElement => Area::Elements,
+        Op::CheckDense | Op::ElementsStart | Op::ElementsLength => Area::Shape,
+        Op::ArrayLength => Area::Length,
         Op::Slots => Area::Slots,
         Op::CheckGrows => Area::Growth,
         Op::MarkDirty => Area::Dirty,
@@ -59,11 +66,18 @@ fn changes(op: Op, area: Area) -> bool {
     match op {
         Op::CallNative(_) => true,
         // These can do anything to an object, and run the GC.
-        Op::SetNamed(_) | Op::DefineNamed { .. } => {
-            !matches!(area, Area::Env(_) | Area::Global(_) | Area::Elements)
-        }
+        Op::SetNamed(_) | Op::DefineNamed { .. } => !matches!(
+            area,
+            Area::Env(_) | Area::Global(_) | Area::Elements | Area::Shape | Area::Length
+        ),
         // These can run the GC.
-        Op::NewObject(_) | Op::AddStrings => area == Area::Dirty,
+        Op::NewObject(_)
+        | Op::AddStrings
+        | Op::NewArray(_)
+        | Op::NewClosure(_)
+        | Op::NewEnv(_)
+        | Op::CopyEnv
+        | Op::GetArrayIterator => area == Area::Dirty,
         // The new slot belonged to nobody before.
         Op::AddProperty { before, .. } => {
             area == Area::Structure(before) || area == Area::Properties
@@ -71,8 +85,13 @@ fn changes(op: Op, area: Area) -> bool {
         Op::StoreSlot { structure, slot } => {
             area == Area::Slot(structure, slot) || area == Area::Properties
         }
-        // This can change the `length` of an array.
-        Op::SetElement => matches!(area, Area::Elements | Area::Properties),
+        // These can add an element at the end.
+        Op::SetElement | Op::DefineElement(_) | Op::AppendElement => matches!(
+            area,
+            Area::Elements | Area::Shape | Area::Length | Area::Properties
+        ),
+        Op::PushElement => matches!(area, Area::Shape | Area::Length | Area::Properties),
+        Op::StoreElement => area == Area::Elements,
         Op::StoreEnv(slot) => area == Area::Env(slot),
         Op::StoreGlobal(index) => area == Area::Global(index),
         _ => false,
@@ -198,6 +217,7 @@ fn remove_repeated(graph: &mut Graph) -> Vec<Version> {
             }
             Op::StoreSlot { structure, slot } => used.push(Area::Slot(structure, slot)),
             Op::StoreEnv(slot) => used.push(Area::Env(slot)),
+            Op::StoreElement => used.push(Area::Elements),
             _ => {}
         }
         for area in used {
@@ -304,6 +324,8 @@ fn key_args(graph: &Graph, id: Id) -> Vec<Id> {
         Op::Slots => 1,
         // The address of the slots follows from the object.
         Op::LoadSlot { .. } => return vec![graph.root(inst.args[1])],
+        Op::ElementsStart | Op::ElementsLength | Op::ArrayLength => 1,
+        Op::LoadElement => return vec![graph.root(inst.args[2]), graph.root(inst.args[1])],
         _ => inst.args.len(),
     };
     let args = inst.args[..count].iter();
@@ -381,6 +403,11 @@ fn learn(
                 version(Area::Slot(structure, slot)),
             );
             known.add(key, block, inst.args[2]);
+        }
+        Op::StoreElement => {
+            let args = vec![root(inst.args[2]), root(inst.args[1])];
+            let key = (Op::LoadElement, args, version(Area::Elements));
+            known.add(key, block, inst.args[3]);
         }
         Op::StoreEnv(slot) => {
             let key = (
@@ -463,6 +490,21 @@ fn find_simpler(graph: &Graph, id: Id) -> Option<Simpler> {
             }
             _ => {}
         },
+        Op::CheckExact => {
+            if op_of(args[0]) == Op::IntToDouble {
+                return Some(Simpler::Known(first_arg(args[0])));
+            }
+        }
+        Op::CheckNotEmpty => {
+            let is_something = match op_of(args[0]) {
+                Op::ToAny => true,
+                Op::Constant(bits) => bits != Value::EMPTY.to_bits(),
+                _ => false,
+            };
+            if is_something {
+                return Some(Simpler::Known(args[0]));
+            }
+        }
         Op::Truncate => {
             if op_of(args[0]) == Op::IntToDouble {
                 return Some(Simpler::Known(first_arg(args[0])));

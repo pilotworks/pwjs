@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use pwjs_bytecode::Op as Code;
 use pwjs_runtime::Value;
-use pwjs_runtime::jit::{Failure, Kind, Property};
+use pwjs_runtime::jit::{Failure, Intrinsic, Kind, Property};
 
 use super::graph::{Block, BlockId, End, Exit, Graph, Id, Loop, Op, Repr, Snapshot};
 use super::nodes::{Node, Program, Step, Type, arguments};
@@ -69,7 +69,7 @@ impl Plan {
             let node = &program.nodes[at];
             match node.step {
                 Step::Return => plan.add_code(program.way_back(node.function)),
-                Step::Leave { .. } => {}
+                Step::Leave { .. } | Step::Unsupported => {}
                 _ => {
                     if let Ok(target) = target(program, node) {
                         plan.add_code(target);
@@ -146,7 +146,7 @@ impl Plan {
         };
         let mut successors = Vec::new();
         match node.step {
-            Step::Leave { .. } => {}
+            Step::Leave { .. } | Step::Unsupported => {}
             Step::Return => successors.push(forward(self, Ok(program.way_back(node.function)))),
             Step::Normal if node.i.op == Code::Loop => {
                 let header = target(program, node).expect("inner loops are complete");
@@ -253,6 +253,15 @@ pub fn build(program: &Program<'_>) -> Option<Graph> {
     for node in &program.nodes {
         if let Some(register) = super::live::written(&node.i) {
             builder.is_written[usize::from(register)] = true;
+        }
+        let [a, b, _] = node.i.narrow.map(usize::from);
+        match node.i.op {
+            Code::GetIterator => builder.is_written[a..a + 3].fill(true),
+            Code::IteratorNext => {
+                builder.is_written[a] = true;
+                builder.is_written[b + 2] = true;
+            }
+            _ => {}
         }
         if node.step == Step::Return {
             builder.is_written[usize::from(program.result_of(node.function))] = true;
@@ -639,6 +648,21 @@ impl Builder<'_> {
             }
             return Some(End::Jump(successors[0]));
         }
+        if i.op == Code::IteratorNext {
+            let b = i.narrow[1];
+            let (iterator, next) = (self.get(b)?, self.get(b + 1)?);
+            let args = vec![self.any(iterator), self.any(next)];
+            let value = self.push_guard(Op::StepArray, args);
+            let condition = self.push(Op::Is(Value::EMPTY.to_bits()), vec![value]);
+            let is_done = self.push(Op::ToAny, vec![condition]);
+            self.set(a, value);
+            self.set(b + 2, is_done);
+            return Some(End::Branch {
+                condition,
+                yes: successors[0],
+                no: successors[1],
+            });
+        }
         let value = self.get(a)?;
         let is = |builder: &mut Self, wanted: Value| {
             let value = builder.any(value);
@@ -718,6 +742,19 @@ impl Builder<'_> {
                 let callee = self.get(b)?;
                 let callee = self.any(callee);
                 self.push_guard(Op::CheckIs(function), vec![callee]);
+                if matches!(intrinsic, Intrinsic::ArrayPush | Intrinsic::CharCodeAt) {
+                    let (this, argument) = (self.get(c)?, self.get(c + 1)?);
+                    let result = if intrinsic == Intrinsic::ArrayPush {
+                        let args = vec![self.any(this), self.any(argument)];
+                        self.push_guard(Op::PushElement, args)
+                    } else {
+                        let index = self.index(argument);
+                        let args = vec![self.any(this), self.any(index)];
+                        self.push_guard(Op::CharCodeAt, args)
+                    };
+                    self.set(a, result);
+                    return Some(());
+                }
                 let skipped = usize::from(i.op == Code::CallMethod);
                 let mut args = Vec::new();
                 for register in arguments(i).skip(skipped) {
@@ -728,7 +765,9 @@ impl Builder<'_> {
                 self.set(a, result);
                 return Some(());
             }
-            Step::Return | Step::Leave { .. } => unreachable!("these end a block"),
+            Step::Return | Step::Leave { .. } | Step::Unsupported => {
+                unreachable!("these end a block")
+            }
         }
         let result = match i.op {
             Code::Move => self.get(b)?,
@@ -894,14 +933,78 @@ impl Builder<'_> {
             }
             Code::GetKeyed => {
                 let (object, key) = (self.get(b)?, self.get(c)?);
-                let args = vec![self.any(object), self.any(key)];
-                self.push_guard(Op::GetElement, args)
+                let object = self.any(object);
+                if self.has_failed() {
+                    let args = vec![object, self.any(key)];
+                    self.push_guard(Op::GetElement, args)
+                } else {
+                    self.element(object, key).2
+                }
             }
             Code::SetKeyed => {
                 let (object, key, value) = (self.get(a)?, self.get(b)?, self.get(c)?);
-                let args = vec![self.any(object), self.any(key), self.any(value)];
-                self.push_guard(Op::SetElement, args);
+                let (object, value) = (self.any(object), self.any(value));
+                if self.has_failed() {
+                    let args = vec![object, self.any(key), value];
+                    self.push_guard(Op::SetElement, args);
+                } else {
+                    // Only elements that are there already have no other checks.
+                    let (object, [start, index], _) = self.element(object, key);
+                    self.push(Op::MarkDirty, vec![object]);
+                    self.push(Op::StoreElement, vec![start, index, object, value]);
+                }
                 return Some(());
+            }
+            Code::LoadCallee => self.header(node.function, CALLEE)?,
+            Code::NewArray => self.push(Op::NewArray(word), vec![]),
+            Code::DefineElement => {
+                let args = vec![self.get(a)?, self.get(b)?];
+                let args = args.into_iter().map(|value| self.any(value)).collect();
+                self.push(Op::DefineElement(word), args);
+                return Some(());
+            }
+            Code::ArrayPush | Code::ArrayHole => {
+                let array = self.get(a)?;
+                let value = if i.op == Code::ArrayPush {
+                    let value = self.get(b)?;
+                    self.any(value)
+                } else {
+                    self.constant(Value::EMPTY)
+                };
+                self.push_guard(Op::AppendElement, vec![array, value]);
+                return Some(());
+            }
+            Code::GetIterator => {
+                let iterable = self.get(b)?;
+                let iterable = self.any(iterable);
+                let iterator = self.push_guard(Op::GetArrayIterator, vec![iterable]);
+                let next = self.program.request.array_iterator_next;
+                let next = self.push(Op::Constant(next), vec![]);
+                let done = self.constant(Value::FALSE);
+                self.set(a + 1, next);
+                self.set(a + 2, done);
+                iterator
+            }
+            Code::IteratorClose => {
+                let (iterator, done) = (self.get(a)?, self.get(a + 2)?);
+                let args = vec![self.any(iterator), self.any(done)];
+                self.push_guard(Op::CloseArrayIterator, args);
+                return Some(());
+            }
+            Code::NewClosure => {
+                let env = self.get(b)?;
+                let env = self.any(env);
+                let code = part.request.closures + word as usize * size_of::<usize>();
+                self.push(Op::NewClosure(code), vec![env])
+            }
+            Code::NewEnv => {
+                let parent = self.get(b)?;
+                let parent = self.any(parent);
+                self.push(Op::NewEnv(word), vec![parent])
+            }
+            Code::CopyEnv => {
+                let env = self.get(b)?;
+                self.push(Op::CopyEnv, vec![env])
             }
             Code::NewObject => {
                 let structure = self.program.request.object_structure;
@@ -913,6 +1016,31 @@ impl Builder<'_> {
         };
         self.set(a, result);
         Some(())
+    }
+
+    /// Converts a key to an index.
+    fn index(&mut self, key: Id) -> Id {
+        match self.graph.repr(key) {
+            Repr::Int => key,
+            Repr::Double => self.push_guard(Op::CheckExact, vec![key]),
+            _ => {
+                let key = self.any(key);
+                self.push_guard(Op::CheckInt, vec![key])
+            }
+        }
+    }
+
+    /// Reads an element of an object with dense elements that is there. Returns the object,
+    /// where the elements are with the index, and the value.
+    fn element(&mut self, object: Id, key: Id) -> (Id, [Id; 2], Id) {
+        let object = self.push_guard(Op::CheckDense, vec![object]);
+        let index = self.index(key);
+        let length = self.push(Op::ElementsLength, vec![object]);
+        let check = self.push_guard(Op::CheckIndex, vec![index, length]);
+        let start = self.push(Op::ElementsStart, vec![object]);
+        let value = self.push(Op::LoadElement, vec![start, index, object, check]);
+        let value = self.push_guard(Op::CheckNotEmpty, vec![value]);
+        (object, [start, index], value)
     }
 
     /// Returns a word of the header of a function's frame.
@@ -1013,6 +1141,10 @@ impl Builder<'_> {
         let base = self.get(register)?;
         let base = self.any(base);
         let (structure, slot, holder) = match self.program.property(node) {
+            Property::ArrayLength => {
+                let array = self.push_guard(Op::CheckArray, vec![base]);
+                return Some(self.push_guard(Op::ArrayLength, vec![array]));
+            }
             Property::Own { structure, slot } => (structure, slot, None),
             Property::Prototype {
                 structure,

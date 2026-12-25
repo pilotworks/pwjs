@@ -216,7 +216,7 @@ fn decode_hex(units: &[u16], max: usize) -> Decoded {
         read: 0,
         error: None,
     };
-    if units.len() % 2 != 0 {
+    if !units.len().is_multiple_of(2) {
         decoded.error = Some("the text must have an even length");
         return decoded;
     }

@@ -11,6 +11,7 @@ use crate::convert::to_boolean;
 use crate::error::{ErrorKind, Throw};
 use crate::errors::to_string_value;
 use crate::iterators::{array_from, object_from_entries, object_group_by};
+use crate::jit::Intrinsic;
 use crate::object::{
     BoundFunction, NativeCall, NativeFunction, Object, ObjectKind, accessor, is_callable,
 };
@@ -168,6 +169,7 @@ impl Vm {
 
         let prototype = self.array_prototype;
         self.define_methods(prototype, &ARRAY_METHODS);
+        self.mark_intrinsic(prototype, "push", Intrinsic::ArrayPush);
         let class = self.define_class("Array", 1, Box::new(array_constructor), prototype);
         self.array_class = Some(class);
         let methods: [(&str, u32, Builtin); 4] = [
@@ -220,6 +222,7 @@ impl Vm {
         self.define_class("Number", 1, Box::new(number_constructor), prototype);
 
         self.install_string_methods();
+        self.mark_intrinsic(self.string_prototype, "charCodeAt", Intrinsic::CharCodeAt);
         let prototype = self.string_prototype;
         let methods: [(&str, u32, Builtin); 2] = [
             ("toString", 0, string_value_of),
@@ -295,6 +298,16 @@ impl Vm {
         for (name, length, call) in methods {
             let key = self.key_from_str(name);
             self.define_method(object, key, name, *length, *call, Attributes::HIDDEN);
+        }
+    }
+
+    /// Tells the optimizing JIT what a method does that was just defined.
+    pub(crate) fn mark_intrinsic(&mut self, object: Gc<Object>, name: &str, intrinsic: Intrinsic) {
+        let key = self.key_from_str(name);
+        let method = self.own_property(object, key).expect("just defined").value;
+        let method = method.downcast::<Object>().expect("that is a function");
+        if let ObjectKind::Native(native) = &method.kind {
+            native.intrinsic.set(Some(intrinsic));
         }
     }
 

@@ -412,9 +412,10 @@ impl Compiler<'_> {
             }
             Op::SetKeyed => {
                 let exit = self.exit(i);
-                self.get(Reg(0), a);
-                self.get(Reg(1), b);
-                self.get(Reg(2), c);
+                self.asm.mov(Reg(0), VM);
+                self.get(Reg(1), a);
+                self.get(Reg(2), b);
+                self.get(Reg(3), c);
                 self.call(helpers.set_element as usize);
                 self.asm.cmp(Reg(0), ZERO);
                 self.asm.jump_if(Cond::Eq, exit);
@@ -468,6 +469,68 @@ impl Compiler<'_> {
                 self.asm.mov_imm(Reg(4), key as u64);
                 self.call(helpers.define_named as usize);
                 self.asm.bind(done);
+            }
+            Op::LoadCallee => {
+                self.asm.load_below(Reg(0), FRAME, CALLEE);
+                self.set(a, Reg(0));
+            }
+            Op::NewArray => {
+                self.asm.mov(Reg(0), VM);
+                self.asm.mov_imm(Reg(1), word.into());
+                self.call(helpers.new_array as usize);
+                self.set(a, Reg(0));
+            }
+            Op::DefineElement => {
+                self.asm.mov(Reg(0), VM);
+                self.get(Reg(1), a);
+                self.get(Reg(2), b);
+                self.asm.mov_imm(Reg(3), word.into());
+                self.call(helpers.define_element as usize);
+            }
+            Op::ArrayPush | Op::ArrayHole => {
+                let exit = self.exit(i);
+                self.asm.mov(Reg(0), VM);
+                self.get(Reg(1), a);
+                if i.op == Op::ArrayPush {
+                    self.get(Reg(2), b);
+                } else {
+                    self.asm.mov_imm(Reg(2), Value::EMPTY.to_bits());
+                }
+                self.call(helpers.append_element as usize);
+                self.asm.cmp(Reg(0), ZERO);
+                self.asm.jump_if(Cond::Eq, exit);
+            }
+            Op::NewClosure => {
+                let code = self.request.closures + word as usize * size_of::<usize>();
+                self.asm.mov(Reg(0), VM);
+                self.get(Reg(1), b);
+                self.asm.mov_imm(Reg(2), code as u64);
+                self.call(helpers.new_closure as usize);
+                self.set(a, Reg(0));
+            }
+            Op::CopyEnv => {
+                self.asm.mov(Reg(0), VM);
+                self.get(Reg(1), b);
+                self.call(helpers.copy_environment as usize);
+                self.set(a, Reg(0));
+            }
+            Op::IteratorNext => {
+                let exit = self.exit(i);
+                let target = self.target(word);
+                let next = self.asm.label();
+                self.asm.mov(Reg(0), VM);
+                self.get(Reg(1), b);
+                self.get(Reg(2), b + 1);
+                self.call(helpers.step_array as usize);
+                self.asm.cmp(Reg(0), ZERO);
+                self.asm.jump_if(Cond::Eq, exit);
+                self.asm.cmp(Reg(1), ZERO);
+                self.asm.jump_if(Cond::Ne, next);
+                self.set_value(b + 2, Value::TRUE);
+                self.asm.jump(target);
+                self.asm.bind(next);
+                self.set(a, Reg(1));
+                self.set_value(b + 2, Value::FALSE);
             }
             Op::CheckConstructs => {
                 let exit = self.exit(i);
