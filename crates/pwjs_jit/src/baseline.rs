@@ -1,0 +1,510 @@
+//! The baseline compiler, which translates each instruction on its own. See
+//! `pwjs_runtime::jit` for how its code works together with the interpreter.
+
+use pwjs_bytecode::{Instruction, Op};
+use pwjs_runtime::Value;
+use pwjs_runtime::jit::{CompiledCode, Request};
+
+use crate::arm64::{Assembler, Cond, Float, Label, Reg, ZERO};
+use crate::memory::CodeMemory;
+
+/// The registers of the frame.
+const FRAME: Reg = Reg(19);
+/// The upper bits of an int32.
+const INT32: Reg = Reg(20);
+/// What gets added to the bits of a double.
+const DOUBLE: Reg = Reg(21);
+/// The bits that no pointer to a cell has.
+const NOT_CELL: Reg = Reg(22);
+const VM: Reg = Reg(23);
+
+const INT32_TAG: u64 = 0xFFFE << 48;
+const DOUBLE_OFFSET: u64 = 1 << 49;
+
+/// How many instructions in a row are worth leaving the interpreter for.
+const MIN_RUN: usize = 3;
+/// Where the callee is, in words below the registers of a frame.
+const CALLEE: usize = 4;
+
+struct Compiler<'a> {
+    asm: Assembler,
+    request: &'a Request<'a>,
+    /// Where the code of each instruction starts.
+    labels: Vec<Option<Label>>,
+    /// Exits to the interpreter, by the position they return.
+    exits: Vec<(Label, u32)>,
+}
+
+/// Returns `None` if there is nothing in the function that machine code would speed up.
+pub fn compile(request: &Request<'_>) -> Option<CompiledCode> {
+    let decode = |offset| Instruction::decode(request.words, offset);
+    let instructions = std::iter::successors(decode(0), |previous| decode(previous.end));
+    let instructions: Vec<_> = instructions.collect();
+    let mut c = Compiler {
+        asm: Assembler::default(),
+        request,
+        labels: vec![None; request.words.len() + 1],
+        exits: Vec::new(),
+    };
+    c.prologue();
+    for instruction in &instructions {
+        c.labels[instruction.offset as usize] = Some(c.asm.label());
+    }
+    let mut starts = vec![None; request.words.len()];
+    let mut run = 0;
+    for instruction in &instructions {
+        let label = c.labels[instruction.offset as usize].expect("just created");
+        c.asm.bind(label);
+        let start = c.asm.position();
+        if c.instruction(instruction) {
+            run += 1;
+            starts[instruction.offset as usize] = Some(start);
+            continue;
+        }
+        c.exit_now(instruction.offset);
+        // Entering just before this is not worth it.
+        forget_short_run(&instructions, instruction.offset, run, &mut starts);
+        run = 0;
+    }
+    if starts.iter().all(Option::is_none) {
+        return None;
+    }
+    for (label, position) in std::mem::take(&mut c.exits) {
+        c.asm.bind(label);
+        c.exit_now(position);
+    }
+    let memory = CodeMemory::new(&c.asm.finish()?)?;
+    let address = |start: Option<usize>| start.map_or(0, |start| memory.address(start).addr());
+    let entries = starts.into_iter().map(address).collect();
+    Some(CompiledCode {
+        enter: memory.address(0).addr(),
+        entries,
+        memory: Box::new(memory),
+    })
+}
+
+/// Removes the entries to the last `run` instructions before `end` if those are few.
+fn forget_short_run(
+    instructions: &[Instruction],
+    end: u32,
+    run: usize,
+    starts: &mut [Option<usize>],
+) {
+    let at = instructions.partition_point(|instruction| instruction.offset < end);
+    for instruction in &instructions[at - run.min(MIN_RUN - 1)..at] {
+        if instruction.op != Op::Loop {
+            starts[instruction.offset as usize] = None;
+        }
+    }
+}
+
+const fn register(index: u16) -> usize {
+    index as usize * 8
+}
+
+impl Compiler<'_> {
+    /// Saves the registers that belong to the caller, loads the constants, and jumps to the
+    /// address in the second argument.
+    fn prologue(&mut self) {
+        self.asm.save_registers();
+        self.asm.mov(FRAME, Reg(0));
+        self.asm.mov(VM, Reg(2));
+        self.asm.mov_imm(INT32, INT32_TAG);
+        self.asm.mov_imm(DOUBLE, DOUBLE_OFFSET);
+        self.asm.mov_imm(NOT_CELL, INT32_TAG | 2);
+        self.asm.jump_to(Reg(1));
+    }
+
+    fn exit_now(&mut self, position: u32) {
+        self.asm.mov_imm(Reg(0), position.into());
+        self.asm.restore_registers();
+        self.asm.ret();
+    }
+
+    /// Returns a label that leads to the interpreter, for this instruction.
+    fn exit(&mut self, instruction: &Instruction) -> Label {
+        let label = self.asm.label();
+        self.exits.push((label, instruction.offset));
+        label
+    }
+
+    fn get(&mut self, dst: Reg, index: u16) {
+        self.asm.load(dst, FRAME, register(index));
+    }
+
+    fn set(&mut self, index: u16, src: Reg) {
+        self.asm.store(src, FRAME, register(index));
+    }
+
+    fn set_value(&mut self, index: u16, value: Value) {
+        self.asm.mov_imm(Reg(9), value.to_bits());
+        self.set(index, Reg(9));
+    }
+
+    fn call(&mut self, function: usize) {
+        self.asm.mov_imm(Reg(16), function as u64);
+        self.asm.call(Reg(16));
+    }
+
+    fn target(&self, position: u32) -> Label {
+        self.labels[position as usize].expect("jumps lead to instructions")
+    }
+
+    /// Jumps if one of the two is not an int32.
+    fn unless_int32(&mut self, a: Reg, b: Reg, label: Label) {
+        self.asm.and(Reg(11), a, b);
+        self.asm.cmp(Reg(11), INT32);
+        self.asm.jump_if(Cond::Lo, label);
+    }
+
+    /// Converts a number to a float, or jumps if it is something else.
+    fn to_float(&mut self, dst: Float, src: Reg, otherwise: Label) {
+        let (int, done) = (self.asm.label(), self.asm.label());
+        self.asm.cmp(src, INT32);
+        self.asm.jump_if(Cond::Hs, int);
+        self.asm.cmp(src, DOUBLE);
+        self.asm.jump_if(Cond::Lo, otherwise);
+        self.asm.sub(Reg(12), src, DOUBLE);
+        self.asm.to_float_bits(dst, Reg(12));
+        self.asm.jump(done);
+        self.asm.bind(int);
+        self.asm.int32_to_float(dst, src);
+        self.asm.bind(done);
+    }
+
+    /// Stores a float, as an int32 if it is one.
+    fn set_float(&mut self, index: u16, src: Float) {
+        let (float, done) = (self.asm.label(), self.asm.label());
+        let (bits, int, back) = (Reg(12), Reg(13), Reg(14));
+        self.asm.from_float_bits(bits, src);
+        self.asm.float_to_int32(int, src);
+        self.asm.int32_to_float(Float(2), int);
+        self.asm.from_float_bits(back, Float(2));
+        // Comparing bits keeps -0 a double. The processor only creates the usual NaN.
+        self.asm.cmp(bits, back);
+        self.asm.jump_if(Cond::Ne, float);
+        self.asm.or(Reg(9), int, INT32);
+        self.asm.jump(done);
+        self.asm.bind(float);
+        self.asm.add(Reg(9), bits, DOUBLE);
+        self.asm.bind(done);
+        self.set(index, Reg(9));
+    }
+
+    /// Returns whether it could translate the instruction.
+    fn instruction(&mut self, i: &Instruction) -> bool {
+        let [a, b, c] = i.narrow;
+        let word = i.words[0];
+        let helpers = self.request.helpers;
+        match i.op {
+            Op::Move => {
+                self.get(Reg(9), b);
+                self.set(a, Reg(9));
+            }
+            Op::LoadConst => self.set_value(a, self.request.constants[word as usize]),
+            Op::LoadInt => self.set_value(a, Value::from_i32(word as i32)),
+            Op::LoadUndefined => self.set_value(a, Value::UNDEFINED),
+            Op::LoadNull => self.set_value(a, Value::NULL),
+            Op::LoadTrue => self.set_value(a, Value::TRUE),
+            Op::LoadFalse => self.set_value(a, Value::FALSE),
+            Op::LoadEmpty => self.set_value(a, Value::EMPTY),
+            Op::Add | Op::Sub | Op::Mul | Op::Div => self.arithmetic(i),
+            Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr => {
+                let exit = self.exit(i);
+                let (x, y) = (Reg(9), Reg(10));
+                self.get(x, b);
+                self.get(y, c);
+                self.unless_int32(x, y, exit);
+                match i.op {
+                    Op::BitAnd => self.asm.and32(x, x, y),
+                    Op::BitOr => self.asm.or32(x, x, y),
+                    Op::BitXor => self.asm.xor32(x, x, y),
+                    Op::Shl => self.asm.shl32(x, x, y),
+                    _ => self.asm.shr32(x, x, y),
+                }
+                self.asm.or(x, x, INT32);
+                self.set(a, x);
+            }
+            Op::Increment | Op::Decrement => {
+                let exit = self.exit(i);
+                let (x, one) = (Reg(9), Reg(10));
+                self.get(x, b);
+                self.asm.mov_imm(one, 1);
+                self.asm.cmp(x, INT32);
+                self.asm.jump_if(Cond::Lo, exit);
+                if i.op == Op::Increment {
+                    self.asm.adds32(x, x, one);
+                } else {
+                    self.asm.subs32(x, x, one);
+                }
+                self.asm.jump_if(Cond::Vs, exit);
+                self.asm.or(x, x, INT32);
+                self.set(a, x);
+            }
+            Op::ToNumber | Op::ToNumeric => {
+                let exit = self.exit(i);
+                self.get(Reg(9), b);
+                self.asm.cmp(Reg(9), DOUBLE);
+                self.asm.jump_if(Cond::Lo, exit);
+                self.set(a, Reg(9));
+            }
+            Op::Lt | Op::LtEq | Op::Gt | Op::GtEq => self.compare(i),
+            Op::StrictEq | Op::StrictNotEq => {
+                self.get(Reg(0), b);
+                self.get(Reg(1), c);
+                self.call(helpers.strict_equals as usize);
+                self.set_bool(a, i.op == Op::StrictNotEq);
+            }
+            Op::Not => {
+                self.get(Reg(0), b);
+                self.call(helpers.is_true as usize);
+                self.set_bool(a, true);
+            }
+            Op::Jump | Op::Loop => {
+                let target = self.target(word);
+                self.asm.jump(target);
+            }
+            Op::JumpIfTrue | Op::JumpIfFalse => {
+                let target = self.target(word);
+                let (yes, no) = (self.asm.label(), self.asm.label());
+                let (on_true, on_false) = if i.op == Op::JumpIfTrue {
+                    (target, no)
+                } else {
+                    (no, target)
+                };
+                self.get(Reg(0), a);
+                self.compare_constant(Reg(0), Value::TRUE);
+                self.asm.jump_if(Cond::Eq, on_true);
+                self.compare_constant(Reg(0), Value::FALSE);
+                self.asm.jump_if(Cond::Eq, on_false);
+                self.call(helpers.is_true as usize);
+                self.asm.cmp(Reg(0), ZERO);
+                self.asm.jump_if(Cond::Ne, on_true);
+                self.asm.jump(on_false);
+                self.asm.bind(yes);
+                self.asm.bind(no);
+            }
+            Op::JumpIfNullish | Op::JumpIfNotNullish => {
+                let target = self.target(word);
+                let next = self.asm.label();
+                let (is_nullish, otherwise) = if i.op == Op::JumpIfNullish {
+                    (target, next)
+                } else {
+                    (next, target)
+                };
+                self.get(Reg(0), a);
+                self.compare_constant(Reg(0), Value::UNDEFINED);
+                self.asm.jump_if(Cond::Eq, is_nullish);
+                self.compare_constant(Reg(0), Value::NULL);
+                self.asm.jump_if(Cond::Eq, is_nullish);
+                self.asm.jump(otherwise);
+                self.asm.bind(next);
+            }
+            Op::JumpIfNotUndefined => {
+                let target = self.target(word);
+                self.get(Reg(0), a);
+                self.compare_constant(Reg(0), Value::UNDEFINED);
+                self.asm.jump_if(Cond::Ne, target);
+            }
+            Op::CheckInitialized => {
+                let exit = self.exit(i);
+                self.get(Reg(0), a);
+                self.asm.cmp(Reg(0), ZERO);
+                self.asm.jump_if(Cond::Eq, exit);
+            }
+            Op::GetEnv => {
+                self.get(Reg(9), b);
+                self.asm.load(Reg(9), Reg(9), helpers.environment_slots);
+                self.asm.load(Reg(9), Reg(9), register(c));
+                self.set(a, Reg(9));
+            }
+            Op::SetEnv => {
+                self.get(Reg(9), a);
+                self.get(Reg(10), c);
+                self.asm.load(Reg(9), Reg(9), helpers.environment_slots);
+                self.asm.store(Reg(10), Reg(9), register(b));
+            }
+            Op::GetOuter => {
+                self.asm.load_below(Reg(0), FRAME, CALLEE);
+                self.asm.mov_imm(Reg(1), b.into());
+                self.asm.mov_imm(Reg(2), c.into());
+                self.call(helpers.get_outer as usize);
+                self.set(a, Reg(0));
+            }
+            Op::SetOuter => {
+                self.asm.load_below(Reg(0), FRAME, CALLEE);
+                self.asm.mov_imm(Reg(1), a.into());
+                self.asm.mov_imm(Reg(2), b.into());
+                self.get(Reg(3), c);
+                self.call(helpers.set_outer as usize);
+            }
+            Op::GetGlobal => {
+                let exit = self.exit(i);
+                self.asm.mov(Reg(0), VM);
+                let index = self.request.globals[word as usize];
+                self.asm.mov_imm(Reg(1), index.into());
+                self.call(helpers.get_global as usize);
+                self.set_unless_empty(a, exit);
+            }
+            Op::GetKeyed => {
+                let exit = self.exit(i);
+                self.get(Reg(0), b);
+                self.get(Reg(1), c);
+                self.call(helpers.get_element as usize);
+                self.set_unless_empty(a, exit);
+            }
+            Op::SetKeyed => {
+                let exit = self.exit(i);
+                self.get(Reg(0), a);
+                self.get(Reg(1), b);
+                self.get(Reg(2), c);
+                self.call(helpers.set_element as usize);
+                self.asm.cmp(Reg(0), ZERO);
+                self.asm.jump_if(Cond::Eq, exit);
+            }
+            Op::GetNamed | Op::SetNamed => self.named(i),
+            _ => return false,
+        }
+        true
+    }
+
+    fn compare_constant(&mut self, a: Reg, value: Value) {
+        self.asm.mov_imm(Reg(12), value.to_bits());
+        self.asm.cmp(a, Reg(12));
+    }
+
+    /// Stores the result of a helper, which is 0 or 1.
+    fn set_bool(&mut self, index: u16, negate: bool) {
+        self.asm.mov_imm(Reg(9), Value::FALSE.to_bits());
+        self.asm.cmp(Reg(0), ZERO);
+        self.asm
+            .set_if(Reg(10), if negate { Cond::Eq } else { Cond::Ne });
+        self.asm.add(Reg(9), Reg(9), Reg(10));
+        self.set(index, Reg(9));
+    }
+
+    fn set_unless_empty(&mut self, index: u16, exit: Label) {
+        self.asm.cmp(Reg(0), ZERO);
+        self.asm.jump_if(Cond::Eq, exit);
+        self.set(index, Reg(0));
+    }
+
+    fn arithmetic(&mut self, i: &Instruction) {
+        let exit = self.exit(i);
+        let (float, done) = (self.asm.label(), self.asm.label());
+        let [a, b, c] = i.narrow;
+        let (x, y, result) = (Reg(9), Reg(10), Reg(13));
+        self.get(x, b);
+        self.get(y, c);
+        if i.op != Op::Div {
+            self.unless_int32(x, y, float);
+            match i.op {
+                Op::Add => self.asm.adds32(result, x, y),
+                Op::Sub => self.asm.subs32(result, x, y),
+                _ => {
+                    // The product must fit, and 0 could have to be -0.
+                    self.asm.mul32_to64(result, x, y);
+                    self.asm.sign_extend32(Reg(14), result);
+                    self.asm.cmp(result, Reg(14));
+                    self.asm.jump_if(Cond::Ne, float);
+                    self.asm.cmp(result, ZERO);
+                    self.asm.jump_if(Cond::Eq, float);
+                    self.asm.zero_extend32(result, result);
+                }
+            }
+            if i.op != Op::Mul {
+                self.asm.jump_if(Cond::Vs, float);
+            }
+            self.asm.or(result, result, INT32);
+            self.set(a, result);
+            self.asm.jump(done);
+        }
+        self.asm.bind(float);
+        self.to_float(Float(0), x, exit);
+        self.to_float(Float(1), y, exit);
+        match i.op {
+            Op::Add => self.asm.fadd(Float(0), Float(0), Float(1)),
+            Op::Sub => self.asm.fsub(Float(0), Float(0), Float(1)),
+            Op::Mul => self.asm.fmul(Float(0), Float(0), Float(1)),
+            _ => self.asm.fdiv(Float(0), Float(0), Float(1)),
+        }
+        self.set_float(a, Float(0));
+        self.asm.bind(done);
+    }
+
+    fn compare(&mut self, i: &Instruction) {
+        let exit = self.exit(i);
+        let (float, done) = (self.asm.label(), self.asm.label());
+        let [a, b, c] = i.narrow;
+        let (x, y) = (Reg(9), Reg(10));
+        // The conditions for floats are false for NaN.
+        let (int_cond, float_cond) = match i.op {
+            Op::Lt => (Cond::Lt, Cond::Mi),
+            Op::LtEq => (Cond::Le, Cond::Ls),
+            Op::Gt => (Cond::Gt, Cond::Gt),
+            _ => (Cond::Ge, Cond::Ge),
+        };
+        self.get(x, b);
+        self.get(y, c);
+        self.unless_int32(x, y, float);
+        self.asm.cmp32(x, y);
+        self.asm.set_if(Reg(13), int_cond);
+        self.asm.jump(done);
+        self.asm.bind(float);
+        self.to_float(Float(0), x, exit);
+        self.to_float(Float(1), y, exit);
+        self.asm.fcmp(Float(0), Float(1));
+        self.asm.set_if(Reg(13), float_cond);
+        self.asm.bind(done);
+        self.asm.mov_imm(Reg(9), Value::FALSE.to_bits());
+        self.asm.add(Reg(9), Reg(9), Reg(13));
+        self.set(a, Reg(9));
+    }
+
+    fn named(&mut self, i: &Instruction) {
+        let helpers = self.request.helpers;
+        let exit = self.exit(i);
+        let (slow, done) = (self.asm.label(), self.asm.label());
+        let [a, b, _] = i.narrow;
+        let is_get = i.op == Op::GetNamed;
+        let (base, ic, slot, slots) = (Reg(0), Reg(1), Reg(10), Reg(11));
+        self.get(base, if is_get { b } else { a });
+        self.asm
+            .mov_imm(ic, self.request.ics[i.words[1] as usize] as u64);
+        self.asm.and(Reg(9), base, NOT_CELL);
+        self.asm.cmp(Reg(9), ZERO);
+        self.asm.jump_if(Cond::Ne, exit);
+        // Constants such as `empty` and `false` do not all have one of those bits.
+        self.asm.mov_imm(Reg(12), Value::UNDEFINED.to_bits());
+        self.asm.cmp(base, Reg(12));
+        self.asm.jump_if(Cond::Ls, exit);
+        self.asm.load8(Reg(9), base, helpers.cell_kind);
+        self.asm.mov_imm(Reg(12), helpers.object_kind.into());
+        self.asm.cmp(Reg(9), Reg(12));
+        self.asm.jump_if(Cond::Ne, slow);
+        self.asm.load(Reg(9), ic, helpers.ic_fast_structure);
+        self.asm.load(Reg(12), base, helpers.object_structure);
+        self.asm.cmp(Reg(9), Reg(12));
+        self.asm.jump_if(Cond::Ne, slow);
+        self.asm.load(slot, ic, helpers.ic_fast_slot);
+        self.asm.load(slots, base, helpers.object_slots);
+        if is_get {
+            self.asm.load_indexed(Reg(9), slots, slot);
+            self.set(a, Reg(9));
+        } else {
+            self.get(Reg(9), b);
+            // The write barrier goes here.
+            self.asm.store_indexed(Reg(9), slots, slot);
+        }
+        self.asm.jump(done);
+        self.asm.bind(slow);
+        if is_get {
+            self.asm.mov(Reg(2), VM);
+            self.call(helpers.get_named as usize);
+            self.set_unless_empty(a, exit);
+        } else {
+            self.asm.jump(exit);
+        }
+        self.asm.bind(done);
+    }
+}

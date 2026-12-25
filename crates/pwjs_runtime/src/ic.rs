@@ -9,8 +9,9 @@
 //! The caches refer to structures and objects weakly, see [`PropertyIc::clear_dead`].
 
 use std::cell::{Cell, OnceCell};
+use std::mem::offset_of;
 
-use pwjs_gc::{Gc, Tracer};
+use pwjs_gc::{AnyGc, Gc, Tracer};
 
 use crate::cells::JsString;
 use crate::error::Throw;
@@ -65,17 +66,75 @@ enum Found {
 }
 
 #[derive(Default)]
-pub(crate) struct PropertyIc {
+pub struct PropertyIc {
+    /// The first entry in a form for machine code, if it is [`Found::Own`].
+    fast: Fast,
     first: Cell<Entry>,
     rest: OnceCell<Box<[Cell<Entry>; MORE]>>,
     /// Which entry of `rest` to replace next.
     next: Cell<u8>,
 }
 
+#[derive(Default)]
+#[repr(C)]
+struct Fast {
+    /// The address of the structure, or 0.
+    structure: Cell<usize>,
+    slot: Cell<usize>,
+}
+
 /// Marks an epoch that no entry can rely on.
 const NO_EPOCH: u32 = u32::MAX;
 
 impl PropertyIc {
+    pub(crate) const FAST_STRUCTURE: usize = offset_of!(Self, fast) + offset_of!(Fast, structure);
+    pub(crate) const FAST_SLOT: usize = offset_of!(Self, fast) + offset_of!(Fast, slot);
+
+    fn set_first(&self, entry: Entry) {
+        self.first.set(entry);
+        let (structure, slot) = match (entry.structure, entry.found) {
+            (Some(structure), Found::Own(slot)) => (AnyGc::from(structure).addr(), slot as usize),
+            _ => (0, 0),
+        };
+        self.fast.structure.set(structure);
+        self.fast.slot.set(slot);
+    }
+
+    /// Reads a property if that takes neither a getter nor anything new.
+    pub(crate) fn load_quietly(&self, base: Value, prototype_epoch: u32) -> Option<Value> {
+        let Some(object) = base.downcast::<Object>() else {
+            let string = base.downcast::<JsString>()?;
+            return match self.first.get().found {
+                Found::StringLength => Some(Value::from_f64(string.len() as f64)),
+                Found::OfString {
+                    holder,
+                    slot,
+                    epoch,
+                } if epoch == prototype_epoch => Some(holder.slots.get(slot as usize)),
+                _ => None,
+            };
+        };
+        if let (Found::ArrayLength, ObjectKind::Array(length)) =
+            (self.first.get().found, &object.kind)
+        {
+            return Some(Value::from_f64(f64::from(length.value.get())));
+        }
+        if object.is_incomplete.get() {
+            return None;
+        }
+        match self.find(object.structure.get())? {
+            Found::Own(slot) | Found::OwnReadOnly(slot) => Some(object.slots.get(slot as usize)),
+            Found::Prototype {
+                holder,
+                slot,
+                epoch,
+                is_accessor: false,
+            } if epoch == prototype_epoch => Some(holder.slots.get(slot as usize)),
+            Found::Absent { epoch } if epoch == prototype_epoch => Some(Value::UNDEFINED),
+            _ => None,
+        }
+    }
+
     /// Reads an own property, if the first entry is about that. Covers most cases.
     #[inline(always)]
     pub fn load_own(&self, object: &Object) -> Option<Value> {
@@ -119,7 +178,7 @@ impl PropertyIc {
         let entry = Entry { structure, found };
         let first = self.first.get();
         if matches!(first.found, Found::Unused) || first.structure == structure {
-            self.first.set(entry);
+            self.set_first(entry);
             return;
         }
         let rest = self.rest.get_or_init(Box::default);
@@ -151,6 +210,7 @@ impl PropertyIc {
                 cell.set(Entry::default());
             }
         }
+        self.set_first(self.first.get());
     }
 }
 
@@ -223,7 +283,7 @@ impl Vm {
     fn remember_get(&mut self, object: Gc<Object>, key: PropertyKey, ic: &PropertyIc) {
         let is_length = key == self.names.length;
         if is_length && object.is_array() {
-            ic.first.set(Entry {
+            ic.set_first(Entry {
                 structure: None,
                 found: Found::ArrayLength,
             });
@@ -318,7 +378,7 @@ impl Vm {
             }
         }
         if let Some(found) = found {
-            ic.first.set(Entry {
+            ic.set_first(Entry {
                 structure: None,
                 found,
             });
@@ -409,7 +469,7 @@ impl Vm {
         self.define(object, key, value, Attributes::DEFAULT);
         let next = object.structure.get();
         if next.extends(structure, key, Attributes::DEFAULT) {
-            ic.first.set(Entry {
+            ic.set_first(Entry {
                 structure: Some(structure),
                 found: Found::Defined(next),
             });

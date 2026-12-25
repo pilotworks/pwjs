@@ -47,14 +47,36 @@ pub use pwjs_runtime::{
 };
 
 /// Owns the engine state. Belongs to a single thread.
-#[derive(Default)]
 pub struct Runtime {
     vm: Vm,
 }
 
+impl Default for Runtime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Runtime {
+    /// Creates a runtime that compiles busy functions to machine code, if there is a JIT for
+    /// this platform. Setting the environment variable `PWJS_JIT` to 0 turns that off, and
+    /// another number is how often a function has to run first. The default is 100.
     pub fn new() -> Self {
-        Self::default()
+        let mut runtime = Self { vm: Vm::default() };
+        let threshold = std::env::var("PWJS_JIT").ok();
+        let threshold = threshold.and_then(|text| text.parse().ok());
+        runtime.set_jit_threshold(threshold.unwrap_or(100));
+        runtime
+    }
+
+    /// Sets how many calls and rounds of loops make a function worth compiling. 0 turns the
+    /// JIT off.
+    pub fn set_jit_threshold(&mut self, threshold: u32) {
+        #[cfg(feature = "jit")]
+        let compiler = pwjs_jit::COMPILER.filter(|_| threshold > 0);
+        #[cfg(not(feature = "jit"))]
+        let compiler = None;
+        self.vm.set_jit_compiler(compiler, threshold);
     }
 
     /// Evaluates `source` as a script and returns its completion value.

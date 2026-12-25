@@ -11,6 +11,7 @@ use crate::cells::{Environment, JsString, Symbol};
 use crate::code::Source;
 use crate::error::{Error, Pending, Throw};
 use crate::globals::Globals;
+use crate::jit::Compiler;
 use crate::modules::ModuleLoader;
 use crate::object::{Function, NativeFunction, Object, ObjectKind};
 use crate::promises::Jobs;
@@ -91,6 +92,7 @@ pub struct Vm {
     pub(crate) identity: Rc<()>,
     /// See `ic.rs`.
     pub(crate) prototype_epoch: u32,
+    pub(crate) jit_compiler: Option<(Compiler, u32)>,
     /// The microtasks to run once the current script or job is done.
     pub(crate) jobs: Jobs,
     /// Promises that nothing had handled when they were rejected.
@@ -298,6 +300,7 @@ impl Vm {
             async_modules: 0,
             identity: Rc::new(()),
             prototype_epoch: 0,
+            jit_compiler: None,
             jobs: Jobs::default(),
             rejections: Vec::new(),
             eval_function: Value::UNDEFINED,
@@ -337,6 +340,12 @@ impl Vm {
 
     pub(crate) fn new_string_from(&mut self, text: &str) -> Value {
         self.new_string(text.encode_utf16().collect::<Vec<_>>())
+    }
+
+    /// Compiles functions to machine code once their calls and rounds of loops add up to
+    /// `threshold`.
+    pub fn set_jit_compiler(&mut self, compiler: Option<Compiler>, threshold: u32) {
+        self.jit_compiler = compiler.map(|compiler| (compiler, threshold));
     }
 
     /// Defines a global function that converts its arguments to strings and passes

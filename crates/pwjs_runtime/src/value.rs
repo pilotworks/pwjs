@@ -34,6 +34,11 @@ impl Value {
     pub const TRUE: Self = Self(0x07);
     pub const UNDEFINED: Self = Self(0x0A);
 
+    /// Returns the encoding, for the JIT.
+    pub const fn to_bits(self) -> u64 {
+        self.0
+    }
+
     pub const fn from_bool(b: bool) -> Self {
         if b { Self::TRUE } else { Self::FALSE }
     }

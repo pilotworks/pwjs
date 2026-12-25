@@ -133,6 +133,13 @@ pub struct Gc<T: Cell> {
 }
 
 impl<T: Cell> Gc<T> {
+    /// Where the value starts, in bytes from the address of a pointer. For the JIT.
+    pub const VALUE_OFFSET: usize = std::mem::offset_of!(GcBox<T>, value);
+
+    /// Where the byte with [`Cell::KIND`] is, in bytes from the address of a pointer.
+    pub const KIND_OFFSET: usize =
+        std::mem::offset_of!(GcBox<T>, header) + std::mem::offset_of!(Header, kind);
+
     /// Keeps the cell alive up to this point.
     ///
     /// Needed after using a reference to memory that the cell owns outside the

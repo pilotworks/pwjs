@@ -14,6 +14,7 @@ use pwjs_syntax::is_line_terminator;
 use crate::bigints::parse_literal;
 use crate::cells::JsBigInt;
 use crate::ic::PropertyIc;
+use crate::jit::CompiledCode;
 use crate::object::Object;
 use crate::property::PropertyKey;
 use crate::value::Value;
@@ -88,6 +89,7 @@ pub(crate) struct Code {
     pub words: Box<[u32]>,
     /// For the instructions with a name. Those have been renumbered.
     pub ics: Box<[PropertyIc]>,
+    pub jit: JitState,
     pub constants: Box<[Value]>,
     /// For each constant that is a string, the property key it stands for.
     pub keys: Box<[Option<PropertyKey>]>,
@@ -101,6 +103,15 @@ pub(crate) struct Code {
     source: Rc<Source>,
     /// Where the function is in the source.
     range: Range<u32>,
+}
+
+/// How far a function is on its way to machine code.
+#[derive(Default)]
+pub(crate) struct JitState {
+    /// Grows with each call and each round of a loop.
+    pub heat: Cell<u32>,
+    /// Set once the compiler had a look at the function, which can be in vain.
+    pub code: OnceCell<Option<CompiledCode>>,
 }
 
 /// A template with a tag.
@@ -218,6 +229,7 @@ impl Vm {
             registers: block.registers,
             words: words.into(),
             ics: ics.into(),
+            jit: JitState::default(),
             constants,
             keys: keys.into(),
             globals: globals.into(),

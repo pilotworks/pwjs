@@ -28,6 +28,7 @@ mod ic;
 mod interpreter;
 mod iterator_helpers;
 mod iterators;
+pub mod jit;
 mod json;
 mod math;
 mod modules;

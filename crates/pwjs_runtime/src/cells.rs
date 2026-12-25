@@ -10,6 +10,7 @@ use crate::collections::WeakTable;
 use crate::modules::ImportBinding;
 use crate::object::Object;
 use crate::property::PropertyKey;
+use crate::slots::Slots;
 use crate::structure::Structure;
 use crate::value::Value;
 use crate::weak_refs::WeakCell;
@@ -164,31 +165,34 @@ pub(crate) struct KeyIterator {
 /// The captured variables of one scope.
 pub(crate) struct Environment {
     pub parent: Option<Gc<Environment>>,
-    pub(crate) slots: Box<[StdCell<Value>]>,
+    pub(crate) slots: Slots,
 }
 
 impl Environment {
     /// Creates an environment whose variables are all uninitialized.
     pub fn new(parent: Option<Gc<Environment>>, count: usize) -> Self {
-        let slots = vec![StdCell::new(Value::EMPTY); count].into();
+        let slots = Slots::new();
+        (0..count).for_each(|_| slots.push(Value::EMPTY));
         Self { parent, slots }
     }
 
     /// Returns a copy that shares nothing but the parent.
     pub fn duplicate(&self) -> Self {
+        let slots = Slots::new();
+        self.slots.iter().for_each(|value| slots.push(value));
         Self {
             parent: self.parent,
-            slots: self.slots.clone(),
+            slots,
         }
     }
 
     pub fn get(&self, slot: usize) -> Value {
-        self.slots[slot].get()
+        self.slots.get(slot)
     }
 
     // The write barrier goes here.
     pub fn set(&self, slot: usize, value: Value) {
-        self.slots[slot].set(value);
+        self.slots.set(slot, value);
     }
 }
 
@@ -220,7 +224,7 @@ cells! {
     Accessor = 2 {}
     Environment = 3 {
         fn extra_bytes(&self) -> usize {
-            size_of_val(&*self.slots)
+            self.slots.len() * size_of::<Value>()
         }
     }
     Code = 4 {

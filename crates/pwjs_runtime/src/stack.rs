@@ -209,6 +209,11 @@ impl Drop for Stack {
 /// The methods read and write the stack, so each needs a frame that is still on
 /// it. Values are bit copies of `u64`, which `Value` is transparent over.
 impl Frame {
+    /// Returns the address of the first register.
+    pub fn registers(self) -> *mut u64 {
+        self.0.as_ptr()
+    }
+
     /// # Safety
     ///
     /// The frame must be on the stack, and `offset` one of the constants above.

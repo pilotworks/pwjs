@@ -11,6 +11,7 @@ use crate::code::Code;
 use crate::convert::{number_to_string, to_boolean};
 use crate::error::{ErrorKind, Pending, Throw};
 use crate::iterators::Iterator;
+use crate::jit::{Compiler, Enter, HELPERS, Request};
 use crate::object::{Function, MappedArguments, Object, ObjectKind, accessor};
 use crate::operators::{is_nullish, strict_equals};
 use crate::property::{Attributes, PropertyKey, Slot};
@@ -68,6 +69,46 @@ impl Vm {
         self.run_frame(frame, handler.target)
     }
 
+    /// Returns the entry for each word of the bytecode, or null.
+    #[inline(always)]
+    fn machine_code(&self, code: &Code) -> *const usize {
+        match code.jit.code.get() {
+            Some(Some(compiled)) => compiled.entries.as_ptr(),
+            _ => std::ptr::null(),
+        }
+    }
+
+    /// Counts a call or a round of a loop, and compiles the function if that makes enough.
+    #[inline(always)]
+    fn heat_up(&self, code: &Code) {
+        let heat = code.jit.heat.get().saturating_add(1);
+        code.jit.heat.set(heat);
+        if let Some((compiler, threshold)) = self.jit_compiler
+            && heat >= threshold
+            && code.jit.code.get().is_none()
+        {
+            compile_machine_code(code, compiler);
+        }
+    }
+
+    /// Returns where to go on in the bytecode.
+    ///
+    /// # Safety
+    ///
+    /// `entry` must be from the machine code of `code`, and `frame` must be the top of the
+    /// stack and belong to it.
+    #[inline(always)]
+    unsafe fn run_machine_code(&mut self, code: &Code, frame: Frame, entry: usize) -> u32 {
+        let compiled = code.jit.code.get().and_then(Option::as_ref);
+        let enter = compiled.expect("it has an entry").enter;
+        // SAFETY: the JIT put a function of this type there. It only touches the registers
+        // of the frame, and the cells that they lead to.
+        unsafe {
+            let enter = std::mem::transmute::<usize, Enter>(enter);
+            enter(frame.registers(), entry, &raw const *self) as u32
+        }
+    }
+
     /// Runs from `pc` on until the frame returns. It must be the top of the stack.
     pub(crate) fn run_frame(&mut self, frame: Frame, pc: u32) -> Result<Value, Throw> {
         let mut frame = frame;
@@ -76,6 +117,8 @@ impl Vm {
         // SAFETY: the frame is on the stack.
         let mut code = unsafe { frame.code() };
         let mut words = code.words.as_ptr();
+        // The entries of the machine code for `code`, or null.
+        let mut machine_code = self.machine_code(&code);
 
         // The safety of the macros below: `CodeBlock::verify` checked that every
         // instruction is complete, and that registers, constants and jump
@@ -103,6 +146,14 @@ impl Vm {
         }
 
         loop {
+            if !machine_code.is_null() {
+                // SAFETY: there is an entry for each word of the code.
+                let entry = unsafe { *machine_code.add(pc as usize) };
+                if entry != 0 {
+                    // SAFETY: the entry is from this code, and `frame` belongs to it.
+                    pc = unsafe { self.run_machine_code(&code, frame, entry) };
+                }
+            }
             let start = pc;
             let first = word!();
             let mut op = decode_op(first);
@@ -132,6 +183,7 @@ impl Vm {
                             (code, self.stack_top) = unsafe { (frame.code(), frame.end()) };
                             self.top_frame = Some(frame);
                             words = code.words.as_ptr();
+                            machine_code = self.machine_code(&code);
                             pc = handler.target;
                             set!(handler.register, exception);
                             continue;
@@ -200,6 +252,7 @@ impl Vm {
                     // SAFETY: the caller is still on the stack below.
                     (code, self.stack_top) = unsafe { (frame.code(), frame.end()) };
                     words = code.words.as_ptr();
+                    machine_code = self.machine_code(&code);
                     pc = to.pc;
                     set!(to.dst, value);
                 }};
@@ -221,6 +274,8 @@ impl Vm {
                     frame = pushed;
                     code = call.code;
                     words = code.words.as_ptr();
+                    self.heat_up(&code);
+                    machine_code = self.machine_code(&code);
                     pc = 0;
                     // SAFETY: `frame` was just pushed.
                     self.stack_top = unsafe { frame.end() };
@@ -732,6 +787,10 @@ impl Vm {
                 Op::Jump | Op::Loop => {
                     // SAFETY: as for `word!`, which would also advance `pc`.
                     pc = unsafe { *words.add(pc as usize) };
+                    if op == Op::Loop && machine_code.is_null() {
+                        self.heat_up(&code);
+                        machine_code = self.machine_code(&code);
+                    }
                 }
                 Op::JumpIfTrue => {
                     let target = word!();
@@ -1269,6 +1328,25 @@ fn name_of(code: &Code, constant: u32) -> String {
 #[inline(always)]
 fn index_of(key: Value) -> Option<u32> {
     u32::try_from(key.as_i32()?).ok()
+}
+
+#[cold]
+#[inline(never)]
+fn compile_machine_code(code: &Code, compiler: Compiler) {
+    let ics: Vec<_> = code
+        .ics
+        .iter()
+        .map(|ic| (&raw const *ic).expose_provenance())
+        .collect();
+    let compiled = compiler(&Request {
+        words: &code.words,
+        constants: &code.constants,
+        ics: &ics,
+        globals: &code.globals,
+        helpers: &HELPERS,
+    });
+    // Only this function sets it.
+    let _ = code.jit.code.set(compiled);
 }
 
 fn key_of(code: &Code, constant: u32) -> PropertyKey {

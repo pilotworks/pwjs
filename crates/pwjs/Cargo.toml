@@ -15,5 +15,5 @@ pwjs_syntax.workspace = true
 pwjs_jit = { workspace = true, optional = true }
 
 [features]
-default = []
+default = ["jit"]
 jit = ["dep:pwjs_jit"]

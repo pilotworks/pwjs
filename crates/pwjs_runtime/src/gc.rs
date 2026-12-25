@@ -97,6 +97,7 @@ impl Vm {
             async_modules: _,
             identity: _,
             prototype_epoch: _,
+            jit_compiler: _,
             jobs,
             rejections,
             pending: exception,
@@ -282,9 +283,7 @@ unsafe impl Trace for KeyIterator {
 unsafe impl Trace for Environment {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         self.parent.trace(tracer);
-        for slot in &self.slots {
-            slot.get().trace(tracer);
-        }
+        self.slots.iter().for_each(|value| value.trace(tracer));
     }
 }
 

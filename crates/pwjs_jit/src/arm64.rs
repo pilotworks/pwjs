@@ -138,6 +138,11 @@ impl Assembler {
         self.memory(0xB940_0000, dst.0, base, offset, 4);
     }
 
+    /// Loads a byte.
+    pub fn load8(&mut self, dst: Reg, base: Reg, offset: usize) {
+        self.memory(0x3940_0000, dst.0, base, offset, 1);
+    }
+
     /// Moves the upper bits down, filling with zeros.
     pub fn shr_imm(&mut self, dst: Reg, src: Reg, bits: u32) {
         let src = u32::from(src.0) << 5;
@@ -203,6 +208,52 @@ impl Assembler {
     /// Jumps to the address in a register.
     pub fn jump_to(&mut self, address: Reg) {
         self.code.push(0xD61F_0000 | u32::from(address.0) << 5);
+    }
+
+    /// Calls the function at the address in a register.
+    pub fn call(&mut self, address: Reg) {
+        self.code.push(0xD63F_0000 | u32::from(address.0) << 5);
+    }
+
+    /// Loads the word at `base + index * 8`.
+    pub fn load_indexed(&mut self, dst: Reg, base: Reg, index: Reg) {
+        let (dst, base, index) = (u32::from(dst.0), u32::from(base.0), u32::from(index.0));
+        self.code.push(0xF860_7800 | index << 16 | base << 5 | dst);
+    }
+
+    /// Stores to `base + index * 8`.
+    pub fn store_indexed(&mut self, src: Reg, base: Reg, index: Reg) {
+        let (src, base, index) = (u32::from(src.0), u32::from(base.0), u32::from(index.0));
+        self.code.push(0xF820_7800 | index << 16 | base << 5 | src);
+    }
+
+    /// Loads a word that is up to 32 words below `base`.
+    pub fn load_below(&mut self, dst: Reg, base: Reg, words: usize) {
+        assert!((1..=32).contains(&words));
+        let offset = (-(words as i32 * 8)) as u32 & 0x1FF;
+        let base = u32::from(base.0) << 5;
+        self.code
+            .push(0xF840_0000 | offset << 12 | base | u32::from(dst.0));
+    }
+
+    pub fn sign_extend32(&mut self, dst: Reg, src: Reg) {
+        self.convert(0x9340_7C00, dst.0, src.0);
+    }
+
+    pub fn zero_extend32(&mut self, dst: Reg, src: Reg) {
+        // Any 32-bit operation clears the upper half.
+        self.or32(dst, src, src);
+    }
+
+    /// Creates a stack frame, and saves the registers from 19 to 24 in it.
+    pub fn save_registers(&mut self) {
+        self.code
+            .extend([0xA9BC_7BFD, 0xA901_53F3, 0xA902_5BF5, 0xA903_63F7]);
+    }
+
+    pub fn restore_registers(&mut self) {
+        self.code
+            .extend([0xA943_63F7, 0xA942_5BF5, 0xA941_53F3, 0xA8C4_7BFD]);
     }
 
     pub fn ret(&mut self) {
