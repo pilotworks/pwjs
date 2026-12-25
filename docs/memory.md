@@ -92,7 +92,7 @@ How a minor collection finds the old cells to look at depends on the type:
 
 Machine code only changes a slot if the flag of the slots says that they are in the list already. Otherwise a helper or the interpreter does the instruction.
 
-Machine code also allocates objects, up to `Heap::LIMIT`. It never starts a collection itself. The helpers that can do so need all values of the current functions in frames below the top of the VM stack, which is why code with inlined functions completes the frames first.
+Machine code also allocates objects, up to `Heap::LIMIT`. It never starts a collection itself. The baseline code has all values in the frame when it calls a helper that can. The optimized code for a loop has them in registers and on the native stack, which the GC scans as well.
 
 A missing barrier frees a cell that is still in use, which can go unnoticed for long. `PWJS_GC_VERIFY=1` makes every minor collection check that no cell it keeps leads to one that it frees. Use it together with `PWJS_GC_STRESS`. `PWJS_GC_LOG=1` prints how long each collection took.
 

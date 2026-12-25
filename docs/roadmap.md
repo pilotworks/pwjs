@@ -14,7 +14,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 | M7 | Fast interpreter | Done, except for a comparison with QuickJS |
 | M8 | Baseline JIT | In progress: complete on ARM64, x86-64 is missing |
 | M9 | Generational GC | Done |
-| M10 | Optimizing JIT | In progress: optimizes loops and inlines small functions in them. SSA is missing |
+| M10 | Optimizing JIT | Done on ARM64, for loops |
 
 **The first usable version is the end of M6.** From M7 on, the work is performance.
 

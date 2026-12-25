@@ -180,3 +180,25 @@ Measured on 2026-12-25 on the same machine, with 5 runs each. `before` is commit
 | strings | 26 | 26 | 28 | 17 | 15 | 1.02x | 0.92x | 1.55x | 1.80x |
 | tree | 34 | 32 | 71 | 61 | 22 | 1.06x | 0.47x | 0.55x | 1.51x |
 | geometric mean |  |  |  |  |  | 1.15x | 0.55x | 0.74x | 2.19x |
+
+### The optimizing JIT with SSA
+
+Measured on 2026-12-25 on the same machine, with 5 runs each. `before` is commit `dc38ed0`, `now` is `42bf96e`, and `nojit` is that with `PWJS_JIT=0`.
+
+| Program | before | now | nojit | jsc-nojit | jsc | now speed | nojit speed | jsc-nojit speed | jsc speed |
+|---|---|---|---|---|---|---|---|---|---|
+| allocation | 207 | 126 | 735 | 477 | 44 | 1.65x | 0.28x | 0.43x | 4.68x |
+| arrays | 42 | 35 | 78 | 61 | 32 | 1.19x | 0.54x | 0.69x | 1.33x |
+| closures | 29 | 28 | 44 | 49 | 31 | 1.05x | 0.65x | 0.59x | 0.93x |
+| fib | 42 | 41 | 145 | 97 | 24 | 1.03x | 0.29x | 0.44x | 1.79x |
+| garbage | 239 | 216 | 365 | 221 | 74 | 1.11x | 0.66x | 1.08x | 3.23x |
+| inlining | 301 | 35 | 860 | 720 | 55 | 8.58x | 0.35x | 0.42x | 5.50x |
+| nbody | 43 | 28 | 91 | 81 | 25 | 1.54x | 0.48x | 0.54x | 1.74x |
+| numeric | 68 | 56 | 335 | 268 | 64 | 1.21x | 0.20x | 0.25x | 1.06x |
+| polymorphic | 28 | 28 | 58 | 61 | 26 | 1.00x | 0.48x | 0.46x | 1.05x |
+| properties | 19 | 12 | 53 | 46 | 22 | 1.51x | 0.35x | 0.41x | 0.83x |
+| regexp | 31 | 31 | 35 | 16 | 18 | 0.99x | 0.88x | 1.89x | 1.69x |
+| sort | 56 | 54 | 60 | 41 | 36 | 1.03x | 0.94x | 1.36x | 1.54x |
+| strings | 34 | 28 | 36 | 26 | 23 | 1.24x | 0.95x | 1.31x | 1.48x |
+| tree | 46 | 46 | 99 | 92 | 33 | 1.00x | 0.47x | 0.51x | 1.41x |
+| geometric mean |  |  |  |  |  | 1.36x | 0.49x | 0.63x | 1.69x |

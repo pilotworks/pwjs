@@ -190,21 +190,25 @@ A function is compiled once its calls and rounds of loops add up to 100. `PWJS_J
 
 ### Tier 3: optimizing
 
-Works on one loop at a time, once it has run 1000 rounds in baseline code, and only if it can translate every instruction in it. Array literals and closures are among those it cannot. Calls and `throw` that never ran do not count: reaching one leaves the loop.
+Works on one loop at a time, once it has run 1000 rounds in baseline code, and only if it can translate every instruction in it. Array literals, closures, `for...of` and `super` are among those it cannot. Calls and `throw` that never ran do not count: reaching one leaves the loop. See `optimizing/mod.rs` in `pwjs_jit`.
 
-1. Look at what the registers of the frame hold right now, and guess that their types stay like that.
-2. Find the types of all other values by following the code until nothing changes.
-3. Keep the numbers that are used most in registers of the processor, as plain int32 or doubles.
+1. **List the instructions**, with those of the functions that become a part of the loop. Look at what the registers of the frame hold right now, guess that their types stay like that, and find the types of all other values by following the code.
+2. **Build a graph in SSA form.** Guesses about objects come from the inline caches: which structure an object has, where the property is, which function a call leads to. Each check is an operation of its own, and what relies on it has it as an argument.
+3. **Simplify.** An operation that was done before with the same arguments is not done again. One that gives the same result in every round moves before the loop. For reads and checks, that also takes that nothing wrote to the same area of memory in between, such as "slot 2 of objects with this structure". Values that were just written do not have to be read.
+4. **Assign registers** for the whole loop, with a linear scan. What does not fit goes to the native stack, where the GC finds it, as it scans that conservatively.
+5. **Write the code.** The frame only gets the values when the loop ends or a guess was wrong.
 
-Every check that fails leads to code that puts the numbers back into the frame and returns to the interpreter, just like in tier 2. This works at any instruction, as each one checks everything before it changes anything. The next version of the loop also covers the types that did not fit, and calculates with doubles where an int32 overflowed. After too many failures, the loop stays in tier 2.
+**Leaving.** Every check has a snapshot, which says what the registers of the frame should hold at that instruction. If the check fails, the code writes that and returns to the interpreter. This works at any instruction, as each one checks everything before it changes anything. Snapshots leave out registers that nobody reads any more. A check that moved before the loop goes back to the start of the loop. The next version of the code does not move that one, and covers the types that did not fit. After too many failures, the loop stays in tier 2.
 
-**Inlining.** If a call always led to the same small function, its instructions become a part of the loop, behind a check that the callee still has that code. This works for calls in inlined functions too, up to three levels. The registers of the function are where they would be in a real frame, right after the frame of its caller. The code writes `this` and the callee into the header, but leaves out the rest. `new` works the same way, if the function creates `this` itself, which leaves out derived classes. The cache of the call remembers where such functions keep their `prototype`. When a check fails, it completes the headers of all frames up to there, so the interpreter finds the stack that ordinary calls would have left. The same happens before calls of functions of the engine and before allocating with a helper, for stack traces and the GC. The cell of the loop's function keeps the inlined functions alive.
+The machine code contains the addresses of structures, prototypes and functions. The cell of the loop's function keeps these alive.
+
+**Inlining.** If a call always led to the same small function, its instructions become a part of the loop, behind a check that the callee still has that code. This works for calls in inlined functions too, up to three levels, and for `new` if the function creates `this` itself, which leaves out derived classes. The registers of the function are where they would be in a real frame, right after the frame of its caller. When a check fails, the code also completes the headers of all frames up to there, so the interpreter finds the stack that ordinary calls would have left. The same happens before calls of functions of the engine, for stack traces. A few functions of `Math` take an instruction instead of a call.
 
 A loop stays in tier 2 if it calls functions that are too big or that contain loops, recursion, `try`, `arguments` or closures, or if one call leads to different functions.
 
-There is no SSA form yet, so nothing gets moved out of loops, and repeated checks stay.
+Objects that never leave the loop still get allocated, and elements of arrays go through a helper.
 
-`PWJS_JIT_GIVE_UP=1` makes each version of a loop give up at another instruction, to test that the frame is right at each of them.
+`PWJS_JIT_GIVE_UP=1` makes each version of a loop give up at another instruction after three rounds, to test that the snapshots are right at each of them.
 
 ### Platform constraints
 
