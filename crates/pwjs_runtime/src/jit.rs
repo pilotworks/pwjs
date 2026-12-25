@@ -141,11 +141,13 @@ pub enum LoopCallee {
     },
     /// The function with this index, which can become a part of the code.
     Function(usize),
-    /// The same for `new`.
+    /// The same for `new` and `super()`.
     Class {
         index: usize,
         class: Class,
     },
+    /// One of these functions.
+    Several([Option<usize>; 3]),
 }
 
 /// What `new` needs to know to create `this`. Structures are addresses.
@@ -158,6 +160,8 @@ pub struct Class {
     pub prototype: u64,
     /// The structure of new objects.
     pub instances: u64,
+    /// Whether the function that gets called creates `this`. Otherwise it calls `super()`.
+    pub creates_this: bool,
 }
 
 /// The functions of the engine that machine code can do by itself.
@@ -375,6 +379,21 @@ pub struct Helpers {
     pub strict_equals: extern "C" fn(Value, Value) -> u64,
     /// Compares like `==`. Returns `empty` if that could run JS.
     pub loosely_equals: unsafe extern "C" fn(*mut Vm, Value, Value) -> Value,
+    /// Creates an object with the structure at this address, and with these values in its
+    /// slots.
+    pub new_object_from: unsafe extern "C" fn(*mut Vm, u64, *const Value, u64) -> Value,
+    /// Returns the prototype of an object, or `null`.
+    pub prototype_of: extern "C" fn(Value) -> Value,
+    /// Returns the object that a function is a method of.
+    pub home_object: extern "C" fn(Value) -> Value,
+    /// Returns 0 if a class has fields or private methods.
+    pub is_plain_class: extern "C" fn(Value) -> u64,
+    /// Gets the prototype and the key. Returns `empty` for anything but a plain value.
+    pub get_super: unsafe extern "C" fn(*mut Vm, Value, Value) -> Value,
+    /// Gets the object and the name. Returns `empty` for anything but a plain value.
+    pub get_private: unsafe extern "C" fn(*mut Vm, Value, Value) -> Value,
+    /// Gets the object, the name and the value. Returns 0 if that takes more.
+    pub set_private: unsafe extern "C" fn(*mut Vm, Value, Value, Value) -> u64,
     pub get_element: extern "C" fn(Value, Value) -> Value,
     /// Can also append to an array.
     pub set_element: unsafe extern "C" fn(*mut Vm, Value, Value, Value) -> u64,
@@ -485,6 +504,13 @@ pub(crate) static HELPERS: Helpers = Helpers {
     is_true,
     strict_equals: strict_equals_helper,
     loosely_equals,
+    new_object_from,
+    prototype_of,
+    home_object,
+    is_plain_class,
+    get_super,
+    get_private,
+    set_private,
     get_element,
     set_element,
     elements_tag: ELEMENTS + ElementsCell::TAG,
@@ -537,6 +563,105 @@ extern "C" fn strict_equals_helper(a: Value, b: Value) -> u64 {
 
 fn index_of(key: Value) -> Option<u32> {
     u32::try_from(key.as_i32()?).ok()
+}
+
+/// # Safety
+///
+/// `vm` must be valid, `structure` the address of a structure that is alive, and `values` the
+/// address of as many values as that has slots, which must fit into the cell.
+unsafe extern "C" fn new_object_from(
+    vm: *mut Vm,
+    structure: u64,
+    values: *const Value,
+    count: u64,
+) -> Value {
+    // SAFETY: as the caller promises.
+    let object = unsafe { new_object_with(vm, structure) };
+    let slots = &object.downcast::<Object>().expect("just created").slots;
+    // SAFETY: as the caller promises.
+    let values = unsafe { std::slice::from_raw_parts(values, count as usize) };
+    values.iter().for_each(|value| slots.push(*value));
+    object
+}
+
+extern "C" fn prototype_of(object: Value) -> Value {
+    let object = object.downcast::<Object>();
+    let prototype = object.and_then(|object| object.prototype());
+    prototype.map_or(Value::NULL, Value::from_cell)
+}
+
+extern "C" fn home_object(function: Value) -> Value {
+    let function = function.downcast::<Object>();
+    let home = function.and_then(|function| function.as_function()?.home.get());
+    Value::from_cell(home.expect("the compiler sets it if the code uses it"))
+}
+
+extern "C" fn is_plain_class(class: Value) -> u64 {
+    let class = class.downcast::<Object>();
+    let data = class.as_ref().and_then(|class| class.as_function());
+    data.is_some_and(|function| {
+        let class = function.class.as_ref();
+        class.is_none_or(|class| {
+            class.private_methods.borrow().is_empty() && class.initializer.get().is_none()
+        })
+    })
+    .into()
+}
+
+/// # Safety
+///
+/// `vm` must be valid.
+unsafe extern "C" fn get_super(vm: *mut Vm, base: Value, key: Value) -> Value {
+    // SAFETY: as in `call`.
+    let vm = unsafe { &mut *vm };
+    let mut find = || {
+        let key = PropertyKey::String(key.downcast()?);
+        let mut current = base.downcast::<Object>();
+        while let Some(object) = current {
+            if !matches!(
+                object.kind,
+                ObjectKind::Ordinary(_) | ObjectKind::Function(_)
+            ) {
+                return None;
+            }
+            if let Some(slot) = vm.own_property(object, key) {
+                let is_plain = !slot.attributes.has(Attributes::ACCESSOR);
+                return is_plain.then_some(slot.value);
+            }
+            current = object.prototype();
+        }
+        None
+    };
+    find().unwrap_or(Value::EMPTY)
+}
+
+/// # Safety
+///
+/// `vm` must be valid.
+unsafe extern "C" fn get_private(vm: *mut Vm, base: Value, name: Value) -> Value {
+    // SAFETY: as in `call`.
+    let vm = unsafe { &mut *vm };
+    let slot = vm.private_slot(base, name);
+    let slot = slot.filter(|(_, slot)| !slot.attributes.has(Attributes::ACCESSOR));
+    slot.map_or(Value::EMPTY, |(_, slot)| slot.value)
+}
+
+/// # Safety
+///
+/// `vm` must be valid.
+unsafe extern "C" fn set_private(vm: *mut Vm, base: Value, name: Value, value: Value) -> u64 {
+    // SAFETY: as in `call`.
+    let vm = unsafe { &mut *vm };
+    match (vm.private_slot(base, name), name.downcast()) {
+        (Some((object, slot)), Some(name))
+            if slot.attributes.has(Attributes::WRITABLE)
+                && !slot.attributes.has(Attributes::ACCESSOR) =>
+        {
+            vm.define(object, PropertyKey::Symbol(name), value, slot.attributes);
+            1
+        }
+        _ => 0,
+    }
 }
 
 extern "C" fn get_element(base: Value, key: Value) -> Value {

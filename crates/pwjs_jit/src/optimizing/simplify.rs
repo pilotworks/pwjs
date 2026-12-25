@@ -56,7 +56,9 @@ fn area(op: Op) -> Option<Area> {
         Op::CheckGrows => Area::Growth,
         Op::MarkDirty => Area::Dirty,
         Op::CheckEpoch(_) => Area::Epoch,
-        Op::GetNamed(_) => Area::Properties,
+        Op::GetNamed(_) | Op::GetSuper | Op::GetPrivate => Area::Properties,
+        // Only these can change with the epoch: a prototype, and what a class has.
+        Op::PrototypeOf | Op::CheckPlainClass => Area::Epoch,
         _ => return None,
     })
 }
@@ -66,7 +68,7 @@ fn changes(op: Op, area: Area) -> bool {
     match op {
         Op::CallNative(_) => true,
         // These can do anything to an object, and run the GC.
-        Op::SetNamed(_) | Op::DefineNamed { .. } => !matches!(
+        Op::SetNamed(_) | Op::SetPrivate | Op::DefineNamed { .. } => !matches!(
             area,
             Area::Env(_) | Area::Global(_) | Area::Elements | Area::Shape | Area::Length
         ),
@@ -105,7 +107,9 @@ fn is_repeatable(op: Op) -> bool {
 
 /// Whether the operation is fine at any place where its arguments are there.
 fn is_harmless(op: Op) -> bool {
-    is_repeatable(op) && area(op).is_none() && !matches!(op, Op::OuterEnv(_) | Op::ObjectOr)
+    is_repeatable(op)
+        && area(op).is_none()
+        && !matches!(op, Op::OuterEnv(_) | Op::ObjectOr | Op::HomeObject)
 }
 
 /// Where a version of an area comes from.
@@ -123,7 +127,82 @@ pub fn simplify(program: &Program<'_>, graph: &mut Graph) {
     leave_loops(program, graph, &versions);
     remove_phis(graph);
     remove_repeated(graph);
+    // Everything stays where it is from here on.
+    for inst in &mut graph.insts {
+        let count = match inst.op {
+            Op::Slots => 1,
+            Op::LoadSlot { .. } => 2,
+            Op::LoadElement => 3,
+            _ => continue,
+        };
+        inst.args.truncate(count);
+    }
     remove_unused(graph);
+    find_virtual(program, graph);
+    remove_unused(graph);
+}
+
+/// How many properties the virtual objects of a snapshot can have together.
+const MAX_VIRTUAL_PROPERTIES: usize = 24;
+
+/// Finds the objects that only exist for snapshots, and leaves out creating them.
+fn find_virtual(program: &Program<'_>, graph: &mut Graph) {
+    let mut escapes = vec![false; graph.insts.len()];
+    let mut used_exits = Vec::new();
+    for block in &graph.order {
+        for id in &graph.blocks[*block].insts {
+            let inst = &graph.insts[id.index()];
+            for (at, arg) in inst.args.iter().enumerate() {
+                if at > 0 || !matches!(inst.op, Op::AddProperty { .. }) {
+                    escapes[graph.root(*arg).index()] = true;
+                }
+            }
+            used_exits.extend(inst.exit);
+            // The frames for the call need `this` and the callee.
+            if let (Op::CallNative(_), Some(exit)) = (inst.op, inst.exit) {
+                let snapshot = &graph.snapshots[graph.exits[exit].snapshot];
+                for (register, value) in &snapshot.values {
+                    if program.is_header(*register) {
+                        escapes[graph.root(*value).index()] = true;
+                    }
+                }
+            }
+        }
+        if let End::Leave(exit) = graph.blocks[*block].end {
+            used_exits.push(exit);
+        }
+    }
+    let is_object = |id: Id| matches!(graph.op(id), Op::NewObject(_));
+    // Too many at once would not fit where the code puts them.
+    for exit in used_exits {
+        let snapshot = &graph.snapshots[graph.exits[exit].snapshot];
+        let objects = snapshot.values.iter().map(|(_, value)| *value);
+        let mut objects: Vec<_> = objects
+            .filter(|value| is_object(graph.root(*value)) && !escapes[graph.root(*value).index()])
+            .collect();
+        objects.sort_unstable();
+        objects.dedup();
+        let count: usize = objects
+            .iter()
+            .map(|object| graph.virtual_object(*object).1.len())
+            .sum();
+        if count > MAX_VIRTUAL_PROPERTIES {
+            for object in objects {
+                escapes[graph.root(object).index()] = true;
+            }
+        }
+    }
+    let is_virtual = (0..graph.insts.len() as u32).map(|index| {
+        let id = Id(index);
+        let root = graph.root(id);
+        let is_change = matches!(graph.op(id), Op::NewObject(_) | Op::AddProperty { .. });
+        is_change && is_object(root) && !escapes[root.index()]
+    });
+    let is_virtual: Vec<_> = is_virtual.collect();
+    for block in &mut graph.blocks {
+        block.insts.retain(|id| !is_virtual[id.index()]);
+    }
+    graph.is_virtual = is_virtual;
 }
 
 /// Replaces each use of an operation by another one.
@@ -505,6 +584,9 @@ fn find_simpler(graph: &Graph, id: Id) -> Option<Simpler> {
                 return Some(Simpler::Known(args[0]));
             }
         }
+        Op::CheckIs(wanted) if op_of(args[0]) == Op::Constant(wanted) => {
+            return Some(Simpler::Known(args[0]));
+        }
         Op::Truncate => {
             if op_of(args[0]) == Op::IntToDouble {
                 return Some(Simpler::Known(first_arg(args[0])));
@@ -619,15 +701,13 @@ fn remove_unused(graph: &mut Graph) {
                 open.push(*id);
             }
             if let Some(exit) = inst.exit {
-                let snapshot = &graph.snapshots[graph.exits[exit].snapshot];
-                open.extend(snapshot.values.iter().map(|(_, value)| *value));
+                open.extend(graph.snapshot_values(graph.exits[exit].snapshot));
             }
         }
         match graph.blocks[block].end {
             End::Branch { condition, .. } => open.push(condition),
             End::Leave(exit) => {
-                let snapshot = &graph.snapshots[graph.exits[exit].snapshot];
-                open.extend(snapshot.values.iter().map(|(_, value)| *value));
+                open.extend(graph.snapshot_values(graph.exits[exit].snapshot));
             }
             End::Jump(_) => {}
         }

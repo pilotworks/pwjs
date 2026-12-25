@@ -4,12 +4,12 @@ use std::collections::HashMap;
 
 use pwjs_bytecode::Op as Code;
 use pwjs_runtime::Value;
-use pwjs_runtime::jit::{Failure, Intrinsic, Kind, Property};
+use pwjs_runtime::jit::{Class, Failure, Intrinsic, Kind, Property};
 
 use super::graph::{Block, BlockId, End, Exit, Graph, Id, Loop, Op, Repr, Snapshot};
 use super::nodes::{Node, Program, Step, Type, arguments};
 use crate::arm64::Cond;
-use crate::baseline::{CALLEE, THIS};
+use crate::baseline::{CALLEE, NEW_TARGET, THIS};
 
 /// What a block is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +69,10 @@ impl Plan {
             let node = &program.nodes[at];
             match node.step {
                 Step::Return => plan.add_code(program.way_back(node.function)),
+                Step::Choose { other, .. } => {
+                    plan.add_code(at + 1);
+                    plan.add_code(other);
+                }
                 Step::Leave { .. } | Step::Unsupported => {}
                 _ => {
                     if let Ok(target) = target(program, node) {
@@ -148,6 +152,10 @@ impl Plan {
         match node.step {
             Step::Leave { .. } | Step::Unsupported => {}
             Step::Return => successors.push(forward(self, Ok(program.way_back(node.function)))),
+            Step::Choose { other, .. } => {
+                successors.push(forward(self, Ok(last + 1)));
+                successors.push(forward(self, Ok(other)));
+            }
             Step::Normal if node.i.op == Code::Loop => {
                 let header = target(program, node).expect("inner loops are complete");
                 successors.push(self.code[&header]);
@@ -240,6 +248,7 @@ pub fn build(program: &Program<'_>) -> Option<Graph> {
         loops: Vec::new(),
         snapshots: Vec::new(),
         exits: Vec::new(),
+        is_virtual: Vec::new(),
     };
     let mut builder = Builder {
         program,
@@ -451,7 +460,7 @@ impl Builder<'_> {
             let Some((caller, call)) = site.call else {
                 return registers;
             };
-            registers.extend([THIS, CALLEE].map(|word| site.base - word as u16));
+            registers.extend([THIS, CALLEE, NEW_TARGET].map(|word| site.base - word as u16));
             // An exception can still lead to a handler around the call.
             positions = vec![call.offset, call.end];
             function = caller;
@@ -617,6 +626,17 @@ impl Builder<'_> {
                 });
                 return Some(End::Leave(self.graph.exits.len() - 1));
             }
+            Step::Choose { callee, .. } => {
+                let function = self.get(i.narrow[1])?;
+                let function = self.any(function);
+                let code = self.program.part(callee).code;
+                let condition = self.push(Op::HasCode(code), vec![function]);
+                return Some(End::Branch {
+                    condition,
+                    yes: successors[0],
+                    no: successors[1],
+                });
+            }
             Step::Return => {
                 let mut result = if i.op == Code::Return {
                     self.get(a)?
@@ -695,17 +715,18 @@ impl Builder<'_> {
                 let function = self.any(function);
                 let code = self.program.part(callee).code;
                 let function = self.push_guard(Op::CheckCode(code), vec![function]);
+                let mut new_target = self.constant(Value::UNDEFINED);
                 let this = if let Some(class) = class {
-                    let checked =
-                        self.push_guard(Op::CheckStructure(class.structure), vec![function]);
-                    let slots = self.push(Op::Slots, vec![checked]);
-                    let slot = Op::LoadSlot {
-                        structure: class.structure,
-                        slot: class.slot,
-                    };
-                    let prototype = self.push(slot, vec![slots, checked]);
-                    self.push_guard(Op::CheckIs(class.prototype), vec![prototype]);
-                    self.push(Op::NewObject(class.instances), vec![])
+                    new_target = function;
+                    if i.op == Code::SuperCall {
+                        let target = self.get(c)?;
+                        new_target = self.any(target);
+                    }
+                    if class.creates_this {
+                        self.create_this(class, new_target)
+                    } else {
+                        self.constant(Value::EMPTY)
+                    }
                 } else if i.op == Code::CallMethod {
                     let this = self.get(c)?;
                     self.any(this)
@@ -715,6 +736,7 @@ impl Builder<'_> {
                 let base = self.program.sites[callee].base;
                 self.set(base - CALLEE as u16, function);
                 self.set(base - THIS as u16, this);
+                self.set(base - NEW_TARGET as u16, new_target);
                 let undefined = self.constant(Value::UNDEFINED);
                 for register in self.program.registers(callee) {
                     self.set(register, undefined);
@@ -765,7 +787,7 @@ impl Builder<'_> {
                 self.set(a, result);
                 return Some(());
             }
-            Step::Return | Step::Leave { .. } | Step::Unsupported => {
+            Step::Return | Step::Choose { .. } | Step::Leave { .. } | Step::Unsupported => {
                 unreachable!("these end a block")
             }
         }
@@ -956,6 +978,53 @@ impl Builder<'_> {
                 return Some(());
             }
             Code::LoadCallee => self.header(node.function, CALLEE)?,
+            Code::LoadNewTarget => self.header(node.function, NEW_TARGET)?,
+            Code::LoadHomeObject => {
+                let callee = self.header(node.function, CALLEE)?;
+                self.push(Op::HomeObject, vec![callee])
+            }
+            Code::GetSuperConstructor | Code::LoadSuperBase => {
+                let object = self.get(b)?;
+                self.push(Op::PrototypeOf, vec![object])
+            }
+            Code::CheckSuperNotCalled => {
+                let this = self.get(a)?;
+                let this = self.any(this);
+                self.push_guard(Op::CheckIs(Value::EMPTY.to_bits()), vec![this]);
+                return Some(());
+            }
+            Code::InitializeInstance => {
+                let class = self.get(c)?;
+                self.push_guard(Op::CheckPlainClass, vec![class]);
+                // The result has no meaning.
+                self.constant(Value::UNDEFINED)
+            }
+            Code::ConstructorResult => {
+                let (value, this) = (self.get(b)?, self.get(c)?);
+                let (value, this) = (self.any(value), self.any(this));
+                if self.graph.op(value) == Op::Constant(Value::UNDEFINED.to_bits()) {
+                    self.push_guard(Op::CheckNotEmpty, vec![this])
+                } else {
+                    self.push_guard(Op::CheckObject, vec![value])
+                }
+            }
+            Code::GetSuper => {
+                // The register after the prototype has `this`, which only getters need.
+                let (base, key) = (self.get(b)?, self.get(c)?);
+                let args = vec![self.any(base), self.any(key)];
+                self.push_guard(Op::GetSuper, args)
+            }
+            Code::GetPrivate => {
+                let (object, name) = (self.get(b)?, self.get(c)?);
+                let args = vec![self.any(object), self.any(name)];
+                self.push_guard(Op::GetPrivate, args)
+            }
+            Code::SetPrivate => {
+                let (object, name, value) = (self.get(a)?, self.get(b)?, self.get(c)?);
+                let args = vec![self.any(object), self.any(name), self.any(value)];
+                self.push_guard(Op::SetPrivate, args);
+                return Some(());
+            }
             Code::NewArray => self.push(Op::NewArray(word), vec![]),
             Code::DefineElement => {
                 let args = vec![self.get(a)?, self.get(b)?];
@@ -1016,6 +1085,18 @@ impl Builder<'_> {
         };
         self.set(a, result);
         Some(())
+    }
+
+    /// Creates the object for `new.target`.
+    fn create_this(&mut self, class: Class, new_target: Id) -> Id {
+        let structure = class.structure;
+        let checked = self.push_guard(Op::CheckStructure(structure), vec![new_target]);
+        let slots = self.push(Op::Slots, vec![checked]);
+        let slot = class.slot;
+        let load = Op::LoadSlot { structure, slot };
+        let prototype = self.push(load, vec![slots, checked]);
+        self.push_guard(Op::CheckIs(class.prototype), vec![prototype]);
+        self.push(Op::NewObject(class.instances), vec![])
     }
 
     /// Converts a key to an index.
@@ -1202,7 +1283,14 @@ impl Builder<'_> {
                     after,
                     slot,
                 };
-                self.push(op, vec![object, value]);
+                let changed = self.push(op, vec![object, value]);
+                // Snapshots tell from this which properties the object has.
+                let root = self.graph.root(object);
+                for value in self.env.iter_mut().flatten() {
+                    if self.graph.root(*value) == root {
+                        *value = changed;
+                    }
+                }
             }
             _ => {
                 let ic = request.ics[node.i.words[1] as usize];

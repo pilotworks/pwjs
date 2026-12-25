@@ -935,6 +935,12 @@ impl Vm {
                         Some(ObjectKind::Function(function)) if function.code.is_constructor() => {
                             let class = class.expect("just matched");
                             let this = check!(self.new_instance(class, new_target));
+                            if JIT
+                                && !has_spread
+                                && let Some(new_target) = new_target.downcast()
+                            {
+                                self.record_class(new_target, &code.call_ics[ic as usize]);
+                            }
                             enter!(Call {
                                 function: class,
                                 code: function.code,
@@ -1454,10 +1460,10 @@ fn compile_machine_code(code: &Code, compiler: Compiler, is_test: bool) {
 }
 
 /// Only functions with less code become a part of a loop, at most this many of them, and
-/// with at most this many calls inside of each other.
+/// with at most this many calls inside of each other. Each takes two entries of a `CallPath`.
 const MAX_INLINED_WORDS: usize = 120;
 const MAX_INLINED: usize = 16;
-const MAX_INLINED_DEPTH: usize = 3;
+const MAX_INLINED_DEPTH: usize = 3 * 2;
 
 /// A function for [`LoopFunction`].
 struct FunctionInLoop {
@@ -1483,6 +1489,19 @@ fn functions_in_loop(
         properties: Vec::new(),
         path,
     };
+    // Adds what a call leads to, and returns the index.
+    let add = |functions: &mut Vec<FunctionInLoop>,
+               caller: usize,
+               position: u32,
+               callee: Gc<Code>,
+               cells: &mut Vec<AnyGc>| {
+        let mut path = functions[caller].path.clone();
+        // Several functions can be called from the same place.
+        path.extend([position, AnyGc::from(callee).addr() as u32]);
+        functions.push(new(callee, path));
+        cells.push(callee.into());
+        functions.len() - 1
+    };
     let mut functions = vec![new(code, Vec::new())];
     let mut index = 0;
     while index < functions.len() {
@@ -1499,13 +1518,20 @@ fn functions_in_loop(
                 let guess = caller.ics[i.words[1] as usize].guess(prototype_epoch, cells);
                 functions[index].properties.push((i.offset, guess));
             }
-            if !matches!(i.op, Op::Call | Op::CallMethod | Op::New) {
+            if !matches!(i.op, Op::Call | Op::CallMethod | Op::New | Op::SuperCall) {
                 continue;
             }
             let ic = &caller.call_ics[i.words[1] as usize];
+            let depth = functions[index].path.len();
+            let fits = |functions: &Vec<FunctionInLoop>, callee: &Code| {
+                !code.uses_arguments
+                    && depth < MAX_INLINED_DEPTH
+                    && functions.len() <= MAX_INLINED
+                    && can_be_inlined(callee)
+            };
             let callee = match ic.callee() {
                 Callee::Unknown => LoopCallee::Unknown,
-                Callee::Native(function) if i.op != Op::New => {
+                Callee::Native(function) if matches!(i.op, Op::Call | Op::CallMethod) => {
                     let intrinsic = function.and_then(|function| match &function.kind {
                         ObjectKind::Native(native) => Some((function, native.intrinsic.get()?)),
                         _ => None,
@@ -1518,26 +1544,35 @@ fn functions_in_loop(
                         }
                     })
                 }
-                Callee::Function(callee)
-                    if (i.op != Op::New || creates_this(&callee))
-                        && !code.uses_arguments
-                        && functions[index].path.len() < MAX_INLINED_DEPTH
-                        && functions.len() <= MAX_INLINED
-                        && can_be_inlined(&callee) =>
-                {
-                    let class = (i.op == Op::New).then(|| guess_class(ic, cells));
-                    if class == Some(None) {
+                Callee::Function(callee) => {
+                    let constructs = matches!(i.op, Op::New | Op::SuperCall);
+                    let class = constructs.then(|| guess_class(ic, cells));
+                    let can_construct = !constructs || callee.is_constructor();
+                    if class == Some(None) || !can_construct || !fits(&functions, &callee) {
                         continue;
                     }
-                    let mut path = functions[index].path.clone();
-                    path.push(i.offset);
-                    functions.push(new(callee, path));
-                    cells.push(callee.into());
-                    let index = functions.len() - 1;
+                    let index = add(&mut functions, index, i.offset, callee, cells);
                     match class.flatten() {
-                        Some(class) => LoopCallee::Class { index, class },
+                        Some(class) => LoopCallee::Class {
+                            index,
+                            class: Class {
+                                creates_this: creates_this(&callee),
+                                ..class
+                            },
+                        },
                         None => LoopCallee::Function(index),
                     }
+                }
+                Callee::Several if matches!(i.op, Op::Call | Op::CallMethod) => {
+                    let codes: Vec<_> = ic.codes().collect();
+                    if !codes.iter().all(|code| fits(&functions, code)) {
+                        continue;
+                    }
+                    let mut indices = [None; CallIc::CODES];
+                    for (place, code) in indices.iter_mut().zip(codes) {
+                        *place = Some(add(&mut functions, index, i.offset, code, cells));
+                    }
+                    LoopCallee::Several(indices)
                 }
                 _ => continue,
             };
@@ -1557,6 +1592,7 @@ fn guess_class(ic: &CallIc, cells: &mut Vec<AnyGc>) -> Option<Class> {
         slot: slot as u32,
         prototype: Value::from_cell(prototype).to_bits(),
         instances: AnyGc::from(instances).addr() as u64,
+        creates_this: true,
     })
 }
 

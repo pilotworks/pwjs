@@ -315,6 +315,8 @@ pub(crate) enum Callee {
     Function(Gc<Code>),
     /// Always functions of the engine. If it was always the same one, refers to that weakly.
     Native(Option<Gc<Object>>),
+    /// Functions with a few different codes, see [`CallIc::codes`].
+    Several,
     Many,
 }
 
@@ -324,6 +326,8 @@ pub struct CallIc {
     /// Whether there was a call, for machine code.
     is_known: Cell<bool>,
     callee: Cell<Callee>,
+    /// For [`Callee::Several`]. Refers to them weakly.
+    codes: [Cell<Option<Gc<Code>>>; CallIc::CODES],
     /// For `new`: the structure of a class that has its `prototype` in this slot. `None` is 0.
     class: Cell<Option<Gc<Structure>>>,
     prototype_slot: Cell<usize>,
@@ -333,6 +337,8 @@ pub struct CallIc {
 }
 
 impl CallIc {
+    /// How many different codes a call can lead to before that is too many.
+    pub(crate) const CODES: usize = 3;
     pub(crate) const IS_KNOWN: usize = offset_of!(Self, is_known);
 
     pub(crate) const CLASS: usize = offset_of!(Self, class);
@@ -356,10 +362,31 @@ impl CallIc {
             (Callee::Many, _) => return,
             (Callee::Native(old), Callee::Native(new)) if old == new || old.is_none() => return,
             (Callee::Native(_), Callee::Native(_)) => Callee::Native(None),
+            (Callee::Function(old), Callee::Function(new)) => {
+                self.codes[0].set(Some(old));
+                self.codes[1].set(Some(new));
+                Callee::Several
+            }
+            (Callee::Several, Callee::Function(new)) => {
+                if self.codes().any(|code| code == new) {
+                    return;
+                }
+                match self.codes.iter().find(|code| code.get().is_none()) {
+                    Some(free) => {
+                        free.set(Some(new));
+                        return;
+                    }
+                    None => Callee::Many,
+                }
+            }
             _ => Callee::Many,
         };
         self.callee.set(joined);
         self.is_known.set(true);
+    }
+
+    pub(crate) fn codes(&self) -> impl Iterator<Item = Gc<Code>> {
+        self.codes.iter().filter_map(Cell::get)
     }
 
     fn record_prototype(&self, prototype: Gc<Object>) {
@@ -381,6 +408,9 @@ impl CallIc {
         let prototype = self.prototype.get();
         self.prototype
             .set(prototype.filter(|prototype| tracer.is_marked((*prototype).into())));
+        for cell in &self.codes {
+            cell.set(cell.get().filter(|code| tracer.is_marked((*code).into())));
+        }
         match self.callee.get() {
             Callee::Function(code) if !tracer.is_marked(code.into()) => {
                 self.callee.set(Callee::Unknown);
@@ -430,8 +460,14 @@ impl Vm {
             }
         }
         let instance = self.new_instance(class, Value::from_cell(class))?;
+        self.record_class(class, ic);
+        Ok(instance)
+    }
+
+    /// Remembers what a function that `new` calls has as its `prototype`.
+    pub(crate) fn record_class(&mut self, class: Gc<Object>, ic: &CallIc) {
         let structure = class.structure.get();
-        if is_base
+        if class.as_function().is_some()
             && !structure.is_dictionary
             && let Some((slot, attributes)) = structure.lookup(self.names.prototype)
             && !attributes.has(Attributes::ACCESSOR)
@@ -442,7 +478,6 @@ impl Vm {
                 ic.record_prototype(prototype);
             }
         }
-        Ok(instance)
     }
 
     /// Must be called when anything but the value of a property changes in an object that

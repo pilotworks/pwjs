@@ -15,9 +15,7 @@ use super::graph::{BlockId, End, Graph, Id, Op, Repr};
 use super::nodes::{Program, arguments};
 use super::registers::{Calls, Place, Places, UNSAVED, calls, moves};
 use crate::arm64::{Assembler, Cond, Float, Label, Reg, SP, ZERO};
-use crate::baseline::{
-    ARGUMENT_COUNT, CALLEE, CALLER, CODE, HEADER_WORDS, NEW_TARGET, RETURN, SAVED_PC, THIS,
-};
+use crate::baseline::{ARGUMENT_COUNT, CALLER, CODE, RETURN, SAVED_PC};
 use crate::memory::CodeMemory;
 use crate::objects;
 
@@ -131,17 +129,15 @@ fn find_fused(graph: &Graph) -> Vec<bool> {
             let inst = &graph.insts[id.index()];
             inst.args.iter().for_each(|arg| uses[arg.index()] += 1);
             if let Some(exit) = inst.exit {
-                let snapshot = &graph.snapshots[graph.exits[exit].snapshot];
-                let values = snapshot.values.iter();
-                values.for_each(|(_, value)| uses[value.index()] += 1);
+                let values = graph.snapshot_values(graph.exits[exit].snapshot);
+                values.iter().for_each(|value| uses[value.index()] += 1);
             }
         }
         match graph.blocks[*block].end {
             End::Branch { condition, .. } => uses[condition.index()] += 1,
             End::Leave(exit) => {
-                let snapshot = &graph.snapshots[graph.exits[exit].snapshot];
-                let values = snapshot.values.iter();
-                values.for_each(|(_, value)| uses[value.index()] += 1);
+                let values = graph.snapshot_values(graph.exits[exit].snapshot);
+                values.iter().for_each(|value| uses[value.index()] += 1);
             }
             End::Jump(_) => {}
         }
@@ -454,11 +450,49 @@ impl Emitter<'_> {
     fn leave(&mut self, exit: usize, is_exception: bool, stack: usize) {
         let exit = self.graph.exits[exit];
         let snapshot = &self.graph.snapshots[exit.snapshot];
+        // Virtual objects, by where they come from, with the last change.
+        let mut objects: Vec<(Id, Id)> = Vec::new();
         for (register, value) in &snapshot.values {
+            if self.graph.is_virtual(*value) {
+                let root = self.graph.root(*value);
+                match objects.iter_mut().find(|(other, _)| *other == root) {
+                    // Operations have the order in which they were created.
+                    Some((_, last)) => *last = (*last).max(*value),
+                    None => objects.push((root, *value)),
+                }
+                continue;
+            }
             let value = self.boxed(*value, Reg(9));
             self.asm.store(value, FRAME, offset(*register));
         }
+        // Calls would overwrite registers, so the properties go to the native stack first.
+        let mut slot = 0;
+        let mut created = Vec::new();
+        for (root, last) in objects {
+            let (structure, properties) = self.graph.virtual_object(last);
+            created.push((root, structure, slot, properties.len()));
+            for property in properties {
+                let value = self.boxed(property, Reg(9));
+                self.asm.store(value, SP, slot * 8);
+                slot += 1;
+            }
+        }
+        // From here on, the GC sees what is in the frames.
         self.create_frames(snapshot.function);
+        for (root, structure, slot, count) in created {
+            self.asm.mov(Reg(0), VM);
+            self.asm.mov_imm(Reg(1), structure);
+            self.asm.add_imm(Reg(2), SP, slot as u32 * 8);
+            self.asm.mov_imm(Reg(3), count as u64);
+            self.asm
+                .mov_imm(Reg(16), self.helpers.new_object_from as usize as u64);
+            self.asm.call(Reg(16));
+            for (register, value) in &snapshot.values {
+                if self.graph.is_virtual(*value) && self.graph.root(*value) == root {
+                    self.asm.store(Reg(0), FRAME, offset(*register));
+                }
+            }
+        }
         if is_exception {
             self.asm.mov_imm(Reg(9), snapshot.position.into());
             self.store_header(snapshot.function, SAVED_PC, Reg(9));
@@ -484,7 +518,7 @@ impl Emitter<'_> {
     }
 
     /// Completes the frames of a function and its callers up to the first one, apart from
-    /// `this` and the callee. Uses register 9.
+    /// what snapshots have: `this`, `new.target` and the callee. Uses register 9.
     fn create_frames(&mut self, function: usize) {
         if self.program.sites[function].call.is_some() {
             self.fill_headers(function);
@@ -501,13 +535,6 @@ impl Emitter<'_> {
         self.store_header(caller, SAVED_PC, Reg(9));
         self.address(Reg(9), self.program.sites[caller].base);
         self.store_header(function, CALLER, Reg(9));
-        if call.op == Code::New {
-            let base = usize::from(self.program.sites[function].base);
-            self.asm.load(Reg(9), FRAME, (base - CALLEE) * 8);
-        } else {
-            self.asm.mov_imm(Reg(9), Value::UNDEFINED.to_bits());
-        }
-        self.store_header(function, NEW_TARGET, Reg(9));
         let return_to = u64::from(call.end) | u64::from(call.narrow[0]) << 32;
         for (word, value) in [
             (ARGUMENT_COUNT, call.words[0].into()),
@@ -821,6 +848,47 @@ impl Emitter<'_> {
                 self.check_equal(Reg(9), helpers.function_tag.into(), exit);
                 self.asm.load(Reg(9), value, helpers.function_code);
                 self.check_equal(Reg(9), code, exit);
+            }
+            Op::HasCode(code) => {
+                let (no, done) = (self.asm.label(), self.asm.label());
+                let value = self.reg(args[0], Reg(10));
+                if !self.is_object(args[0]) {
+                    self.unless_object(value, no);
+                }
+                self.asm.load8(Reg(9), value, helpers.object_tag);
+                self.check_equal(Reg(9), helpers.function_tag.into(), no);
+                self.asm.load(Reg(9), value, helpers.function_code);
+                self.check_equal(Reg(9), code, no);
+                self.asm.mov_imm(Reg(9), 1);
+                self.asm.jump(done);
+                self.asm.bind(no);
+                self.asm.mov_imm(Reg(9), 0);
+                self.asm.bind(done);
+                self.set(id, Reg(9));
+            }
+            Op::PrototypeOf => {
+                self.call(id, helpers.prototype_of as usize, 0, &args, &[]);
+                self.set(id, Reg(9));
+            }
+            Op::HomeObject => {
+                self.call(id, helpers.home_object as usize, 0, &args, &[]);
+                self.set(id, Reg(9));
+            }
+            Op::CheckPlainClass => {
+                self.call(id, helpers.is_plain_class as usize, 0, &args, &[]);
+                self.exit_if_empty(id);
+            }
+            Op::GetSuper => {
+                self.call(id, helpers.get_super as usize, 1, &args, &[]);
+                self.set_unless_empty(id);
+            }
+            Op::GetPrivate => {
+                self.call(id, helpers.get_private as usize, 1, &args, &[]);
+                self.set_unless_empty(id);
+            }
+            Op::SetPrivate => {
+                self.call(id, helpers.set_private as usize, 1, &args, &[]);
+                self.exit_if_empty(id);
             }
             Op::CheckIs(bits) => {
                 let exit = self.exit(id);
@@ -1280,15 +1348,9 @@ impl Emitter<'_> {
         }
         if node.function != 0 {
             // The frames also need `this` and the callee.
-            let headers: Vec<u16> = (1..self.program.sites.len())
-                .flat_map(|function| {
-                    let base = self.program.sites[function].base;
-                    [base - THIS as u16, base - CALLEE as u16]
-                })
-                .collect();
             let snapshot = &self.graph.snapshots[self.graph.exits[exit].snapshot];
             for (register, value) in &snapshot.values {
-                if headers.contains(register) {
+                if self.program.is_header(*register) {
                     let value = self.boxed(*value, Reg(9));
                     self.asm.store(value, FRAME, offset(*register));
                 }
@@ -1336,6 +1398,3 @@ impl Emitter<'_> {
         self.set(id, Reg(11));
     }
 }
-
-// The headers are where the registers of a function begin, see `Site::base`.
-const _: () = assert!(HEADER_WORDS > CALLEE && HEADER_WORDS > THIS);

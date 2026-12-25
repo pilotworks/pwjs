@@ -47,6 +47,8 @@ pub enum Step {
     Nothing,
     /// Call this function, whose instructions come next. `class` is for `new`.
     Enter { callee: usize, class: Option<Class> },
+    /// Go on if the callee is this function, and otherwise with the instruction at this index.
+    Choose { callee: usize, other: usize },
     /// Return from a function that is a part of the loop.
     Return,
     /// Call a function of the engine.
@@ -92,7 +94,7 @@ pub struct Program<'a> {
 }
 
 pub fn is_call(op: Op) -> bool {
-    matches!(op, Op::Call | Op::CallMethod | Op::New)
+    matches!(op, Op::Call | Op::CallMethod | Op::New | Op::SuperCall)
 }
 
 pub fn is_supported(i: &Instruction) -> bool {
@@ -165,6 +167,16 @@ pub fn is_supported(i: &Instruction) -> bool {
             | Op::NewClosure
             | Op::NewEnv
             | Op::CopyEnv
+            | Op::LoadNewTarget
+            | Op::LoadHomeObject
+            | Op::GetSuperConstructor
+            | Op::CheckSuperNotCalled
+            | Op::InitializeInstance
+            | Op::ConstructorResult
+            | Op::LoadSuperBase
+            | Op::GetSuper
+            | Op::GetPrivate
+            | Op::SetPrivate
     )
 }
 
@@ -178,10 +190,16 @@ fn move_operands(mut i: Instruction, base: u16) -> Option<Instruction> {
     Some(i)
 }
 
-/// Returns the registers with `this` and the arguments of a call.
+/// Whether something comes before the arguments.
+pub fn has_extra_argument(i: &Instruction) -> bool {
+    matches!(i.op, Op::CallMethod | Op::SuperCall)
+}
+
+/// Returns the registers with `this` or `new.target`, if there is one, and the arguments of a
+/// call.
 pub fn arguments(i: &Instruction) -> Range<u16> {
     let first = i.narrow[2];
-    first..first + i.words[0] as u16 + u16::from(i.op == Op::CallMethod)
+    first..first + i.words[0] as u16 + u16::from(has_extra_argument(i))
 }
 
 impl<'a> Program<'a> {
@@ -197,10 +215,11 @@ impl<'a> Program<'a> {
             live: request.functions.iter().map(live_registers).collect(),
         };
         program.add_function(0, request.start, request.end)?;
-        let index = program.nodes.iter().enumerate();
-        program.index = index
-            .map(|(index, node)| ((node.function, node.i.offset), index))
-            .collect();
+        for (index, node) in program.nodes.iter().enumerate() {
+            // An instruction can take several steps.
+            let place = (node.function, node.i.offset);
+            program.index.entry(place).or_insert(index);
+        }
         program.types = vec![None; program.nodes.len()];
         program.infer();
         let is_reached = program.types.iter().map(Option::is_some);
@@ -249,6 +268,8 @@ impl<'a> Program<'a> {
                         Step::CallNative
                     }
                 }
+                // These become several steps below.
+                (_, Some(LoopCallee::Several(_))) => Step::Unsupported,
                 (_, Some(LoopCallee::Function(callee))) => Step::Enter {
                     callee,
                     class: None,
@@ -266,32 +287,68 @@ impl<'a> Program<'a> {
                 _ if is_supported(&i) => Step::Normal,
                 _ => Step::Unsupported,
             };
+            if let Some(LoopCallee::Several(callees)) = callee.map(|(_, callee)| *callee) {
+                let callees: Vec<_> = callees.into_iter().flatten().collect();
+                for (at, &callee) in callees.iter().enumerate() {
+                    let choice = self.nodes.len();
+                    let is_last = at + 1 == callees.len();
+                    if !is_last {
+                        let step = Step::Choose { callee, other: 0 };
+                        self.nodes.push(Node { i, function, step });
+                    }
+                    self.add_call(original, function, callee, None)?;
+                    if !is_last {
+                        let other = self.nodes.len();
+                        self.nodes[choice].step = Step::Choose { callee, other };
+                    }
+                }
+                continue;
+            }
+            if let Step::Enter { callee, class } = step {
+                self.add_call(original, function, callee, class)?;
+                continue;
+            }
             self.nodes.push(Node { i, function, step });
             if self.nodes.len() > MAX_INSTRUCTIONS {
                 return None;
-            }
-            if let Step::Enter { callee, .. } = step {
-                let inner = &self.request.functions[callee];
-                let callee_base = usize::from(base) + part.registers as usize + HEADER_WORDS;
-                let end = callee_base + inner.registers as usize;
-                self.count = self.count.max(end);
-                if end > MAX_REGISTERS {
-                    return None;
-                }
-                self.sites[callee] = Site {
-                    base: callee_base as u16,
-                    call: Some((function, original)),
-                };
-                self.add_function(callee, 0, u32::MAX)?;
             }
         }
         Some(())
     }
 
+    /// Adds a call, given as it is in the bytecode, and the function it leads to.
+    fn add_call(
+        &mut self,
+        call: Instruction,
+        function: usize,
+        callee: usize,
+        class: Option<Class>,
+    ) -> Option<()> {
+        let base = self.sites[function].base;
+        let step = Step::Enter { callee, class };
+        self.nodes.push(Node {
+            i: move_operands(call, base)?,
+            function,
+            step,
+        });
+        let registers = self.request.functions[function].registers as usize;
+        let callee_base = usize::from(base) + registers + HEADER_WORDS;
+        let end = callee_base + self.request.functions[callee].registers as usize;
+        self.count = self.count.max(end);
+        if end > MAX_REGISTERS || self.nodes.len() > MAX_INSTRUCTIONS {
+            return None;
+        }
+        self.sites[callee] = Site {
+            base: callee_base as u16,
+            call: Some((function, call)),
+        };
+        self.add_function(callee, 0, u32::MAX)
+    }
+
     /// Whether a function is there because of `new`.
     pub fn constructs(&self, function: usize) -> bool {
         let call = self.sites[function].call;
-        call.is_some_and(|(_, call)| call.op == Op::New)
+        call.is_some_and(|(_, call)| matches!(call.op, Op::New | Op::SuperCall))
     }
 
     /// Returns the registers of a function, as registers of the first frame.
@@ -300,11 +357,19 @@ impl<'a> Program<'a> {
         base..base + self.request.functions[function].registers as u16
     }
 
+    /// Whether a register is a word of the header of a function's frame.
+    pub fn is_header(&self, register: u16) -> bool {
+        let sites = self.sites.iter().skip(1);
+        sites
+            .map(|site| usize::from(site.base))
+            .any(|base| (base - HEADER_WORDS.min(base)..base).contains(&register.into()))
+    }
+
     /// Returns the registers that a call copies, with where they go.
     pub fn parameters(&self, i: &Instruction, callee: usize) -> impl Iterator<Item = (u16, u16)> {
         let params = self.request.functions[callee].params as usize;
         let to = self.registers(callee).take(params);
-        let skipped = usize::from(i.op == Op::CallMethod);
+        let skipped = usize::from(has_extra_argument(i));
         arguments(i).skip(skipped).zip(to)
     }
 
@@ -383,7 +448,7 @@ impl<'a> Program<'a> {
     /// Whether an instruction decides which one comes next.
     pub fn ends_block(&self, node: &Node) -> bool {
         match node.step {
-            Step::Return | Step::Leave { .. } | Step::Unsupported => true,
+            Step::Return | Step::Choose { .. } | Step::Leave { .. } | Step::Unsupported => true,
             Step::Normal => matches!(
                 node.i.op,
                 Op::Jump
@@ -407,6 +472,7 @@ impl<'a> Program<'a> {
         match node.step {
             Step::Leave { .. } | Step::Unsupported => [None, None],
             Step::Return => [Some(self.way_back(node.function)), None],
+            Step::Choose { other, .. } => [Some(other), next],
             Step::Normal if matches!(node.i.op, Op::Jump | Op::Loop) => [target(), None],
             _ if self.ends_block(node) => [target(), next],
             _ => [None, next],
@@ -419,7 +485,7 @@ impl<'a> Program<'a> {
         let [a, b, c] = i.narrow.map(usize::from);
         match node.step {
             Step::Normal => {}
-            Step::Nothing | Step::Leave { .. } | Step::Unsupported => return,
+            Step::Nothing | Step::Choose { .. } | Step::Leave { .. } | Step::Unsupported => return,
             Step::CallNative => {
                 types[a] = Type::Any;
                 return;

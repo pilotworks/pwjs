@@ -39,6 +39,7 @@ scripts! {
     object_lists,
     object_literals,
     optimizer,
+    polymorphism,
     ropes,
     proxy,
     regexp,

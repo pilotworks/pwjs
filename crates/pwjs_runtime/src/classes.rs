@@ -287,6 +287,13 @@ impl Vm {
         Ok(())
     }
 
+    /// Returns the object and the property for a private name, if that is there.
+    pub(crate) fn private_slot(&mut self, base: Value, name: Value) -> Option<(Gc<Object>, Slot)> {
+        let object = base.downcast::<Object>()?;
+        let key = PropertyKey::Symbol(name.downcast()?);
+        Some((object, self.own_property(object, key)?))
+    }
+
     fn find_private(&mut self, base: Value, key: PropertyKey) -> Result<(Gc<Object>, Slot), Throw> {
         if let Some(object) = base.downcast::<Object>()
             && let Some(slot) = self.own_property(object, key)

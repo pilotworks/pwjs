@@ -99,6 +99,8 @@ pub enum Op {
     /// The value is a function with this code.
     CheckCode(u64),
     CheckIs(u64),
+    /// Whether the value is a function with this code.
+    HasCode(u64),
     CheckNotEmpty,
     /// The object can get another property that fits into the cell.
     CheckGrows,
@@ -134,6 +136,18 @@ pub enum Op {
     },
     GetNamed(usize),
     SetNamed(usize),
+    /// The prototype of an object, or `null`.
+    PrototypeOf,
+    /// The object that a function is a method of.
+    HomeObject,
+    /// The class has no fields and no private methods.
+    CheckPlainClass,
+    /// Prototype and key.
+    GetSuper,
+    /// Object and name.
+    GetPrivate,
+    /// Object, name and value.
+    SetPrivate,
     GetElement,
     SetElement,
 
@@ -196,6 +210,8 @@ impl Op {
             | Self::StoreSlot { .. }
             | Self::DefineNamed { .. }
             | Self::SetNamed(_)
+            | Self::CheckPlainClass
+            | Self::SetPrivate
             | Self::SetElement
             | Self::CheckIndex
             | Self::StoreElement
@@ -240,6 +256,7 @@ impl Op {
             | Self::CompareDouble(_)
             | Self::Is(_)
             | Self::StrictEquals
+            | Self::HasCode(_)
             | Self::IsTrue
             | Self::Not => Repr::Bool,
             Self::Slots | Self::ElementsStart => Repr::Address,
@@ -290,6 +307,7 @@ impl Op {
                 | Self::StoreSlot { .. }
                 | Self::DefineNamed { .. }
                 | Self::SetNamed(_)
+                | Self::SetPrivate
                 | Self::SetElement
                 | Self::StoreElement
                 | Self::PushElement
@@ -381,6 +399,9 @@ pub struct Graph {
     pub loops: Vec<Loop>,
     pub snapshots: Vec<Snapshot>,
     pub exits: Vec<Exit>,
+    /// By operation: whether this creates or changes an object that only snapshots use. Such
+    /// an object is only created when the loop is left.
+    pub is_virtual: Vec<bool>,
 }
 
 impl Graph {
@@ -398,6 +419,45 @@ impl Graph {
             id = self.insts[id.index()].args[0];
         }
         id
+    }
+
+    pub fn is_virtual(&self, id: Id) -> bool {
+        self.is_virtual.get(id.index()).copied().unwrap_or(false)
+    }
+
+    /// Returns the structure of a virtual object, and its properties. `id` is the last
+    /// operation that changed it.
+    pub fn virtual_object(&self, mut id: Id) -> (u64, Vec<Id>) {
+        let mut last = None;
+        let mut properties = Vec::new();
+        loop {
+            let inst = &self.insts[id.index()];
+            match inst.op {
+                Op::AddProperty { after, .. } => {
+                    last = last.or(Some(after));
+                    properties.push(inst.args[1]);
+                    id = inst.args[0];
+                }
+                Op::NewObject(structure) => {
+                    properties.reverse();
+                    return (last.unwrap_or(structure), properties);
+                }
+                other => unreachable!("{other:?} does not create an object"),
+            }
+        }
+    }
+
+    /// Returns the values that a snapshot needs, with those in virtual objects.
+    pub fn snapshot_values(&self, snapshot: usize) -> Vec<Id> {
+        let mut values = Vec::new();
+        for (_, value) in &self.snapshots[snapshot].values {
+            if self.is_virtual(*value) {
+                values.extend(self.virtual_object(*value).1);
+            } else {
+                values.push(*value);
+            }
+        }
+        values
     }
 
     /// Creates an operation without putting it into its block.

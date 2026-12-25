@@ -49,6 +49,12 @@ pub fn calls(op: Op) -> Calls {
         | Op::DefineNamed { .. }
         | Op::GetNamed(_)
         | Op::SetNamed(_)
+        | Op::PrototypeOf
+        | Op::HomeObject
+        | Op::CheckPlainClass
+        | Op::GetSuper
+        | Op::GetPrivate
+        | Op::SetPrivate
         | Op::GetElement
         | Op::SetElement
         | Op::PushElement
@@ -80,7 +86,9 @@ pub enum Calls {
 
 /// Whether the value has to be somewhere, instead of being created where it is used.
 fn needs_place(graph: &Graph, id: Id) -> bool {
-    graph.repr(id) != Repr::None && !matches!(graph.op(id), Op::Constant(_) | Op::Int(_))
+    graph.repr(id) != Repr::None
+        && !graph.is_virtual(id)
+        && !matches!(graph.op(id), Op::Constant(_) | Op::Int(_))
 }
 
 impl Places {
@@ -153,17 +161,17 @@ impl Places {
                         .for_each(|arg| extend(*arg, position, weight));
                 }
                 if let Some(exit) = inst.exit {
-                    let snapshot = &graph.snapshots[graph.exits[exit].snapshot];
-                    let values = snapshot.values.iter();
-                    values.for_each(|(_, value)| extend(*value, position, 0.0));
+                    let values = graph.snapshot_values(graph.exits[exit].snapshot);
+                    values
+                        .into_iter()
+                        .for_each(|value| extend(value, position, 0.0));
                 }
             }
             match graph.blocks[block].end {
                 End::Branch { condition, .. } => extend(condition, end, weight),
                 End::Leave(exit) => {
-                    let snapshot = &graph.snapshots[graph.exits[exit].snapshot];
-                    let values = snapshot.values.iter();
-                    values.for_each(|(_, value)| extend(*value, end, 0.0));
+                    let values = graph.snapshot_values(graph.exits[exit].snapshot);
+                    values.into_iter().for_each(|value| extend(value, end, 0.0));
                 }
                 End::Jump(next) => {
                     for (_, value) in moves(graph, block, next) {
@@ -326,11 +334,8 @@ fn live_at_ends(graph: &Graph) -> Vec<Set> {
         }
     };
     let add_exit = |set: &mut Set, exit: usize| {
-        let snapshot = &graph.snapshots[graph.exits[exit].snapshot];
-        snapshot
-            .values
-            .iter()
-            .for_each(|(_, value)| add(set, *value));
+        let values = graph.snapshot_values(graph.exits[exit].snapshot);
+        values.into_iter().for_each(|value| add(set, value));
     };
     let mut changed = true;
     while changed {

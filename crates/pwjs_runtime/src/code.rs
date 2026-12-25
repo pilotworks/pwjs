@@ -158,7 +158,8 @@ pub(crate) struct LoopState {
     pub failed: RefCell<Vec<(CallPath, Failure)>>,
 }
 
-/// The positions of the calls that lead from a loop to a function in its machine code.
+/// The calls that lead from a loop to a function in its machine code: for each, the position
+/// and a part of the address of the code, which tells functions apart.
 pub(crate) type CallPath = Vec<u32>;
 
 /// A template with a tag.
