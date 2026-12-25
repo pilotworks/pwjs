@@ -110,7 +110,7 @@ impl Vm {
         let code = compile().map_err(|failure| self.throw_failure(failure))?;
         self.declare_globals(&code)?;
         let code = self.load_string(code, &text);
-        let structure = self.root_structure(Some(self.function_prototype));
+        let structure = self.root_structure(Some(self.realm.function_prototype));
         let function = ObjectKind::Function(Function::new(code, env));
         Ok(self.alloc(Object::new(structure, function)))
     }
@@ -125,7 +125,7 @@ impl Vm {
             call: Box::new(move |vm, this, args| create_function(vm, this, args, flow)),
         });
         let key = self.key_from_str("Function");
-        let base = self.own_property(self.global_object, key);
+        let base = self.own_property(self.realm.global_object, key);
         let base = base.expect("`Function` exists").value.downcast();
         self.set_prototype(function, base);
         let value = Value::from_cell(prototype);
@@ -137,7 +137,14 @@ impl Vm {
     /// Defines the global functions that test262 expects from its host: `evalScript` runs a
     /// script, and `unsupported` fails with an error that scripts cannot catch.
     pub fn define_test_functions(&mut self) {
-        let methods: [(&str, u32, Builtin); 3] = [
+        let methods: [(&str, u32, Builtin); 4] = [
+            ("createRealm", 0, |vm, _, _| {
+                let global = vm.create_realm()?;
+                vm.in_realm(global.realm.get(), |vm| {
+                    vm.define_test_functions();
+                    Ok(Value::from_cell(global))
+                })
+            }),
             ("evalScript", 1, |vm, _, args| {
                 let text = vm.to_js_string(arg(args, 0))?.to_string_lossy();
                 let arena = Arena::new();
@@ -162,7 +169,7 @@ impl Vm {
                 Err(vm.throw(ErrorKind::Unsupported, "this function of the host"))
             }),
         ];
-        self.define_methods(self.global_object, &methods);
+        self.define_methods(self.realm.global_object, &methods);
     }
 
     /// Whether a scope with this object has the variable `key`.
@@ -290,7 +297,7 @@ fn create_function(vm: &mut Vm, this: Value, args: &[Value], flow: Flow) -> Resu
         Flow::Async => ("async function", Some(Proto::AsyncFunction)),
         Flow::AsyncGenerator => ("async function*", Some(Proto::AsyncGeneratorFunction)),
     };
-    let default = proto.map_or(vm.function_prototype, |proto| vm.proto(proto));
+    let default = proto.map_or(vm.realm.function_prototype, |proto| vm.proto(proto));
     let new_target = vm.take_new_target(this);
     let mut params = String::new();
     let (body, param_args) = args.split_last().unzip();

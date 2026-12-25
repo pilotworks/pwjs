@@ -17,7 +17,7 @@ use crate::vm::Vm;
 
 impl Vm {
     pub(crate) fn install_json(&mut self) {
-        let json = self.new_object(Some(self.object_prototype));
+        let json = self.new_object(Some(self.realm.object_prototype));
         let methods: [(&str, u32, Builtin); 4] = [
             ("isRawJSON", 1, is_raw_json),
             ("parse", 2, parse),
@@ -28,7 +28,7 @@ impl Vm {
         self.define_tag(json, "JSON");
         let key = self.key_from_str("JSON");
         self.define(
-            self.global_object,
+            self.realm.global_object,
             key,
             Value::from_cell(json),
             Attributes::HIDDEN,
@@ -223,7 +223,7 @@ impl Parser<'_> {
 
     fn object(&mut self, vm: &mut Vm, children: &mut Children) -> Result {
         self.position += 1;
-        let object = vm.new_object(Some(vm.object_prototype));
+        let object = vm.new_object(Some(vm.realm.object_prototype));
         let mut records: Vec<(PropertyKey, Record)> = Vec::new();
         self.skip_whitespace();
         if !self.eat(b'}') {
@@ -290,7 +290,7 @@ fn parse(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
         text.keep_alive();
         return Ok(value);
     };
-    let holder = vm.new_object(Some(vm.object_prototype));
+    let holder = vm.new_object(Some(vm.realm.object_prototype));
     let key = vm.key(&[]);
     vm.define(holder, key, value, Attributes::DEFAULT);
     let revival = Revival {
@@ -321,7 +321,7 @@ impl Revival<'_> {
         let value = vm.get(holder, key)?;
         // The reviver may have replaced it, which makes the record meaningless.
         let record = record.filter(|record| same_value(self.values.get(record.value), value));
-        let context = vm.new_object(Some(vm.object_prototype));
+        let context = vm.new_object(Some(vm.realm.object_prototype));
         if let Some(object) = value.downcast::<Object>() {
             vm.nested(|vm| self.run_children(vm, object, record))?;
         } else if let Some(record) = record {
@@ -466,7 +466,7 @@ fn stringify(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     } else if let Some(string) = space.downcast::<JsString>() {
         writer.gap = string.units().iter().take(10).copied().collect();
     }
-    let holder = vm.new_object(Some(vm.object_prototype));
+    let holder = vm.new_object(Some(vm.realm.object_prototype));
     let key = vm.key(&[]);
     vm.define(holder, key, arg(args, 0), Attributes::DEFAULT);
     if !writer.property(vm, holder, key, arg(args, 0))? {

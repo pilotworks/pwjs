@@ -179,12 +179,26 @@ pub struct Context<'v> {
 impl Context<'_> {
     /// Returns the object with the global variables.
     pub fn global(&mut self) -> HostObject {
-        let global = self.vm.global_object;
+        let global = self.vm.realm.global_object;
         self.vm.host_object(Value::from_cell(global))
     }
 
+    /// Creates another realm, which has its own global object and builtins, and returns that
+    /// global object. Its function `eval` runs scripts there. Objects can move between
+    /// realms freely.
+    ///
+    /// Scripts in other realms never become machine code, and a realm stays until the
+    /// runtime is dropped.
+    pub fn new_realm(&mut self) -> HostResult<HostObject> {
+        let global = self.run(|vm| vm.create_realm().map(Value::from_cell))?;
+        match global {
+            HostValue::Object(global) => Ok(global),
+            _ => unreachable!("the global object is an object"),
+        }
+    }
+
     pub fn new_object(&mut self) -> HostObject {
-        let object = self.vm.new_object(Some(self.vm.object_prototype));
+        let object = self.vm.new_object(Some(self.vm.realm.object_prototype));
         self.vm.host_object(Value::from_cell(object))
     }
 
@@ -310,6 +324,8 @@ impl Vm {
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<T, Throw>,
     ) -> Result<T, Error> {
+        // A panic can have left another one.
+        self.switch_realm(0);
         self.run_outermost(|vm| {
             let result = f(vm);
             let failure = vm.pending.take();
@@ -443,6 +459,6 @@ impl Vm {
         let function = Context { vm: self }.new_function(name, call);
         let value = self.unwrap(&function.handle);
         let key = self.key_from_str(name);
-        self.define(self.global_object, key, value, Attributes::HIDDEN);
+        self.define(self.realm.global_object, key, value, Attributes::HIDDEN);
     }
 }

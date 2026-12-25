@@ -299,7 +299,7 @@ impl Vm {
             (Proto::SetIterator, "Set Iterator", set_iterator_next),
         ] {
             let prototype = self.proto(proto);
-            self.set_prototype(prototype, Some(self.iterator_prototype));
+            self.set_prototype(prototype, Some(self.realm.iterator_prototype));
             self.define_method(prototype, self.names.next, "next", 0, call, hidden);
             self.define_tag(prototype, tag);
         }

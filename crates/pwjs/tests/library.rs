@@ -41,6 +41,7 @@ scripts! {
     optimizer,
     polymorphism,
     ropes,
+    temporal,
     proxy,
     regexp,
     typed_arrays,

@@ -67,42 +67,20 @@ impl Vm {
             stack_base,
             gc_pauses: _,
             root_lists,
-            globals,
+            realm,
+            other_realms,
             type_names,
             atoms,
             names,
             null_structure,
-            global_object,
-            object_prototype,
-            function_prototype,
-            array_prototype,
-            array_class,
-            throw_type_error,
             joining,
-            number_prototype,
-            string_prototype,
-            boolean_prototype,
-            symbol_prototype,
             symbols,
             symbol_registry,
-            iterator_prototype,
-            array_iterator_prototype,
-            array_iterator_next,
-            array_values,
-            string_iterator_prototype,
             native_new_target,
-            protos,
-            eval_function,
-            promise_class,
-            regexp_class,
-            regexp_exec,
             regexp_cache: _,
-            buffer_classes,
-            typed_arrays,
             kept_alive,
             registries,
             module_loader: _,
-            modules,
             started_module_env,
             async_modules: _,
             identity: _,
@@ -112,79 +90,44 @@ impl Vm {
             jit_give_up_at: _,
             panic: _,
             object_image: _,
-            last_match,
-            self_hosted,
             interrupt: _,
             interrupt_address: _,
             jobs,
+            waiters,
             rejections,
             pending: exception,
             random_state: _,
             top_frame: _,
-            error_prototypes,
         } = self;
         let trace_roots = |tracer: &mut Tracer<'_>| {
             pending.trace(tracer);
             if let Some(Pending::Exception(value, _)) = exception {
                 value.trace(tracer);
             }
-            error_prototypes[..].trace(tracer);
+            realm.trace(tracer);
+            let others = other_realms.iter().flatten();
+            others.for_each(|realm| realm.trace(tracer));
             if let Some(base) = stack_base {
                 tracer.mark_native_stack(*base);
             }
             stack.trace(*stack_top, tracer);
             root_lists.trace(tracer);
-            globals.trace(tracer);
             type_names.all().trace(tracer);
             names.all().trace(tracer);
             null_structure.trace(tracer);
-            last_match.trace(tracer);
-            self_hosted.trace(tracer);
-            let functions = [
-                throw_type_error,
-                array_iterator_next,
-                array_values,
-                eval_function,
-                promise_class,
-                regexp_class,
-                regexp_exec,
-            ];
             jobs.iter().for_each(|job| job.trace(tracer));
             rejections.trace(tracer);
-            buffer_classes[..].trace(tracer);
+            waiters.iter().for_each(|waiter| waiter.trace(tracer));
             kept_alive.trace(tracer);
-            modules.values().for_each(|module| module.trace(tracer));
             started_module_env.trace(tracer);
-            for (prototype, class) in typed_arrays.iter() {
-                prototype.trace(tracer);
-                class.trace(tracer);
-            }
-            functions.map(|function| *function).trace(tracer);
             for (_, symbol) in symbols.all() {
                 symbol.trace(tracer);
             }
             for symbol in symbol_registry.values() {
                 symbol.trace(tracer);
             }
-            array_class.trace(tracer);
             native_new_target.trace(tracer);
-            protos[..].trace(tracer);
             joining.trace(tracer);
-            for object in [
-                global_object,
-                object_prototype,
-                function_prototype,
-                array_prototype,
-                number_prototype,
-                string_prototype,
-                boolean_prototype,
-                symbol_prototype,
-                iterator_prototype,
-                array_iterator_prototype,
-                string_iterator_prototype,
-            ] {
-                object.trace(tracer);
-            }
         };
         let clear_weak = |tracer: &Tracer<'_>| {
             // Without this, every property name ever used would stay.
@@ -345,6 +288,7 @@ unsafe impl Trace for Object {
             ObjectKind::Ordinary(_)
             | ObjectKind::Array(_)
             | ObjectKind::Date(_)
+            | ObjectKind::Temporal(_)
             | ObjectKind::RawJson
             | ObjectKind::ArrayBuffer(_)
             | ObjectKind::Global

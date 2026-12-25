@@ -76,6 +76,8 @@ pub(crate) struct Code {
     pub kind: Option<FunctionKind>,
     pub flow: Flow,
     pub strict: bool,
+    /// The number of the realm that the global variables are in.
+    pub realm: u16,
     /// See `CodeBlock::strict_parts`.
     strict_parts: Box<[(u32, u32)]>,
     pub params: u32,
@@ -250,7 +252,7 @@ impl Vm {
                     | Op::DeleteGlobal
             );
             if let (true, Some(key)) = (is_global, keys[index]) {
-                globals[index] = self.globals.index_of(key);
+                globals[index] = self.realm.globals.index_of(key);
             }
         }
         let constants = block.constants.into_iter().zip(&keys);
@@ -275,6 +277,7 @@ impl Vm {
             kind,
             flow: block.flow,
             strict: block.strict,
+            realm: self.realm.id,
             strict_parts: block.strict_parts.into(),
             params: block.params,
             has_simple_params: block.has_simple_params,

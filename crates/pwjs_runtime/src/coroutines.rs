@@ -219,7 +219,10 @@ impl Vm {
         let saved = coroutine.saved.borrow_mut().take();
         let saved = saved.expect("the coroutine is waiting");
         coroutine.state.set(State::Running);
-        let result = self.nested(|vm| vm.run_saved(object, &saved, mode, value));
+        let realm = self.realm_of(saved.function);
+        let result = self.in_realm(realm, |vm| {
+            vm.nested(|vm| vm.run_saved(object, &saved, mode, value))
+        });
         if coroutine.state.get() == State::Running {
             coroutine.state.set(State::Done);
         }
@@ -370,7 +373,7 @@ impl Vm {
     }
 
     fn result_object(&mut self, value: Value, done: bool) -> Value {
-        let result = self.new_object(Some(self.object_prototype));
+        let result = self.new_object(Some(self.realm.object_prototype));
         self.define(result, self.names.value, value, Attributes::DEFAULT);
         let done = Value::from_bool(done);
         self.define(result, self.names.done, done, Attributes::DEFAULT);
@@ -709,7 +712,7 @@ impl Vm {
             Attributes::HIDDEN,
         );
 
-        let base = self.iterator_prototype;
+        let base = self.realm.iterator_prototype;
         for (proto, base, methods, functions, name) in [
             (
                 Proto::Generator,
@@ -752,7 +755,7 @@ impl Vm {
             ),
         ] {
             let prototype = self.proto(proto);
-            self.set_prototype(prototype, Some(self.function_prototype));
+            self.set_prototype(prototype, Some(self.realm.function_prototype));
             self.define_tag(prototype, name);
             self.install_function_class(prototype, name, flow);
         }

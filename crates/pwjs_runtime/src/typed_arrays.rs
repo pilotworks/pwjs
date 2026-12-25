@@ -192,7 +192,7 @@ impl Vm {
 
     /// Creates an array of the same class as `like`, without asking for its species.
     fn same_typed_array(&mut self, like: &TypedArray, length: usize) -> Result<Gc<Object>> {
-        let (prototype, _) = self.typed_arrays[like.kind as usize];
+        let (prototype, _) = self.realm.typed_arrays[like.kind as usize];
         self.new_typed_array(prototype, like.kind, length as u64)
     }
 
@@ -222,7 +222,7 @@ impl Vm {
         length: Option<usize>,
     ) -> Result<Gc<Object>> {
         let kind = typed_array(&object).expect("the caller checked").kind;
-        let (_, default) = self.typed_arrays[kind as usize];
+        let (_, default) = self.realm.typed_arrays[kind as usize];
         let class = self.species_constructor(object, Value::from_cell(default))?;
         let result = self.construct_typed_array(class, args, length)?;
         let new_kind = typed_array(&result).expect("just checked").kind;
@@ -289,7 +289,7 @@ impl Vm {
         let values = values.expect("just defined").value;
         let key = self.symbols.iterator;
         self.define(base_prototype, key, values, Attributes::HIDDEN);
-        let to_string = self.own_property(self.array_prototype, self.names.to_string);
+        let to_string = self.own_property(self.realm.array_prototype, self.names.to_string);
         let to_string = to_string.expect("arrays come first").value;
         let key = self.names.to_string;
         self.define(base_prototype, key, to_string, Attributes::HIDDEN);
@@ -321,7 +321,7 @@ impl Vm {
             for object in [class, prototype] {
                 self.define(object, key, size, Attributes::NONE);
             }
-            self.typed_arrays.push((prototype, class));
+            self.realm.typed_arrays.push((prototype, class));
         }
     }
 }
@@ -347,7 +347,7 @@ fn constructor(vm: &mut Vm, this: Value, args: &[Value], kind: ElementKind) -> R
         let message = format!("`{}` needs `new`", class_name(kind));
         return Err(vm.throw(ErrorKind::TypeError, message));
     }
-    let (default, _) = vm.typed_arrays[kind as usize];
+    let (default, _) = vm.realm.typed_arrays[kind as usize];
     let Some(source) = arg(args, 0).downcast::<Object>() else {
         let length = vm.to_index(arg(args, 0))?;
         let prototype = vm.prototype_for(new_target, default)?;
@@ -572,7 +572,7 @@ const METHODS: [(&str, u32, Builtin); 14] = [
 
 fn iterator(vm: &mut Vm, this: Value, listing: Listing) -> Result {
     let (object, _) = vm.check_typed_array(this)?;
-    let structure = vm.root_structure(Some(vm.array_iterator_prototype));
+    let structure = vm.root_structure(Some(vm.realm.array_iterator_prototype));
     let iterator = ObjectKind::ArrayIterator(ArrayIterator::new(object, listing));
     Ok(Value::from_cell(vm.alloc(Object::new(structure, iterator))))
 }

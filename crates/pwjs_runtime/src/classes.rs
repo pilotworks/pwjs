@@ -157,8 +157,8 @@ impl Vm {
         parent: Value,
         key: Value,
     ) -> Result<(Gc<Object>, Gc<Object>), Throw> {
-        let mut class_parent = self.function_prototype;
-        let mut prototype_parent = Some(self.object_prototype);
+        let mut class_parent = self.realm.function_prototype;
+        let mut prototype_parent = Some(self.realm.object_prototype);
         if parent.is_null() {
             prototype_parent = None;
         } else if !parent.is_empty() {
@@ -219,13 +219,26 @@ impl Vm {
         }
         if !value.is_undefined() {
             let message = "the constructor of a derived class can only return an object";
-            return Err(self.throw(ErrorKind::TypeError, message));
+            return Err(self.throw_in_caller(ErrorKind::TypeError, message));
         }
         if this.is_empty() {
             let message = "the constructor has to call `super()`";
-            return Err(self.throw(ErrorKind::ReferenceError, message));
+            return Err(self.throw_in_caller(ErrorKind::ReferenceError, message));
         }
         Ok(this)
+    }
+
+    /// Throws an error of the realm that called the running function.
+    fn throw_in_caller(&mut self, kind: ErrorKind, message: &str) -> Throw {
+        // SAFETY: the top frame and its callers are on the stack.
+        let caller = self.top_frame.and_then(|frame| unsafe { frame.caller() });
+        // SAFETY: as above.
+        let realm = caller.map_or(0, |caller| unsafe { caller.code() }.realm);
+        let current = self.realm.id;
+        self.switch_realm(realm);
+        let error = self.throw(kind, message);
+        self.switch_realm(current);
+        error
     }
 
     fn check_super(&mut self, base: Value, key: PropertyKey) -> Result<Gc<Object>, Throw> {

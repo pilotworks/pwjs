@@ -102,7 +102,7 @@ fn subject<const TYPED: bool>(vm: &mut Vm, this: Value) -> Result<Subject> {
 impl Vm {
     /// Creates an array with `length` holes.
     pub(crate) fn new_array(&mut self, length: u32) -> Gc<Object> {
-        let structure = self.root_structure(Some(self.array_prototype));
+        let structure = self.root_structure(Some(self.realm.array_prototype));
         let array = Object::new(structure, ObjectKind::Array(Default::default()));
         if let ObjectKind::Array(own) = &array.kind {
             own.value.set(length);
@@ -124,9 +124,9 @@ impl Vm {
         };
         let length = own.value.get();
         // A prototype with elements could have a setter there.
-        let has_plain_prototypes = array.prototype() == Some(self.array_prototype)
-            && self.array_prototype.prototype() == Some(self.object_prototype)
-            && [self.array_prototype, self.object_prototype]
+        let has_plain_prototypes = array.prototype() == Some(self.realm.array_prototype)
+            && self.realm.array_prototype.prototype() == Some(self.realm.object_prototype)
+            && [self.realm.array_prototype, self.realm.object_prototype]
                 .iter()
                 .all(|prototype| prototype.elements.borrow().dense_len() == Some(0));
         let is_possible = has_plain_prototypes
@@ -223,7 +223,8 @@ impl Vm {
 
     /// Returns `Array`.
     fn array_constructor(&mut self) -> Gc<Object> {
-        self.array_class
+        self.realm
+            .array_class
             .expect("set when the builtins were installed")
     }
 
@@ -273,6 +274,9 @@ impl Vm {
         }
         let mut class = self.get(original, self.names.constructor)?;
         if let Some(object) = class.downcast::<Object>() {
+            if self.is_other_array_class(object) {
+                return self.result_array(length);
+            }
             class = self.get(object, self.symbols.species)?;
             if class.is_null() {
                 class = Value::UNDEFINED;
@@ -310,7 +314,7 @@ impl Vm {
 
 /// <https://tc39.es/ecma262/#sec-array>
 pub(crate) fn array_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
-    let prototype = vm.instance_prototype(this, vm.array_prototype)?;
+    let prototype = vm.instance_prototype(this, vm.realm.array_prototype)?;
     let array = match args {
         [length] if length.is_number() => {
             let length = vm.to_array_length(*length)?;

@@ -98,7 +98,7 @@ const METHODS: [(&str, u32, Builtin); 11] = [
 
 impl Vm {
     pub(crate) fn install_iterator_helpers(&mut self) {
-        let base = self.iterator_prototype;
+        let base = self.realm.iterator_prototype;
         self.define_methods(base, &METHODS);
         let class = self.define_class("Iterator", 0, Box::new(constructor), base);
         self.define_methods(class, &[("concat", 0, concat), ("from", 1, from)]);
@@ -256,7 +256,7 @@ fn constructor(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
         let message = "`Iterator` is only for other classes to extend";
         return Err(vm.throw(ErrorKind::TypeError, message));
     }
-    let prototype = vm.instance_prototype(this, vm.iterator_prototype)?;
+    let prototype = vm.instance_prototype(this, vm.realm.iterator_prototype)?;
     Ok(Value::from_cell(vm.new_object(Some(prototype))))
 }
 
@@ -398,7 +398,7 @@ fn from(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     let iterator = vm.get_flattenable(arg(args, 0), true)?;
     let mut ancestor = iterator.object.downcast::<Object>();
     while let Some(object) = ancestor {
-        if object == vm.iterator_prototype {
+        if object == vm.realm.iterator_prototype {
             return Ok(iterator.object);
         }
         ancestor = vm.get_prototype_of(object)?;

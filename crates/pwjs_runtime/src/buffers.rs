@@ -305,7 +305,7 @@ impl Vm {
         let construct: NativeCall =
             Box::new(|vm, this, args| buffer_constructor(vm, this, args, false));
         let class = self.define_class("ArrayBuffer", 1, construct, prototype);
-        self.buffer_classes[0] = Value::from_cell(class);
+        self.realm.buffer_classes[0] = Value::from_cell(class);
         self.define_species(class);
         self.define_methods(class, &[("isView", 1, is_view)]);
 
@@ -329,7 +329,7 @@ impl Vm {
         let construct: NativeCall =
             Box::new(|vm, this, args| buffer_constructor(vm, this, args, true));
         let class = self.define_class("SharedArrayBuffer", 1, construct, prototype);
-        self.buffer_classes[1] = Value::from_cell(class);
+        self.realm.buffer_classes[1] = Value::from_cell(class);
         self.define_species(class);
 
         let prototype = self.proto(Proto::DataView);
@@ -495,7 +495,7 @@ fn slice(vm: &mut Vm, this: Value, args: &[Value], is_shared: bool) -> Result {
     let start = vm.to_position(arg(args, 0), length, 0)?;
     let end = vm.to_position(arg(args, 1), length, length)?;
     let count = end.saturating_sub(start);
-    let default = vm.buffer_classes[usize::from(is_shared)];
+    let default = vm.realm.buffer_classes[usize::from(is_shared)];
     let class = vm.species_constructor(object, default)?;
     let result = vm.construct(class, &[Value::from_f64(count as f64)])?;
     let new = this_buffer(vm, result, is_shared)?;

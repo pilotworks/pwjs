@@ -298,14 +298,16 @@ impl Vm {
         values: &[Value],
         call: ClosureCall,
     ) -> Value {
-        let structure = self.root_structure(Some(self.function_prototype));
+        let structure = self.root_structure(Some(self.realm.function_prototype));
         let closure = NativeClosure {
             name,
             length,
             values: values.iter().copied().map(Cell::new).collect(),
             call,
         };
-        Value::from_cell(self.alloc(Object::new(structure, ObjectKind::Closure(closure))))
+        let closure = self.alloc(Object::new(structure, ObjectKind::Closure(closure)));
+        closure.realm.set(self.realm.id);
+        Value::from_cell(closure)
     }
 
     /// Returns `value` itself if it is a promise, otherwise one that has it as its result.
@@ -313,7 +315,7 @@ impl Vm {
     pub(crate) fn promise_resolve(&mut self, value: Value) -> Result<Gc<Object>> {
         if let Some(promise) = is_promise(value) {
             let constructor = self.get(promise, self.names.constructor)?;
-            if constructor == self.promise_class {
+            if constructor == self.realm.promise_class {
                 return Ok(promise);
             }
         }
@@ -367,9 +369,10 @@ impl Vm {
                 // The previous script or job is done.
                 self.kept_alive.clear();
                 self.run_job(job)?;
+                self.wake_late_waiters();
             }
             self.kept_alive.clear();
-            if !self.run_cleanups()? {
+            if !self.run_cleanups()? && !self.sleep_for_waiters()? {
                 return Ok(());
             }
         }
@@ -471,7 +474,7 @@ impl Vm {
 
     /// <https://tc39.es/ecma262/#sec-newpromisecapability>
     fn new_capability(&mut self, class: Value) -> Result<Capability> {
-        if class == self.promise_class {
+        if class == self.realm.promise_class {
             return Ok(Capability::Internal(self.new_promise()));
         }
         let object = class.downcast::<Object>();
@@ -525,7 +528,7 @@ impl Vm {
         self.define_methods(prototype, &methods);
         self.define_tag(prototype, "Promise");
         let class = self.define_class("Promise", 1, Box::new(constructor), prototype);
-        self.promise_class = Value::from_cell(class);
+        self.realm.promise_class = Value::from_cell(class);
         let methods: [(&str, u32, Builtin); 8] = [
             ("all", 1, |vm, this, args| {
                 combine(vm, this, args, Combinator::All)
@@ -662,7 +665,7 @@ fn then(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
         let message = format!("{} is not a promise", describe(this));
         return Err(vm.throw(ErrorKind::TypeError, message));
     };
-    let class = vm.species_constructor(promise, vm.promise_class)?;
+    let class = vm.species_constructor(promise, vm.realm.promise_class)?;
     let capability = vm.new_capability(class)?;
     let result = capability.promise();
     let handler = |value: Value| {
@@ -683,7 +686,7 @@ fn finally(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
         let message = format!("{} is not a promise", describe(this));
         return Err(vm.throw(ErrorKind::TypeError, message));
     };
-    let class = vm.species_constructor(promise, vm.promise_class)?;
+    let class = vm.species_constructor(promise, vm.realm.promise_class)?;
     let callback = arg(args, 0);
     let key = vm.names.then;
     if !is_callable(callback) {
@@ -739,7 +742,7 @@ fn with_resolvers(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
             reject,
         } => (promise, resolve, reject),
     };
-    let result = vm.new_object(Some(vm.object_prototype));
+    let result = vm.new_object(Some(vm.realm.object_prototype));
     for (name, value) in [
         ("promise", promise),
         ("resolve", resolve),
@@ -989,7 +992,7 @@ fn settled_result(
     let Some(index) = take_index(vm, values) else {
         return Ok(Value::UNDEFINED);
     };
-    let result = vm.new_object(Some(vm.object_prototype));
+    let result = vm.new_object(Some(vm.realm.object_prototype));
     let status = vm.new_string_from(status);
     let key = vm.key_from_str("status");
     vm.define(result, key, status, Attributes::DEFAULT);
@@ -1034,7 +1037,7 @@ fn from_sync_step(
         Mode::Return => match vm.get_method(sync.object, vm.names.return_)? {
             Some(method) => vm.call(method, sync.object, args)?,
             None => {
-                let result = vm.new_object(Some(vm.object_prototype));
+                let result = vm.new_object(Some(vm.realm.object_prototype));
                 let value = arg(args, 0);
                 vm.define(result, vm.names.value, value, Attributes::DEFAULT);
                 vm.define(result, vm.names.done, Value::TRUE, Attributes::DEFAULT);
@@ -1068,7 +1071,7 @@ fn from_sync_step(
         }
     };
     let unwrap = vm.new_closure("", 1, &[Value::from_bool(done)], |vm, values, _, args| {
-        let result = vm.new_object(Some(vm.object_prototype));
+        let result = vm.new_object(Some(vm.realm.object_prototype));
         vm.define(result, vm.names.value, arg(args, 0), Attributes::DEFAULT);
         vm.define(result, vm.names.done, values[0].get(), Attributes::DEFAULT);
         Ok(Value::from_cell(result))

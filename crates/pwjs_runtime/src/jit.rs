@@ -29,6 +29,7 @@ use crate::ic::{CallIc, PropertyIc};
 use crate::object::{ArrayLength, Function, Object, ObjectKind, use_inline_slots};
 use crate::operators::{MAX_STRING_LENGTH, is_nullish, strict_equals};
 use crate::property::{Attributes, PropertyKey};
+use crate::realm::Realm;
 use crate::slots::Slots;
 use crate::stack::{Call, Frame, ReturnTo, Stack};
 use crate::value::Value;
@@ -470,7 +471,7 @@ pub(crate) static HELPERS: Helpers = Helpers {
         Heap::cell_size::<Object>()
     },
     vm_object_image: offset_of!(Vm, object_image),
-    vm_object_prototype: offset_of!(Vm, object_prototype),
+    vm_object_prototype: offset_of!(Vm, realm) + offset_of!(Realm, object_prototype),
     vm_prototype_epoch: offset_of!(Vm, prototype_epoch),
     object_inline_slots: Gc::<Object>::VALUE_OFFSET
         + offset_of!(Object, kind)
@@ -955,7 +956,7 @@ unsafe extern "C" fn call(
                 value: pushed.registers().addr() as u64,
             }
         }
-        ObjectKind::Native(native) if !constructs => {
+        ObjectKind::Native(native) if !constructs && object.realm.get() == vm.realm.id => {
             // SAFETY: the frame is on the stack.
             unsafe { frame.save_pc(position) };
             // A panic must not go through machine code. The interpreter goes on with it.
@@ -1005,7 +1006,7 @@ unsafe extern "C" fn call_native(
 unsafe extern "C" fn new_object(vm: *mut Vm) -> Value {
     // SAFETY: as in `call`.
     let vm = unsafe { &mut *vm };
-    let object = vm.new_object(Some(vm.object_prototype));
+    let object = vm.new_object(Some(vm.realm.object_prototype));
     Value::from_cell(object)
 }
 
@@ -1103,7 +1104,7 @@ extern "C" fn set_outer(callee: Value, hops: u64, slot: u64, value: Value) {
 /// `vm` must be valid.
 unsafe extern "C" fn get_global(vm: *const Vm, index: u64) -> Value {
     // SAFETY: as in `get_named`.
-    let global = unsafe { &(*vm).globals }.get(index as u32);
+    let global = unsafe { &(*vm).realm.globals }.get(index as u32);
     match (global.lexical, global.property) {
         (Some(lexical), _) => lexical.value,
         (None, Some(slot)) if !slot.attributes.has(Attributes::ACCESSOR) => slot.value,
@@ -1116,7 +1117,7 @@ unsafe extern "C" fn get_global(vm: *const Vm, index: u64) -> Value {
 /// `vm` must be valid.
 unsafe extern "C" fn set_global(vm: *mut Vm, index: u64, value: Value) -> u64 {
     // SAFETY: as in `get_named`. Nothing else has a reference to the variables.
-    let global = unsafe { &mut (*vm).globals }.get_mut(index as u32);
+    let global = unsafe { &mut (*vm).realm.globals }.get_mut(index as u32);
     let place = match (&mut global.lexical, &mut global.property) {
         (Some(lexical), _) if !lexical.is_const && !lexical.value.is_empty() => &mut lexical.value,
         (None, Some(slot))

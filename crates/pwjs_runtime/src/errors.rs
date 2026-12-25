@@ -100,7 +100,7 @@ impl Vm {
             return self.proto(Proto::AggregateError);
         }
         let index = ErrorKind::CLASSES.iter().position(|class| *class == kind);
-        self.error_prototypes[index.expect("the kind has a class")]
+        self.realm.error_prototypes[index.expect("the kind has a class")]
     }
 
     /// Creates an error object. A message that is `undefined` is left out.
@@ -176,7 +176,7 @@ impl Vm {
         let is_error = |object: &Gc<Object>| {
             let mut current = Some(*object);
             while let Some(object) = current {
-                if object == self.error_prototypes[0] {
+                if object == self.realm.error_prototypes[0] {
                     return true;
                 }
                 current = object.prototype();
@@ -227,9 +227,12 @@ impl Vm {
 
     pub(crate) fn install_errors(&mut self) {
         let methods: [(&str, u32, Builtin); 1] = [("toString", 0, error_to_string)];
-        self.define_methods(self.error_prototypes[0], &methods);
+        self.define_methods(self.realm.error_prototypes[0], &methods);
         let mut base = None;
-        for (kind, prototype) in ErrorKind::CLASSES.into_iter().zip(self.error_prototypes) {
+        for (kind, prototype) in ErrorKind::CLASSES
+            .into_iter()
+            .zip(self.realm.error_prototypes)
+        {
             let call =
                 move |vm: &mut Self, this: Value, args: &[Value]| construct(vm, this, kind, args);
             let class = self.define_class(kind.name(), 1, Box::new(call), prototype);
@@ -268,7 +271,7 @@ impl Vm {
         ];
         for (prototype, name, length, call) in classes {
             let prototype = self.proto(prototype);
-            self.set_prototype(prototype, Some(self.error_prototypes[0]));
+            self.set_prototype(prototype, Some(self.realm.error_prototypes[0]));
             let class = self.define_class(name, length, call, prototype);
             self.set_prototype(class, base);
             for (key, text) in [(self.names.name, name), (self.names.message, "")] {

@@ -13,7 +13,7 @@ pub(crate) const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 impl Vm {
     /// `Number` must exist already.
     pub(crate) fn install_number_functions(&mut self) {
-        let global = self.global_object;
+        let global = self.realm.global_object;
         let methods: [(&str, u32, Builtin); 5] = [
             ("eval", 1, crate::evals::eval),
             ("isFinite", 1, is_finite),
@@ -23,7 +23,7 @@ impl Vm {
         ];
         self.define_methods(global, &methods);
         let key = self.key_from_str("eval");
-        self.eval_function = self.own_property(global, key).expect("just defined").value;
+        self.realm.eval_function = self.own_property(global, key).expect("just defined").value;
 
         let key = self.key_from_str("Number");
         let number = self.own_property(global, key).expect("Number exists").value;

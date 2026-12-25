@@ -19,6 +19,7 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 | D-13 | Big integers: `num-bigint` | Accepted |
 | D-14 | Time zones: `chrono` and `iana-time-zone` | Accepted |
 | D-15 | No lazy parsing | Accepted |
+| D-16 | `Temporal`: `temporal` | Accepted |
 
 ## D-01: Write it in Rust
 
@@ -104,3 +105,9 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 **Why:** early errors have to be found in every function anyway, so only generating bytecode could be put off. Parsing and compiling 835 KB of npm libraries takes about 10 ms, which is little next to running them.
 **Cost:** functions that never run take up memory for their bytecode.
 **Revisit when:** startup time or the memory for code matters to a program.
+
+## D-16: `Temporal`
+
+**Why:** most of `Temporal` is arithmetic with calendars, time zones and rounding that has nothing to do with the engine. The `temporal` crate follows the steps of the spec, gets its calendars from ICU4X, and contains the time zone database, so that results are the same on every platform. `pwjs_runtime` only reads arguments and options, in the order that scripts can observe.
+**Cost:** a second source of time zones next to the one for `Date`, which uses the database of the operating system. `temporal/convert.rs` checks a few kinds of strings itself that the crate gets wrong.
+**Revisit when:** `Intl` is there. `Date` could then use the same data.

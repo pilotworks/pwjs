@@ -13,15 +13,17 @@ use crate::runner::Outcome;
 
 /// What test262 expects from the host, as far as it is possible in JS.
 const HOST: &str = "
-var $262 = (function (evalScript, detachArrayBuffer, unsupported) {
+var $262 = (function host(global) {
+    var { createRealm, evalScript, detachArrayBuffer, unsupported } = global;
     // Nothing else is left on the global object.
-    delete globalThis.evalScript;
-    delete globalThis.detachArrayBuffer;
-    delete globalThis.unsupported;
+    delete global.createRealm;
+    delete global.evalScript;
+    delete global.detachArrayBuffer;
+    delete global.unsupported;
     return {
-        global: globalThis,
+        global,
         gc: function () {},
-        createRealm: unsupported,
+        createRealm: () => host(createRealm()),
         agent: {
             broadcast: unsupported,
             getReport: unsupported,
@@ -29,10 +31,10 @@ var $262 = (function (evalScript, detachArrayBuffer, unsupported) {
             sleep: unsupported,
             start: unsupported,
         },
-        evalScript: evalScript,
-        detachArrayBuffer: detachArrayBuffer,
+        evalScript,
+        detachArrayBuffer,
     };
-})(evalScript, detachArrayBuffer, unsupported);
+})(globalThis);
 ";
 
 /// Reads tests from the standard input and writes the outcomes to the standard
@@ -103,12 +105,7 @@ fn run_test(
             Some("Test262:AsyncTestComplete") => Outcome::Passed,
             Some(line) => {
                 let message = line.trim_start_matches("Test262:AsyncTestFailure:");
-                match message.split_once(": ") {
-                    Some((_, name)) if is_missing(name) => {
-                        Outcome::Unsupported(format!("global {name}"))
-                    }
-                    _ => Outcome::Failed(message.to_owned()),
-                }
+                Outcome::Failed(message.to_owned())
             }
             None => Outcome::Failed("the test never called `$DONE`".to_owned()),
         };
@@ -116,37 +113,9 @@ fn run_test(
     judge(&metadata, error)
 }
 
-/// The globals of the standard that pwjs does not have yet. Remove them from here
-/// once they exist.
-const MISSING_GLOBALS: [&str; 4] = [
-    "AsyncDisposableStack",
-    "DisposableStack",
-    "SuppressedError",
-    "Temporal",
-];
-
-/// Whether an error message is about one of [`MISSING_GLOBALS`].
-fn is_missing(message: &str) -> bool {
-    let name = message.strip_prefix('`');
-    let name = name.and_then(|name| name.strip_suffix("` is not defined"));
-    name.is_some_and(|name| MISSING_GLOBALS.contains(&name))
-}
-
-/// Returns the name if a test ended because one of [`MISSING_GLOBALS`] is missing.
-fn missing_global(err: &Error) -> Option<&'static str> {
-    let name = err
-        .message
-        .strip_prefix('`')?
-        .strip_suffix("` is not defined")?;
-    MISSING_GLOBALS.into_iter().find(|missing| *missing == name)
-}
-
 fn judge(metadata: &Metadata, error: Option<Error>) -> Outcome {
     match (&metadata.negative, error) {
         (_, Some(err)) if err.kind == ErrorKind::Unsupported => Outcome::Unsupported(err.message),
-        (_, Some(err)) if let Some(name) = missing_global(&err) => {
-            Outcome::Unsupported(format!("global `{name}`"))
-        }
         (None, None) => Outcome::Passed,
         (None, Some(err)) => Outcome::Failed(err.to_string()),
         (Some(negative), None) => {

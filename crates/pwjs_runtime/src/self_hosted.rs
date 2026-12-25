@@ -93,11 +93,11 @@ const HELPERS: [(&str, u32, Builtin); 15] = [
 impl Vm {
     /// Calls the function `name` in `self_hosted.js`.
     pub(crate) fn call_self_hosted(&mut self, name: &str, this: Value, args: &[Value]) -> Result {
-        if self.self_hosted.is_undefined() {
-            self.self_hosted = self.load_self_hosted()?;
+        if self.realm.self_hosted.is_undefined() {
+            self.realm.self_hosted = self.load_self_hosted()?;
         }
         let key = self.key_from_str(name);
-        let function = self.get_value(self.self_hosted, key)?;
+        let function = self.get_value(self.realm.self_hosted, key)?;
         self.call(function, this, args)
     }
 

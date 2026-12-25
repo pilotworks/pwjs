@@ -19,7 +19,7 @@ impl Vm {
             ("escape", 1, escape),
             ("unescape", 1, unescape),
         ];
-        self.define_methods(self.global_object, &methods);
+        self.define_methods(self.realm.global_object, &methods);
     }
 }
 

@@ -130,7 +130,7 @@ impl Vm {
             self.define_getter(prototype, key, &format!("get {name}"), get);
         }
         let exec = self.own_property(prototype, self.names.exec);
-        self.regexp_exec = exec.expect("just defined").value;
+        self.realm.regexp_exec = exec.expect("just defined").value;
         let key = self.names.flags;
         self.define_getter(prototype, key, "get flags", flags);
         let key = self.names.source;
@@ -148,7 +148,7 @@ impl Vm {
         }
 
         let class = self.define_class("RegExp", 2, Box::new(constructor), prototype);
-        self.regexp_class = Value::from_cell(class);
+        self.realm.regexp_class = Value::from_cell(class);
         self.define_methods(class, &[("escape", 1, escape)]);
         self.install_last_match(class);
         let species = self.symbols.species;
@@ -157,7 +157,7 @@ impl Vm {
         });
 
         let iterator = self.proto(Proto::RegExpStringIterator);
-        self.set_prototype(iterator, Some(self.iterator_prototype));
+        self.set_prototype(iterator, Some(self.realm.iterator_prototype));
         self.define_methods(iterator, &[("next", 0, iterator_next)]);
         self.define_tag(iterator, "RegExp String Iterator");
     }
@@ -209,6 +209,7 @@ impl Vm {
                 is_plain,
             }),
         ));
+        object.realm.set(self.realm.id);
         let (key, zero) = (self.names.last_index, Value::from_i32(0));
         self.define(object, key, zero, Attributes::WRITABLE);
         Ok(Value::from_cell(object))
@@ -315,7 +316,7 @@ impl Vm {
             self.set_last_index(this, end as f64)?;
         }
         if let Some(found) = &found {
-            self.last_match = if data.is_plain {
+            self.realm.last_match = if data.is_plain {
                 LastMatch::Of {
                     input: string,
                     text: string,
@@ -459,7 +460,7 @@ fn constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let is_regexp = vm.is_regexp(pattern)?;
     if is_call && is_regexp && flags.is_undefined() {
         let class = vm.get_value(pattern, vm.names.constructor)?;
-        if class == vm.regexp_class {
+        if class == vm.realm.regexp_class {
             return Ok(pattern);
         }
     }
@@ -480,7 +481,7 @@ fn constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
         (pattern, flags)
     };
     let prototype = vm.prototype_for(new_target, vm.proto(Proto::RegExp))?;
-    let is_plain = new_target.is_none_or(|class| Value::from_cell(class) == vm.regexp_class);
+    let is_plain = new_target.is_none_or(|class| Value::from_cell(class) == vm.realm.regexp_class);
     let source = vm.pattern_string(source)?;
     let flags = vm.pattern_string(flags)?;
     vm.create_regexp(prototype, source, flags, is_plain)
@@ -489,8 +490,9 @@ fn constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
 /// <https://tc39.es/ecma262/#sec-regexp.prototype.compile>
 fn compile(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let object = this_regexp(vm, this)?;
-    if !regexp_data(&object).expect("just checked").is_plain {
-        let message = "`compile` does not work for subclasses of `RegExp`";
+    let is_plain = regexp_data(&object).expect("just checked").is_plain;
+    if !is_plain || object.realm.get() != vm.realm.id {
+        let message = "`compile` only works for plain objects of this `RegExp`";
         return Err(vm.throw(ErrorKind::TypeError, message));
     }
     let (pattern, flags) = (arg(args, 0), arg(args, 1));
@@ -524,7 +526,7 @@ fn test(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let object = check_object(vm, this)?;
     let string = vm.to_js_string(arg(args, 0))?;
     let exec = vm.get_value(this, vm.names.exec)?;
-    if regexp_data(&object).is_some() && exec == vm.regexp_exec {
+    if regexp_data(&object).is_some() && exec == vm.realm.regexp_exec {
         // Nobody can see the array.
         let found = vm.regexp_match(this, string)?;
         return Ok(Value::from_bool(found.is_some()));
@@ -699,7 +701,7 @@ fn match_(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
 fn match_all(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let object = check_object(vm, this)?;
     let string = vm.to_js_string(arg(args, 0))?;
-    let class = vm.species_constructor(object, vm.regexp_class)?;
+    let class = vm.species_constructor(object, vm.realm.regexp_class)?;
     let flags = vm.flags_of(this)?;
     let matcher = vm.construct(class, &[this, Value::from_cell(flags)])?;
     let last_index = vm.get_value(this, vm.names.last_index)?;
@@ -866,7 +868,7 @@ fn search(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
 fn split(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let object = check_object(vm, this)?;
     let string = vm.to_js_string(arg(args, 0))?;
-    let class = vm.species_constructor(object, vm.regexp_class)?;
+    let class = vm.species_constructor(object, vm.realm.regexp_class)?;
     let flags = vm.flags_of(this)?;
     let mut new_flags = flags.units().to_vec();
     if !has_flag(flags, b'y') {
@@ -986,7 +988,7 @@ impl Vm {
     }
 
     fn check_regexp_class(&mut self, this: Value) -> Result<()> {
-        if this != self.regexp_class {
+        if this != self.realm.regexp_class {
             let message = "this property only works on `RegExp` itself";
             return Err(self.throw(ErrorKind::TypeError, message));
         }
@@ -995,7 +997,7 @@ impl Vm {
 
     fn last_match(&mut self, this: Value, part: Part) -> Result {
         self.check_regexp_class(this)?;
-        let (input, string, groups) = match &self.last_match {
+        let (input, string, groups) = match &self.realm.last_match {
             LastMatch::None => return Ok(self.new_string([])),
             LastMatch::Hidden => {
                 let message = "the last match was by a subclass of `RegExp`";
@@ -1032,7 +1034,7 @@ impl Vm {
 fn set_input(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     vm.check_regexp_class(this)?;
     let new = vm.to_js_string(arg(args, 0))?;
-    vm.last_match = match std::mem::take(&mut vm.last_match) {
+    vm.realm.last_match = match std::mem::take(&mut vm.realm.last_match) {
         LastMatch::Of { text, groups, .. } => LastMatch::Of {
             input: new,
             text,

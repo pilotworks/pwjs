@@ -1,9 +1,12 @@
 //! `Atomics`: <https://tc39.es/ecma262/#sec-atomics-object>
 //!
 //! There is only one thread, so every operation is atomic as it is. Nothing could wake this
-//! thread up again, so `wait` throws, as it does on the main thread of a browser.
+//! thread up again, so `wait` throws, as it does on the main thread of a browser. `waitAsync`
+//! works, as code that runs later can call `notify`.
 
-use pwjs_gc::Gc;
+use std::time::{Duration, Instant};
+
+use pwjs_gc::{Gc, Trace, Tracer};
 
 use crate::buffers::{ElementKind, Raw};
 use crate::builtins::{Builtin, Result, arg};
@@ -14,7 +17,7 @@ use crate::typed_arrays::typed_array;
 use crate::value::Value;
 use crate::vm::Vm;
 
-const METHODS: [(&str, u32, Builtin); 13] = [
+const METHODS: [(&str, u32, Builtin); 14] = [
     ("add", 3, |vm, _, args| modify(vm, args, u64::wrapping_add)),
     ("and", 3, |vm, _, args| {
         modify(vm, args, |old, new| old & new)
@@ -34,6 +37,7 @@ const METHODS: [(&str, u32, Builtin); 13] = [
     ("store", 3, store),
     ("sub", 3, |vm, _, args| modify(vm, args, u64::wrapping_sub)),
     ("wait", 4, wait),
+    ("waitAsync", 4, wait_async),
     ("xor", 3, |vm, _, args| {
         modify(vm, args, |old, new| old ^ new)
     }),
@@ -41,12 +45,12 @@ const METHODS: [(&str, u32, Builtin); 13] = [
 
 impl Vm {
     pub(crate) fn install_atomics(&mut self) {
-        let atomics = self.new_object(Some(self.object_prototype));
+        let atomics = self.new_object(Some(self.realm.object_prototype));
         self.define_methods(atomics, &METHODS);
         self.define_tag(atomics, "Atomics");
         let key = self.key_from_str("Atomics");
         let atomics = Value::from_cell(atomics);
-        self.define(self.global_object, key, atomics, Attributes::HIDDEN);
+        self.define(self.realm.global_object, key, atomics, Attributes::HIDDEN);
     }
 }
 
@@ -148,14 +152,91 @@ fn store(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     Ok(result)
 }
 
-/// Returns how many agents this wakes up, which is always none.
+/// Returns how many waiters this wakes up.
 /// <https://tc39.es/ecma262/#sec-atomics.notify>
 fn notify(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
-    check(vm, args, true)?;
+    let (object, index) = check(vm, args, true)?;
+    let mut count = f64::INFINITY;
     if !arg(args, 2).is_undefined() {
-        vm.to_integer(arg(args, 2))?;
+        count = vm.to_integer(arg(args, 2))?;
     }
-    Ok(Value::from_i32(0))
+    let array = typed_array(&object).expect("just checked");
+    let place = (array.view.buffer, byte_offset(&object, index));
+    let mut woken = 0;
+    while f64::from(woken) < count {
+        let mut waiters = vm.waiters.iter();
+        let Some(next) = waiters.position(|waiter| waiter.place == place) else {
+            break;
+        };
+        let waiter = vm.waiters.remove(next);
+        vm.wake(waiter, "ok");
+        woken += 1;
+    }
+    Ok(Value::from_i32(woken))
+}
+
+/// Returns where an element is in the buffer.
+fn byte_offset(object: &Object, index: usize) -> usize {
+    let array = typed_array(object).expect("the caller checked");
+    array.view.offset + index * array.kind.size()
+}
+
+/// A call of `waitAsync` whose promise is still pending.
+pub(crate) struct Waiter {
+    /// The buffer, and the offset in it.
+    place: (Gc<Object>, usize),
+    promise: Gc<Object>,
+    deadline: Option<Instant>,
+}
+
+// SAFETY: reports both cells.
+unsafe impl Trace for Waiter {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.place.0.trace(tracer);
+        self.promise.trace(tracer);
+    }
+}
+
+/// How long to sleep at most before looking whether the host wants scripts to stop.
+const MAX_SLEEP: Duration = Duration::from_millis(10);
+
+impl Vm {
+    fn wake(&mut self, waiter: Waiter, result: &str) {
+        let result = self.new_string_from(result);
+        self.resolve_promise(waiter.promise, result);
+    }
+
+    /// Wakes up whatever has waited for long enough.
+    pub(crate) fn wake_late_waiters(&mut self) {
+        if self.waiters.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let is_late = |waiter: &Waiter| waiter.deadline.is_some_and(|deadline| deadline <= now);
+        while let Some(next) = self.waiters.iter().position(is_late) {
+            let waiter = self.waiters.remove(next);
+            self.wake(waiter, "timed-out");
+        }
+    }
+
+    /// Sleeps until something has waited for long enough. Returns `false` if nothing has a
+    /// timeout. What waits without one can only be woken up by scripts.
+    pub(crate) fn sleep_for_waiters(&mut self) -> Result<bool> {
+        let deadlines = self.waiters.iter().filter_map(|waiter| waiter.deadline);
+        let Some(deadline) = deadlines.min() else {
+            return Ok(false);
+        };
+        loop {
+            self.check_interrupt()?;
+            let rest = deadline.saturating_duration_since(Instant::now());
+            if rest.is_zero() {
+                break;
+            }
+            std::thread::sleep(rest.min(MAX_SLEEP));
+        }
+        self.wake_late_waiters();
+        Ok(true)
+    }
 }
 
 /// <https://tc39.es/ecma262/#sec-atomics.pause>
@@ -173,8 +254,10 @@ fn pause(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     Ok(Value::UNDEFINED)
 }
 
+/// Checks the arguments of `wait` and `waitAsync`. Returns the element, whether it has the
+/// expected value, and how many milliseconds to wait.
 /// <https://tc39.es/ecma262/#sec-dowait>
-fn wait(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+fn waiting(vm: &mut Vm, args: &[Value]) -> Result<(Gc<Object>, usize, bool, f64)> {
     let array = arg(args, 0).downcast::<Object>();
     let array = array.as_deref().and_then(typed_array);
     let is_shared = array.is_none_or(|array| array.view.buffer().is_shared);
@@ -184,9 +267,48 @@ fn wait(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
         let message = "only shared memory can be waited for";
         return Err(vm.throw(ErrorKind::TypeError, message));
     }
-    let (object, _) = check(vm, args, true)?;
-    operand(vm, object, arg(args, 2))?;
-    vm.to_number(arg(args, 3))?;
+    let (object, index) = check(vm, args, true)?;
+    let (expected, _) = operand(vm, object, arg(args, 2))?;
+    let timeout = vm.to_number(arg(args, 3))?;
+    let timeout = if timeout.is_nan() {
+        f64::INFINITY
+    } else {
+        timeout.max(0.0)
+    };
+    let kind = typed_array(&object).expect("just checked").kind;
+    let is_equal = bits(kind, element(vm, object, index)?) == bits(kind, expected);
+    Ok((object, index, is_equal, timeout))
+}
+
+fn wait(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    waiting(vm, args)?;
     let message = "this thread cannot wait";
     Err(vm.throw(ErrorKind::TypeError, message))
+}
+
+/// <https://tc39.es/proposal-atomics-wait-async/#sec-atomics.waitasync>
+fn wait_async(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    let (object, index, is_equal, timeout) = waiting(vm, args)?;
+    let is_async = is_equal && timeout > 0.0;
+    let value = if is_async {
+        let promise = vm.new_promise();
+        let array = typed_array(&object).expect("just checked");
+        let place = (array.view.buffer, byte_offset(&object, index));
+        // A time that does not fit is as good as forever.
+        let timeout = Duration::try_from_secs_f64(timeout / 1000.0).ok();
+        vm.waiters.push(Waiter {
+            place,
+            promise,
+            deadline: timeout.and_then(|timeout| Instant::now().checked_add(timeout)),
+        });
+        Value::from_cell(promise)
+    } else {
+        vm.new_string_from(if is_equal { "timed-out" } else { "not-equal" })
+    };
+    let result = vm.new_object(Some(vm.realm.object_prototype));
+    for (name, value) in [("async", Value::from_bool(is_async)), ("value", value)] {
+        let key = vm.key_from_str(name);
+        vm.define(result, key, value, Attributes::DEFAULT);
+    }
+    Ok(Value::from_cell(result))
 }

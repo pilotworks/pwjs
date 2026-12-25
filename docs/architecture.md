@@ -232,6 +232,12 @@ A loop stays in tier 2 if it calls functions that are too big or that contain re
 - All variables at the top level of a module are in its environment on the heap. An import is a variable of the importing module that holds an `ImportBinding`, which points to the slot in the other module. `LoadImport` follows it at each use, so imports are live.
 - `modules.rs` follows the algorithms of the spec for linking and evaluating, including the order in which modules that wait continue.
 
+## Realms
+
+- A `Realm` has a global object, the builtins and the loaded modules. Strings, symbols and the heap belong to the `Vm`. `Vm::realm` is the realm of the running function, in place, so that builtins read `vm.realm.object_prototype` without looking anything up. The others wait in `Vm::other_realms`.
+- Code, native functions and global objects know the number of their realm. The interpreter calls a function directly only if that is the current one. All other calls go through `Vm::call` or `construct_with`, which switch to the other realm and back. These are the only calls between JS functions that recurse in Rust.
+- Only code of the first realm becomes machine code. Machine code therefore never meets a compiled function of another realm, and leaves the rest to the interpreter.
+
 ## Embedding API
 
 ```rust
@@ -241,10 +247,9 @@ runtime.eval_module(source, name)?;
 let result = runtime.enter(|cx| cx.call(&function, (), &[1.into()]))?;
 ```
 
-- A `Runtime` owns the heap and is one realm. It belongs to a single thread.
+- A `Runtime` owns the heap and belongs to a single thread. It starts with one realm, and `Context::new_realm` adds others.
 - The host holds JS values as `Value`. Numbers and strings are copies. An object is a handle that keeps it alive, and never a `Gc<T>`. Using a value with another runtime panics.
 - `Runtime::enter` and host functions give access to a `Context`, which reads properties and calls functions. Microtasks run at the end of `enter`, `eval` and `eval_module`.
 - The host provides a `ModuleLoader`. `FileLoader` is one for files.
-- Still missing: more than one realm.
 
 See `crates/pwjs/examples/embed.rs` for a complete program.

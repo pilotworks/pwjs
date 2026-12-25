@@ -93,6 +93,8 @@ impl Vm {
         code.jit.heat.set(heat);
         if let Some((compiler, threshold)) = self.jit_compiler
             && heat >= threshold
+            // See `realm.rs`.
+            && code.realm == 0
             && code.jit.code.get().is_none()
         {
             compile_machine_code(code, compiler, self.jit_give_up_at.is_some());
@@ -326,14 +328,20 @@ impl Vm {
                     let (callee, this, args): (Value, Value, &[Value]) = ($callee, $this, $args);
                     let object = callee.downcast::<Object>();
                     match object.as_ref().map(|object| &object.kind) {
-                        Some(ObjectKind::Function(function)) => enter!(Call {
-                            function: object.expect("just matched"),
-                            code: function.code,
-                            this,
-                            args,
-                            new_target: Value::UNDEFINED,
-                        }),
-                        Some(ObjectKind::Native(native)) => {
+                        Some(ObjectKind::Function(function))
+                            if function.code.realm == self.realm.id =>
+                        {
+                            enter!(Call {
+                                function: object.expect("just matched"),
+                                code: function.code,
+                                this,
+                                args,
+                                new_target: Value::UNDEFINED,
+                            })
+                        }
+                        Some(ObjectKind::Native(native))
+                            if object.is_some_and(|o| o.realm.get() == self.realm.id) =>
+                        {
                             set!(a, check!((native.call)(self, this, args)));
                         }
                         _ => set!(a, check!(self.call(callee, this, args))),
@@ -382,13 +390,13 @@ impl Vm {
                     let this = if code.strict || this.downcast::<Object>().is_some() {
                         this
                     } else if this.is_undefined() || this.is_null() {
-                        Value::from_cell(self.global_object)
+                        Value::from_cell(self.realm.global_object)
                     } else {
                         Value::from_cell(check!(self.to_object(this)))
                     };
                     set!(a, this);
                 }
-                Op::LoadGlobalThis => set!(a, Value::from_cell(self.global_object)),
+                Op::LoadGlobalThis => set!(a, Value::from_cell(self.realm.global_object)),
 
                 Op::NewClosure => {
                     let index = word!();
@@ -414,7 +422,7 @@ impl Vm {
                 Op::GetGlobal | Op::GetGlobalForTypeof => {
                     let name = word!();
                     pc += 1;
-                    let global = self.globals.get(code.globals[name as usize]);
+                    let global = self.realm.globals.get(code.globals[name as usize]);
                     let value = match (global.lexical, global.property) {
                         (Some(lexical), _) if !lexical.value.is_empty() => lexical.value,
                         (None, Some(slot)) if !slot.attributes.has(Attributes::ACCESSOR) => {
@@ -433,11 +441,11 @@ impl Vm {
                 Op::InitGlobal => {
                     let name = word!();
                     let index = code.globals[name as usize];
-                    self.globals.initialize(index, get!(a));
+                    self.realm.globals.initialize(index, get!(a));
                 }
                 Op::DeleteGlobal => {
                     let name = word!();
-                    let deleted = self.delete(self.global_object, key_of(&code, name));
+                    let deleted = self.delete(self.realm.global_object, key_of(&code, name));
                     set!(a, Value::from_bool(deleted));
                 }
 
@@ -533,7 +541,7 @@ impl Vm {
                     set!(a, check!(self.regexp_literal(source, flags)));
                 }
                 Op::NewObject => {
-                    let object = self.new_object(Some(self.object_prototype));
+                    let object = self.new_object(Some(self.realm.object_prototype));
                     set!(a, Value::from_cell(object));
                 }
                 Op::NewArray => {
@@ -932,7 +940,10 @@ impl Vm {
                     };
                     let class = callee.downcast::<Object>();
                     match class.as_ref().map(|class| &class.kind) {
-                        Some(ObjectKind::Function(function)) if function.code.is_constructor() => {
+                        Some(ObjectKind::Function(function))
+                            if function.code.is_constructor()
+                                && function.code.realm == self.realm.id =>
+                        {
                             let class = class.expect("just matched");
                             let this = check!(self.new_instance(class, new_target));
                             if JIT
@@ -1101,7 +1112,7 @@ impl Vm {
             // SAFETY: as above, and as for `Call`.
             unsafe { frame.slice(first, count) }
         };
-        if callee != self.eval_function {
+        if callee != self.realm.eval_function {
             return self.call(callee, this, args);
         }
         let argument = args.first().copied().unwrap_or(Value::UNDEFINED);
@@ -1140,11 +1151,11 @@ impl Vm {
     /// that takes more than loading its value.
     #[cold]
     fn read_global(&mut self, code: &Code, name: u32, is_typeof: bool) -> Result<Value, Throw> {
-        let global = self.globals.get(code.globals[name as usize]);
+        let global = self.realm.globals.get(code.globals[name as usize]);
         if global.lexical.is_some() {
             return Err(self.throw_uninitialized(code, name));
         }
-        let global = self.global_object;
+        let global = self.realm.global_object;
         match self.get_if_present(global, key_of(code, name), Value::from_cell(global))? {
             Some(value) => Ok(value),
             None if is_typeof => Ok(Value::UNDEFINED),
@@ -1160,7 +1171,7 @@ impl Vm {
         value: Value,
         strict: bool,
     ) -> Result<(), Throw> {
-        let global = self.globals.get_mut(code.globals[name as usize]);
+        let global = self.realm.globals.get_mut(code.globals[name as usize]);
         if let Some(lexical) = &mut global.lexical {
             if lexical.value.is_empty() {
                 return Err(self.throw_uninitialized(code, name));
@@ -1181,10 +1192,10 @@ impl Vm {
             return Ok(());
         }
         let key = key_of(code, name);
-        if strict && !self.has_property(self.global_object, key)? {
+        if strict && !self.has_property(self.realm.global_object, key)? {
             return Err(self.throw_undefined_global(code, name));
         }
-        let global = Value::from_cell(self.global_object);
+        let global = Value::from_cell(self.realm.global_object);
         self.set_value(global, key, value, strict)
     }
 
@@ -1207,7 +1218,7 @@ impl Vm {
                     .collect(),
             ),
         };
-        let structure = self.root_structure(Some(self.object_prototype));
+        let structure = self.root_structure(Some(self.realm.object_prototype));
         let arguments = self.alloc(Object::new(structure, ObjectKind::Arguments(mapped)));
         for index in 0..count {
             // The mapped ones have their value in the environment already.
@@ -1228,10 +1239,15 @@ impl Vm {
         let length = Value::from_f64(f64::from(count));
         self.define(arguments, self.names.length, length, Attributes::HIDDEN);
         let iterator = self.symbols.iterator;
-        self.define(arguments, iterator, self.array_values, Attributes::HIDDEN);
+        self.define(
+            arguments,
+            iterator,
+            self.realm.array_values,
+            Attributes::HIDDEN,
+        );
         let key = self.names.callee;
         if code.strict || !code.has_simple_params {
-            let thrower = self.throw_type_error;
+            let thrower = self.realm.throw_type_error;
             let (get, set) = (thrower, thrower);
             let accessor = Value::from_cell(self.alloc(Accessor { get, set }));
             self.define(arguments, key, accessor, Attributes::ACCESSOR);
@@ -1602,7 +1618,8 @@ fn creates_this(code: &Code) -> bool {
 }
 
 fn can_be_inlined(code: &Code) -> bool {
-    code.flow == Flow::Normal
+    code.realm == 0
+        && code.flow == Flow::Normal
         && !code.uses_arguments
         && code.handlers.is_empty()
         && code.evals.is_empty()
@@ -1617,7 +1634,7 @@ impl Vm {
         env: Option<Gc<Environment>>,
     ) -> Gc<Object> {
         let prototype = match code.flow {
-            Flow::Normal => self.function_prototype,
+            Flow::Normal => self.realm.function_prototype,
             Flow::Generator => self.proto(Proto::GeneratorFunction),
             Flow::Async => self.proto(Proto::AsyncFunction),
             Flow::AsyncGenerator => self.proto(Proto::AsyncGeneratorFunction),
@@ -1684,7 +1701,7 @@ impl Vm {
                 let Some((compiler, _)) = self.jit_compiler else {
                     return give_up();
                 };
-                let object_structure = self.root_structure(Some(self.object_prototype));
+                let object_structure = self.root_structure(Some(self.realm.object_prototype));
                 let mut cells = vec![object_structure.into()];
                 let epoch = self.prototype_epoch;
                 let functions = functions_in_loop(code, (start, end), epoch, &mut cells);
@@ -1708,7 +1725,7 @@ impl Vm {
                     kinds: &kinds,
                     failed: &failed,
                     object_structure: AnyGc::from(object_structure).addr() as u64,
-                    array_iterator_next: self.array_iterator_next.to_bits(),
+                    array_iterator_next: self.realm.array_iterator_next.to_bits(),
                     give_up_at: self.jit_give_up_at,
                 });
                 if let Some(at) = &mut self.jit_give_up_at {

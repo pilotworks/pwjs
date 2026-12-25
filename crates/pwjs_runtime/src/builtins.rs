@@ -55,7 +55,7 @@ pub(crate) fn arg(args: &[Value], index: usize) -> Value {
 
 impl Vm {
     pub(crate) fn install_builtins(&mut self) {
-        let global = self.global_object;
+        let global = self.realm.global_object;
         // Its variables are elsewhere, so inline caches must not take it for an ordinary
         // object.
         let structure = self.dictionary(global.structure.get(), global.prototype());
@@ -71,7 +71,7 @@ impl Vm {
         let key = self.key_from_str("globalThis");
         self.define(global, key, Value::from_cell(global), Attributes::HIDDEN);
 
-        let prototype = self.object_prototype;
+        let prototype = self.realm.object_prototype;
         let methods: [(&str, u32, Builtin); 6] = [
             ("hasOwnProperty", 1, object_has_own_property),
             ("isPrototypeOf", 1, object_is_prototype_of),
@@ -149,7 +149,7 @@ impl Vm {
         ];
         self.define_methods(class, &methods);
 
-        let prototype = self.function_prototype;
+        let prototype = self.realm.function_prototype;
         let methods: [(&str, u32, Builtin); 4] = [
             ("apply", 2, function_apply),
             ("bind", 1, function_bind),
@@ -167,11 +167,11 @@ impl Vm {
         let name = "[Symbol.hasInstance]";
         self.define_method(prototype, key, name, 1, has_instance, Attributes::NONE);
 
-        let prototype = self.array_prototype;
+        let prototype = self.realm.array_prototype;
         self.define_methods(prototype, &ARRAY_METHODS);
         self.mark_intrinsic(prototype, "push", Intrinsic::ArrayPush);
         let class = self.define_class("Array", 1, Box::new(array_constructor), prototype);
-        self.array_class = Some(class);
+        self.realm.array_class = Some(class);
         let methods: [(&str, u32, Builtin); 4] = [
             ("from", 1, array_from),
             ("fromAsync", 1, |vm, this, args| {
@@ -207,23 +207,27 @@ impl Vm {
             }),
         });
         restrict(self, Value::from_cell(thrower), true).expect("nothing here can throw");
-        self.throw_type_error = Value::from_cell(thrower);
-        let (get, set) = (self.throw_type_error, self.throw_type_error);
+        self.realm.throw_type_error = Value::from_cell(thrower);
+        let (get, set) = (self.realm.throw_type_error, self.realm.throw_type_error);
         for name in ["arguments", "caller"] {
             let key = self.key_from_str(name);
             let accessor = Value::from_cell(self.alloc(Accessor { get, set }));
             let attributes = Attributes::ACCESSOR | Attributes::CONFIGURABLE;
-            self.define(self.function_prototype, key, accessor, attributes);
+            self.define(self.realm.function_prototype, key, accessor, attributes);
         }
 
-        let prototype = self.number_prototype;
+        let prototype = self.realm.number_prototype;
         self.define_methods(prototype, &number_format::METHODS);
         self.define_methods(prototype, &[("valueOf", 0, number_value_of)]);
         self.define_class("Number", 1, Box::new(number_constructor), prototype);
 
         self.install_string_methods();
-        self.mark_intrinsic(self.string_prototype, "charCodeAt", Intrinsic::CharCodeAt);
-        let prototype = self.string_prototype;
+        self.mark_intrinsic(
+            self.realm.string_prototype,
+            "charCodeAt",
+            Intrinsic::CharCodeAt,
+        );
+        let prototype = self.realm.string_prototype;
         let methods: [(&str, u32, Builtin); 2] = [
             ("toString", 0, string_value_of),
             ("valueOf", 0, string_value_of),
@@ -237,7 +241,7 @@ impl Vm {
         ];
         self.define_methods(class, &methods);
 
-        let prototype = self.boolean_prototype;
+        let prototype = self.realm.boolean_prototype;
         let methods: [(&str, u32, Builtin); 2] = [
             ("toString", 0, boolean_to_string),
             ("valueOf", 0, boolean_value_of),
@@ -265,11 +269,14 @@ impl Vm {
         self.install_atomics();
         self.install_weak_refs();
         self.install_resources();
+        self.install_temporal();
     }
 
     pub(crate) fn new_native(&mut self, function: NativeFunction) -> Gc<Object> {
-        let structure = self.root_structure(Some(self.function_prototype));
-        self.alloc(Object::new(structure, ObjectKind::Native(function)))
+        let structure = self.root_structure(Some(self.realm.function_prototype));
+        let function = self.alloc(Object::new(structure, ObjectKind::Native(function)));
+        function.realm.set(self.realm.id);
+        function
     }
 
     /// Defines a method and returns it.
@@ -350,7 +357,7 @@ impl Vm {
         self.link_class(class, prototype);
         let key = self.key_from_str(name);
         let value = Value::from_cell(class);
-        self.define(self.global_object, key, value, Attributes::HIDDEN);
+        self.define(self.realm.global_object, key, value, Attributes::HIDDEN);
         class
     }
 
@@ -450,14 +457,14 @@ impl Vm {
 /// <https://tc39.es/ecma262/#sec-object-value>
 fn object_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let value = arg(args, 0);
-    let default = vm.object_prototype;
+    let default = vm.realm.object_prototype;
     // The class of an object that extends `Object` ignores the argument.
     let is_subclass = vm.native_new_target.is_some() && this.is_empty();
     let prototype = vm.instance_prototype(this, default)?;
     let object = if is_subclass {
         vm.new_object(Some(prototype))
     } else if value.is_undefined() || value.is_null() {
-        vm.new_object(Some(vm.object_prototype))
+        vm.new_object(Some(vm.realm.object_prototype))
     } else {
         vm.to_object(value)?
     };
@@ -542,7 +549,7 @@ fn object_get_own_property_descriptor(vm: &mut Vm, _: Value, args: &[Value]) -> 
 /// <https://tc39.es/ecma262/#sec-object.getownpropertydescriptors>
 fn object_get_own_property_descriptors(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     let object = vm.to_object(arg(args, 0))?;
-    let result = vm.new_object(Some(vm.object_prototype));
+    let result = vm.new_object(Some(vm.realm.object_prototype));
     for key in vm.property_keys(object)? {
         if let Some(slot) = vm.get_own_property(object, key)? {
             let descriptor = vm.from_descriptor(&slot.to_descriptor());
@@ -891,6 +898,7 @@ pub(crate) fn object_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result 
             | ObjectKind::WeakRef(_)
             | ObjectKind::FinalizationRegistry(_)
             | ObjectKind::Resources(_)
+            | ObjectKind::Temporal(_)
             | ObjectKind::Promise(_)
             | ObjectKind::RegExpStringIterator(_)
             | ObjectKind::Coroutine(_)
@@ -1013,10 +1021,9 @@ fn primitive_result(
     let object = vm.to_object(value)?;
     if let Some(new_target) = new_target {
         // Comes after converting the argument, unlike in most constructors.
-        let prototype = vm.get(new_target, vm.names.prototype)?;
-        if let Some(prototype) = prototype.downcast() {
-            vm.set_prototype(object, Some(prototype));
-        }
+        let default = object.prototype().expect("a primitive has a prototype");
+        let prototype = vm.prototype_for(Some(new_target), default)?;
+        vm.set_prototype(object, Some(prototype));
     }
     Ok(Value::from_cell(object))
 }

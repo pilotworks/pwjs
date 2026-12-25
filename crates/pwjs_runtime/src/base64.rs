@@ -32,7 +32,7 @@ struct Decoded {
 
 impl Vm {
     pub(crate) fn install_base64(&mut self) {
-        let (prototype, class) = self.typed_arrays[ElementKind::Uint8 as usize];
+        let (prototype, class) = self.realm.typed_arrays[ElementKind::Uint8 as usize];
         let methods: [(&str, u32, Builtin); 2] =
             [("fromBase64", 1, from_base64), ("fromHex", 1, from_hex)];
         self.define_methods(class, &methods);
@@ -112,7 +112,7 @@ impl Vm {
         if let Some(message) = decoded.error {
             return Err(self.throw(ErrorKind::SyntaxError, message));
         }
-        let (prototype, _) = self.typed_arrays[ElementKind::Uint8 as usize];
+        let (prototype, _) = self.realm.typed_arrays[ElementKind::Uint8 as usize];
         let array = self.new_byte_array(prototype, &decoded.bytes)?;
         Ok(Value::from_cell(array))
     }
@@ -125,7 +125,7 @@ impl Vm {
         if let Some(message) = decoded.error {
             return Err(self.throw(ErrorKind::SyntaxError, message));
         }
-        let result = self.new_object(Some(self.object_prototype));
+        let result = self.new_object(Some(self.realm.object_prototype));
         for (name, count) in [("read", decoded.read), ("written", decoded.bytes.len())] {
             let key = self.key_from_str(name);
             let count = Value::from_f64(count as f64);

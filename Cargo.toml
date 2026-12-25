@@ -19,6 +19,7 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 iana-time-zone = "0.1.65"
 libc = "0.2.192"
 num-bigint = "0.4.8"
+temporal = { version = "1.0.0", features = ["float64_representable_durations"] }
 unicode-normalization = "0.1.25"
 
 [workspace.lints.rust]

@@ -8,10 +8,7 @@ path test/staging: not part of the standard yet
 flag CanBlockIsTrue: there is only one thread, which cannot wait
 
 feature Intl.Era-monthcode: Intl is deferred, see D-09
-feature Temporal: after M6
-feature Atomics.waitAsync: there is only one thread, which cannot wait
 feature await-dictionary: not part of the standard yet
-feature cross-realm: only one realm per runtime so far
 feature decorators: not scheduled
 feature error-stack-accessor: not part of the standard yet
 feature immutable-arraybuffer: not part of the standard yet
@@ -30,5 +27,4 @@ feature tail-call-optimization: not decided, see parity.md
 # Builtins that do not exist yet
 path test/built-ins/AbstractModuleSource/: after M6
 path test/built-ins/ShadowRealm/: not part of the standard yet
-path test/built-ins/Temporal/: after M6
 feature IsHTMLDDA: only browsers have such an object

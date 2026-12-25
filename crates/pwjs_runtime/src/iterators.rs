@@ -93,7 +93,7 @@ impl Vm {
     /// <https://tc39.es/ecma262/#sec-iteratorstepvalue>
     pub(crate) fn step(&mut self, iterator: Iterator) -> Result<Option<Value>> {
         // Nothing can tell that this skips the result object.
-        if iterator.next == self.array_iterator_next
+        if iterator.next == self.realm.array_iterator_next
             && let Some(object) = iterator.object.downcast::<Object>()
             && let ObjectKind::ArrayIterator(state) = &object.kind
         {
@@ -195,7 +195,7 @@ impl Vm {
     fn new_array_iterator(&mut self, this: Value, listing: Listing) -> Result {
         let object = self.to_object(this)?;
         let kind = ObjectKind::ArrayIterator(ArrayIterator::new(object, listing));
-        let structure = self.root_structure(Some(self.array_iterator_prototype));
+        let structure = self.root_structure(Some(self.realm.array_iterator_prototype));
         Ok(Value::from_cell(self.alloc(Object::new(structure, kind))))
     }
 
@@ -240,15 +240,15 @@ impl Vm {
     pub(crate) fn new_plain_array_iterator(&mut self, array: Gc<Object>) -> Option<Gc<Object>> {
         let is_plain = array.is_array()
             && array.structure.get().has_no_properties()
-            && array.prototype() == Some(self.array_prototype)
-            && self.plain_property(self.array_prototype, self.symbols.iterator)?
-                == self.array_values
-            && self.plain_property(self.array_iterator_prototype, self.names.next)?
-                == self.array_iterator_next;
+            && array.prototype() == Some(self.realm.array_prototype)
+            && self.plain_property(self.realm.array_prototype, self.symbols.iterator)?
+                == self.realm.array_values
+            && self.plain_property(self.realm.array_iterator_prototype, self.names.next)?
+                == self.realm.array_iterator_next;
         if !is_plain {
             return None;
         }
-        let structure = self.root_structure(Some(self.array_iterator_prototype));
+        let structure = self.root_structure(Some(self.realm.array_iterator_prototype));
         let state = ObjectKind::ArrayIterator(ArrayIterator::new(array, Listing::Values));
         Some(self.alloc(Object::new(structure, state)))
     }
@@ -264,7 +264,7 @@ impl Vm {
         let ObjectKind::ArrayIterator(state) = &object.kind else {
             return None;
         };
-        if next != self.array_iterator_next || state.listing != Listing::Values {
+        if next != self.realm.array_iterator_next || state.listing != Listing::Values {
             return None;
         }
         let Some(array) = state.object.get() else {
@@ -290,13 +290,14 @@ impl Vm {
         object.is_some_and(|object| {
             matches!(object.kind, ObjectKind::ArrayIterator(_))
                 && object.structure.get().has_no_properties()
-                && object.prototype() == Some(self.array_iterator_prototype)
-                && self.array_iterator_prototype.prototype() == Some(self.iterator_prototype)
-                && self.iterator_prototype.prototype() == Some(self.object_prototype)
+                && object.prototype() == Some(self.realm.array_iterator_prototype)
+                && self.realm.array_iterator_prototype.prototype()
+                    == Some(self.realm.iterator_prototype)
+                && self.realm.iterator_prototype.prototype() == Some(self.realm.object_prototype)
                 && [
-                    self.array_iterator_prototype,
-                    self.iterator_prototype,
-                    self.object_prototype,
+                    self.realm.array_iterator_prototype,
+                    self.realm.iterator_prototype,
+                    self.realm.object_prototype,
                 ]
                 .iter()
                 .all(|prototype| self.own_property(*prototype, key).is_none())
@@ -305,7 +306,7 @@ impl Vm {
 
     /// <https://tc39.es/ecma262/#sec-createiterresultobject>
     pub(crate) fn iterator_result(&mut self, value: Option<Value>) -> Value {
-        let result = self.new_object(Some(self.object_prototype));
+        let result = self.new_object(Some(self.realm.object_prototype));
         let done = Value::from_bool(value.is_none());
         let value = value.unwrap_or(Value::UNDEFINED);
         self.define(result, self.names.value, value, Attributes::DEFAULT);
@@ -317,25 +318,40 @@ impl Vm {
         let key = self.symbols.iterator;
         let name = "[Symbol.iterator]";
         let hidden = Attributes::HIDDEN;
-        self.define_method(self.iterator_prototype, key, name, 0, return_this, hidden);
+        self.define_method(
+            self.realm.iterator_prototype,
+            key,
+            name,
+            0,
+            return_this,
+            hidden,
+        );
 
         let next = self.names.next;
-        let prototype = self.array_iterator_prototype;
+        let prototype = self.realm.array_iterator_prototype;
         let method = self.define_method(prototype, next, "next", 0, array_iterator_next, hidden);
-        self.array_iterator_next = method;
+        self.realm.array_iterator_next = method;
         self.define_tag(prototype, "Array Iterator");
 
-        let prototype = self.string_iterator_prototype;
+        let prototype = self.realm.string_iterator_prototype;
         self.define_method(prototype, next, "next", 0, string_iterator_next, hidden);
         self.define_tag(prototype, "String Iterator");
-        self.define_method(self.string_prototype, key, name, 0, string_iterator, hidden);
+        self.define_method(
+            self.realm.string_prototype,
+            key,
+            name,
+            0,
+            string_iterator,
+            hidden,
+        );
 
-        let array = self.array_prototype;
+        let array = self.realm.array_prototype;
         self.define_methods(array, &[("entries", 0, entries), ("keys", 0, keys)]);
         let values_key = self.key_from_str("values");
         // The same function under two names.
-        self.array_values = self.define_method(array, values_key, "values", 0, values, hidden);
-        self.define(array, key, self.array_values, hidden);
+        self.realm.array_values =
+            self.define_method(array, values_key, "values", 0, values, hidden);
+        self.define(array, key, self.realm.array_values, hidden);
     }
 }
 
@@ -377,7 +393,7 @@ fn string_iterator(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
     let string = vm.alloc(JsString::new(units));
     let next = Cell::new(0);
     let kind = ObjectKind::StringIterator(StringIterator { string, next });
-    let structure = vm.root_structure(Some(vm.string_iterator_prototype));
+    let structure = vm.root_structure(Some(vm.realm.string_iterator_prototype));
     Ok(Value::from_cell(vm.alloc(Object::new(structure, kind))))
 }
 
@@ -462,7 +478,7 @@ pub(crate) fn array_from(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
 /// <https://tc39.es/ecma262/#sec-object.fromentries>
 pub(crate) fn object_from_entries(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     let iterator = vm.get_iterator(arg(args, 0))?;
-    let result = vm.new_object(Some(vm.object_prototype));
+    let result = vm.new_object(Some(vm.realm.object_prototype));
     vm.iterate(iterator, |vm, entry| {
         let Some(entry) = entry.downcast::<Object>() else {
             let message = format!("{} is not an entry", describe(entry));

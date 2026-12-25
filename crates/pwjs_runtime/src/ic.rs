@@ -619,7 +619,7 @@ impl Vm {
         if key == self.names.length {
             found = Some(Found::StringLength);
         } else if numeric_index(key).is_none() && self.prototype_epoch < NO_EPOCH {
-            let holder = self.string_prototype;
+            let holder = self.realm.string_prototype;
             // From now on, changes to it count as changes to a prototype.
             self.root_structure(Some(holder));
             let slot = holder.structure.get().lookup(key);

@@ -25,7 +25,7 @@ macro_rules! unary {
 
 impl Vm {
     pub(crate) fn install_math(&mut self) {
-        let math = self.new_object(Some(self.object_prototype));
+        let math = self.new_object(Some(self.realm.object_prototype));
         self.define_tag(math, "Math");
         for (name, value) in [
             ("E", std::f64::consts::E),
@@ -102,7 +102,7 @@ impl Vm {
         }
         let key = self.key_from_str("Math");
         let value = Value::from_cell(math);
-        self.define(self.global_object, key, value, Attributes::HIDDEN);
+        self.define(self.realm.global_object, key, value, Attributes::HIDDEN);
     }
 }
 

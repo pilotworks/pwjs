@@ -239,7 +239,9 @@ impl Vm {
         };
         let kind = ObjectKind::Module(Box::new(module));
         let object = self.alloc(Object::new(self.null_structure, kind));
-        self.modules.insert((name.to_owned(), is_json), object);
+        self.realm
+            .modules
+            .insert((name.to_owned(), is_json), object);
         object
     }
 
@@ -284,7 +286,7 @@ impl Vm {
         };
         let result = loader.resolve(&request.specifier, referrer).map(|name| {
             let key = (name, is_json);
-            match self.modules.get(&key) {
+            match self.realm.modules.get(&key) {
                 Some(module) => (key.0, Ok(*module)),
                 None => {
                     let text = loader.load(&key.0);
@@ -812,7 +814,7 @@ impl Vm {
     /// <https://tc39.es/ecma262/#sec-meta-properties-runtime-semantics-evaluation>
     fn import_meta(&mut self, name: &str) -> Value {
         let key = (name.to_owned(), false);
-        let object = self.modules[&key];
+        let object = self.realm.modules[&key];
         if let Some(meta) = module(&object).meta.get() {
             return Value::from_cell(meta);
         }

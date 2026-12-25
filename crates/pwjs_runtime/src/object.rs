@@ -30,6 +30,7 @@ use crate::resources::Resources;
 use crate::rooted::RootedVec;
 use crate::slots::{InlineSlots, Slots};
 use crate::structure::Structure;
+use crate::temporal::Temporal;
 use crate::typed_arrays::{TypedArray, numeric_index};
 use crate::value::Value;
 use crate::vm::{Proto, Vm};
@@ -47,6 +48,8 @@ pub struct Object {
     /// `prototype` of a function, or `stack` of an error. Most of these are never
     /// needed.
     pub(crate) is_incomplete: Cell<bool>,
+    /// The realm of a native function, a global object or a regular expression.
+    pub(crate) realm: Cell<u16>,
     pub(crate) kind: ObjectKind,
 }
 
@@ -89,13 +92,14 @@ pub(crate) enum ObjectKind {
     WeakRef(Gc<WeakCell>),
     FinalizationRegistry(Box<Registry>),
     Resources(Box<Resources>),
+    Temporal(Box<Temporal>),
     Promise(PromiseData),
     RegExp(RegExpData),
     RegExpStringIterator(RegExpStringIterator),
     /// A generator, or what an async function keeps while it waits.
     Coroutine(Box<Coroutine>),
     AsyncFromSyncIterator(Iterator),
-    /// The global object. Its properties are in `Vm::globals`.
+    /// The global object. Its properties are in `Realm::globals`.
     Global,
 }
 
@@ -226,6 +230,7 @@ impl ObjectKind {
             | Self::Array(_)
             | Self::Primitive(_)
             | Self::Date(_)
+            | Self::Temporal(_)
             | Self::RawJson
             | Self::Global
             | Self::ArrayBuffer(_)
@@ -299,6 +304,7 @@ impl Object {
             is_extensible: Cell::new(true),
             structure_for_children: Cell::new(None),
             is_incomplete: Cell::new(is_incomplete),
+            realm: Cell::new(0),
             kind,
         }
     }
@@ -384,6 +390,13 @@ impl Vm {
     /// Creates the properties that were put off, see `Object::is_incomplete`.
     #[cold]
     fn complete(&mut self, object: Gc<Object>) {
+        let (current, realm) = (self.realm.id, self.realm_of(object));
+        self.switch_realm(realm);
+        self.complete_in_realm(object);
+        self.switch_realm(current);
+    }
+
+    fn complete_in_realm(&mut self, object: Gc<Object>) {
         object.is_incomplete.set(false);
         if let ObjectKind::Error(data) = &object.kind {
             let stack = self.new_string_from(&data.stack());
@@ -440,7 +453,7 @@ impl Vm {
             self.define(object, self.names.prototype, prototype, attributes);
         }
         if has_prototype {
-            let prototype = self.new_object(Some(self.object_prototype));
+            let prototype = self.new_object(Some(self.realm.object_prototype));
             let constructor = Value::from_cell(object);
             let attributes = Attributes::HIDDEN;
             self.define(prototype, self.names.constructor, constructor, attributes);
@@ -477,7 +490,7 @@ impl Vm {
                 }
                 object.elements.borrow().get(index)
             }
-            _ if matches!(object.kind, ObjectKind::Global) => self.globals.property(key),
+            _ if matches!(object.kind, ObjectKind::Global) => self.globals_of(object).property(key),
             _ => {
                 if let ObjectKind::Array(length) = &object.kind
                     && key == self.names.length
@@ -555,7 +568,7 @@ impl Vm {
             return;
         }
         if matches!(object.kind, ObjectKind::Global) {
-            self.globals
+            self.globals_of(object)
                 .set_property(key, Some(Slot { value, attributes }));
             return;
         }
@@ -602,7 +615,7 @@ impl Vm {
             }
             object.elements_mut().remove(index);
         } else if matches!(object.kind, ObjectKind::Global) {
-            self.globals.set_property(key, None);
+            self.globals_of(object).set_property(key, None);
         } else {
             self.note_prototype_change(&object);
             let kept = self.make_dictionary(object).remove(key);
@@ -699,7 +712,7 @@ impl Vm {
             keys.push(self.names.length);
         }
         if matches!(object.kind, ObjectKind::Global) {
-            keys.extend(self.globals.property_keys());
+            keys.extend(self.globals_of(object).property_keys());
         } else {
             keys.extend(object.structure.get().keys());
         }
@@ -720,7 +733,7 @@ impl Vm {
         if object.prototype() == prototype {
             return true;
         }
-        if object == self.object_prototype || !object.is_extensible.get() {
+        if object == self.realm.object_prototype || !object.is_extensible.get() {
             return false;
         }
         let mut ancestor = prototype;
@@ -1147,13 +1160,13 @@ impl Vm {
     /// Returns `None` for `undefined` and `null`.
     pub(crate) fn primitive_prototype(&self, value: Value) -> Option<Gc<Object>> {
         if value.is_number() {
-            Some(self.number_prototype)
+            Some(self.realm.number_prototype)
         } else if value.as_bool().is_some() {
-            Some(self.boolean_prototype)
+            Some(self.realm.boolean_prototype)
         } else if value.downcast::<JsString>().is_some() {
-            Some(self.string_prototype)
+            Some(self.realm.string_prototype)
         } else if value.downcast::<Symbol>().is_some() {
-            Some(self.symbol_prototype)
+            Some(self.realm.symbol_prototype)
         } else if value.downcast::<JsBigInt>().is_some() {
             Some(self.proto(Proto::BigInt))
         } else {
@@ -1197,6 +1210,10 @@ impl Vm {
         let Some(object) = callee.downcast::<Object>() else {
             return Err(self.throw_not_callable(callee));
         };
+        let realm = self.realm_of(object);
+        if realm != self.realm.id {
+            return self.in_realm(realm, |vm| vm.call(callee, this, args));
+        }
         let result = self.nested(|vm| match &object.kind {
             ObjectKind::Function(_) => vm.execute(object, this, args, Value::UNDEFINED),
             ObjectKind::Native(native) => (native.call)(vm, this, args),
@@ -1231,6 +1248,10 @@ impl Vm {
         let Some(object) = object.filter(|object| object.is_constructor()) else {
             return Err(self.throw_not_constructor(callee));
         };
+        let realm = self.realm_of(object);
+        if realm != self.realm.id {
+            return self.in_realm(realm, |vm| vm.construct_with(callee, args, new_target));
+        }
         let result = self.nested(|vm| match &object.kind {
             ObjectKind::Function(_) => {
                 let this = vm.new_instance(object, new_target)?;
@@ -1274,7 +1295,7 @@ impl Vm {
         if kind == Some(FunctionKind::DerivedConstructor) {
             return Ok(Value::EMPTY);
         }
-        let prototype = self.prototype_from(new_target, self.object_prototype)?;
+        let prototype = self.prototype_from(new_target, self.realm.object_prototype)?;
         Ok(Value::from_cell(self.new_object(Some(prototype))))
     }
 
@@ -1288,17 +1309,18 @@ impl Vm {
         if let Some(prototype) = prototype.downcast() {
             return Ok(prototype);
         }
-        // The default would come from the realm of the constructor, which a revoked proxy
-        // does not have.
-        let mut class = new_target.downcast::<Object>();
-        while let Some(object) = class {
-            class = match &object.kind {
-                ObjectKind::Proxy(proxy) => Some(self.proxy_parts(proxy)?.0),
-                ObjectKind::Bound(bound) => Some(bound.target),
-                _ => None,
+        // The default comes from the realm of the constructor, which a revoked proxy does
+        // not have.
+        let mut class = new_target
+            .downcast::<Object>()
+            .expect("it is a constructor");
+        loop {
+            class = match &class.kind {
+                ObjectKind::Proxy(proxy) => self.proxy_parts(proxy)?.0,
+                ObjectKind::Bound(bound) => bound.target,
+                _ => return Ok(self.default_for(class, default)),
             };
         }
-        Ok(default)
     }
 
     /// Returns the prototype for the object that a native constructor creates. `this`
@@ -1408,7 +1430,7 @@ impl Vm {
         for key in keys {
             excluded.push(self.to_property_key(*key)?);
         }
-        let rest = self.new_object(Some(self.object_prototype));
+        let rest = self.new_object(Some(self.realm.object_prototype));
         self.copy_properties(rest, source, &excluded.values())?;
         Ok(Value::from_cell(rest))
     }

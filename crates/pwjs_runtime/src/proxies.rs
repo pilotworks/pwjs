@@ -520,14 +520,14 @@ impl Vm {
         self.define_methods(class, &[("revocable", 2, proxy_revocable)]);
         let key = self.key_from_str("Proxy");
         let class = Value::from_cell(class);
-        self.define(self.global_object, key, class, Attributes::HIDDEN);
+        self.define(self.realm.global_object, key, class, Attributes::HIDDEN);
 
-        let reflect = self.new_object(Some(self.object_prototype));
+        let reflect = self.new_object(Some(self.realm.object_prototype));
         self.define_methods(reflect, &REFLECT);
         self.define_tag(reflect, "Reflect");
         let key = self.key_from_str("Reflect");
         let reflect = Value::from_cell(reflect);
-        self.define(self.global_object, key, reflect, Attributes::HIDDEN);
+        self.define(self.realm.global_object, key, reflect, Attributes::HIDDEN);
     }
 }
 
@@ -546,9 +546,10 @@ fn proxy_revocable(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
             Ok(Value::UNDEFINED)
         },
     };
-    let structure = vm.root_structure(Some(vm.function_prototype));
+    let structure = vm.root_structure(Some(vm.realm.function_prototype));
     let revoke = vm.alloc(Object::new(structure, ObjectKind::Closure(revoke)));
-    let result = vm.new_object(Some(vm.object_prototype));
+    revoke.realm.set(vm.realm.id);
+    let result = vm.new_object(Some(vm.realm.object_prototype));
     for (name, value) in [("proxy", proxy), ("revoke", Value::from_cell(revoke))] {
         let key = vm.key_from_str(name);
         vm.define(result, key, value, Attributes::DEFAULT);
@@ -693,7 +694,7 @@ impl Vm {
             (names.enumerable, flag(descriptor.enumerable)),
             (names.configurable, flag(descriptor.configurable)),
         ];
-        let result = self.new_object(Some(self.object_prototype));
+        let result = self.new_object(Some(self.realm.object_prototype));
         for (key, value) in fields {
             if let Some(value) = value {
                 self.define(result, key, value, Attributes::DEFAULT);

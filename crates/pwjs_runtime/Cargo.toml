@@ -15,4 +15,5 @@ num-bigint.workspace = true
 pwjs_bytecode.workspace = true
 pwjs_gc.workspace = true
 pwjs_syntax.workspace = true
+temporal.workspace = true
 unicode-normalization.workspace = true

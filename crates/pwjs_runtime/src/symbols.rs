@@ -54,7 +54,7 @@ well_known! {
 
 impl Vm {
     pub(crate) fn install_symbol(&mut self) {
-        let prototype = self.symbol_prototype;
+        let prototype = self.realm.symbol_prototype;
         let methods: [(&str, u32, Builtin); 2] =
             [("toString", 0, to_string), ("valueOf", 0, value_of)];
         self.define_methods(prototype, &methods);

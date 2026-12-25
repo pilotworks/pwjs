@@ -576,7 +576,7 @@ const SETTERS: [(&str, u32, Builtin); 14] = setters! {
     Ms, 1, "setMilliseconds", "setUTCMilliseconds";
 };
 
-const METHODS: [(&str, u32, Builtin); 17] = [
+const METHODS: [(&str, u32, Builtin); 18] = [
     ("getDay", 0, |vm, this, _| {
         get(vm, this, |f| f.weekday as f64, true)
     }),
@@ -618,6 +618,10 @@ const METHODS: [(&str, u32, Builtin); 17] = [
         text(vm, this, |time| locale_time(&Fields::new(to_local(time))))
     }),
     ("toString", 0, |vm, this, _| text(vm, this, full_text)),
+    ("toTemporalInstant", 0, |vm, this, _| {
+        let time = this_time(vm, this)?;
+        vm.instant_from_ms(time)
+    }),
     ("toTimeString", 0, |vm, this, _| {
         text(vm, this, |time| {
             time_text(time, &Fields::new(to_local(time)))

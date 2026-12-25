@@ -91,7 +91,7 @@ const METHODS: [(&str, u32, Builtin); 47] = [
 impl Vm {
     /// Must come before the conversions of `String.prototype` are defined.
     pub(crate) fn install_string_methods(&mut self) {
-        let prototype = self.string_prototype;
+        let prototype = self.realm.string_prototype;
         self.define_methods(prototype, &METHODS);
         // The same functions under their old names.
         for (old, new) in [("trimLeft", "trimStart"), ("trimRight", "trimEnd")] {

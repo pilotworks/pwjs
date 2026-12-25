@@ -8,17 +8,18 @@ use pwjs_bytecode::{CodeBlock, GlobalKind};
 use pwjs_gc::{Cell, Gc, Heap, StackBase, cell_image};
 use pwjs_syntax::stack;
 
+use crate::atomics::Waiter;
 use crate::cells::{Environment, JsString, Symbol};
 use crate::code::Source;
 use crate::error::{Error, Pending, Throw};
-use crate::globals::Globals;
 use crate::jit::Compiler;
 use crate::limits::Interrupt;
 use crate::modules::ModuleLoader;
 use crate::object::{Function, NativeFunction, Object, ObjectKind};
 use crate::promises::Jobs;
 use crate::property::{Attributes, Names, PropertyKey};
-use crate::regexps::{LastMatch, RegExpCache};
+use crate::realm::Realm;
+use crate::regexps::RegExpCache;
 use crate::rooted::RootLists;
 use crate::stack::{Frame, Stack};
 use crate::structure::Structure;
@@ -37,55 +38,27 @@ pub struct Vm {
     pub(crate) stack_base: Option<StackBase>,
     pub(crate) gc_pauses: u32,
     pub(crate) root_lists: RootLists,
-    pub(crate) globals: Globals,
+    /// The realm of the running function.
+    pub(crate) realm: Realm,
+    /// All realms by number, without the current one.
+    pub(crate) other_realms: Vec<Option<Box<Realm>>>,
     pub(crate) type_names: TypeNames,
     /// The unique cell for each string that is a property key.
     pub(crate) atoms: HashMap<Box<[u16]>, Gc<JsString>>,
     pub(crate) names: Names,
     /// The structure for objects without a prototype.
     pub(crate) null_structure: Gc<Structure>,
-    pub(crate) global_object: Gc<Object>,
-    pub(crate) object_prototype: Gc<Object>,
-    pub(crate) function_prototype: Gc<Object>,
-    pub(crate) array_prototype: Gc<Object>,
-    /// `Array` itself.
-    pub(crate) array_class: Option<Gc<Object>>,
-    /// Throws for the `callee` of a strict `arguments` object.
-    pub(crate) throw_type_error: Value,
     /// The arrays being joined, to notice one that contains itself.
     pub(crate) joining: Vec<Gc<Object>>,
-    pub(crate) number_prototype: Gc<Object>,
-    pub(crate) string_prototype: Gc<Object>,
-    pub(crate) boolean_prototype: Gc<Object>,
-    pub(crate) symbol_prototype: Gc<Object>,
     pub(crate) symbols: WellKnownSymbols,
     /// The symbols that `Symbol.for` created.
     pub(crate) symbol_registry: HashMap<Box<[u16]>, Gc<Symbol>>,
-    pub(crate) iterator_prototype: Gc<Object>,
-    pub(crate) array_iterator_prototype: Gc<Object>,
-    /// The original `next` method of array iterators.
-    pub(crate) array_iterator_next: Value,
-    /// The original `Array.prototype.values`, which `arguments` objects use too.
-    pub(crate) array_values: Value,
-    pub(crate) string_iterator_prototype: Gc<Object>,
-    /// `Promise` itself.
-    pub(crate) promise_class: Value,
-    /// `RegExp` itself.
-    pub(crate) regexp_class: Value,
-    /// The original `RegExp.prototype.exec`.
-    pub(crate) regexp_exec: Value,
     pub(crate) regexp_cache: RegExpCache,
-    /// `ArrayBuffer` and `SharedArrayBuffer` themselves.
-    pub(crate) buffer_classes: [Value; 2],
-    /// The prototype and constructor for each `ElementKind`.
-    pub(crate) typed_arrays: Vec<(Gc<Object>, Gc<Object>)>,
     /// The targets of `WeakRef`s that the current job has seen.
     pub(crate) kept_alive: Vec<Value>,
     /// All `FinalizationRegistry` objects that are still alive.
     pub(crate) registries: Vec<Gc<Object>>,
     pub(crate) module_loader: Option<Box<dyn ModuleLoader>>,
-    /// All modules by name, and whether they are JSON.
-    pub(crate) modules: HashMap<(String, bool), Gc<Object>>,
     /// The environment of the module that was just started.
     pub(crate) started_module_env: Option<Gc<Environment>>,
     /// Counts the modules that had to wait for something.
@@ -99,9 +72,6 @@ pub struct Vm {
     pub(crate) logs_gc: bool,
     /// See `LoopRequest::give_up_at`. Goes up with each loop.
     pub(crate) jit_give_up_at: Option<usize>,
-    pub(crate) last_match: LastMatch,
-    /// The functions of `self_hosted.js`, once something needed one.
-    pub(crate) self_hosted: Value,
     /// Tells scripts to stop.
     pub(crate) interrupt: Interrupt,
     /// Where the byte for that is. For machine code.
@@ -113,14 +83,10 @@ pub struct Vm {
     pub(crate) panic: Option<Box<dyn std::any::Any + Send>>,
     /// The microtasks to run once the current script or job is done.
     pub(crate) jobs: Jobs,
+    /// The calls of `Atomics.waitAsync` that are not over, oldest first.
+    pub(crate) waiters: Vec<Waiter>,
     /// Promises that nothing had handled when they were rejected.
     pub(crate) rejections: Vec<Gc<Object>>,
-    /// The original `eval`.
-    pub(crate) eval_function: Value,
-    /// See [`Self::proto`].
-    pub(crate) protos: [Gc<Object>; Proto::COUNT],
-    /// The prototypes for `ErrorKind::CLASSES`.
-    pub(crate) error_prototypes: [Gc<Object>; 7],
     /// The frame of the innermost JS function that is running.
     pub(crate) top_frame: Option<Frame>,
     pub(crate) random_state: u64,
@@ -159,6 +125,14 @@ pub(crate) enum Proto {
     SetIterator,
     SharedArrayBuffer,
     SuppressedError,
+    TemporalDuration,
+    TemporalInstant,
+    TemporalPlainDate,
+    TemporalPlainDateTime,
+    TemporalPlainMonthDay,
+    TemporalPlainTime,
+    TemporalPlainYearMonth,
+    TemporalZonedDateTime,
     TypedArray,
     WeakMap,
     WeakRef,
@@ -167,7 +141,7 @@ pub(crate) enum Proto {
 }
 
 impl Proto {
-    const COUNT: usize = Self::WrappedIterator as usize + 1;
+    pub const COUNT: usize = Self::WrappedIterator as usize + 1;
 }
 
 /// The results of `typeof`.
@@ -240,41 +214,7 @@ impl Vm {
         });
 
         let null_structure = alloc(&mut heap, Structure::root(None));
-        let object_prototype = Object::new(null_structure, ObjectKind::ordinary());
-        let object_prototype = alloc(&mut heap, object_prototype);
-        let structure = alloc(&mut heap, Structure::root(Some(object_prototype)));
-        object_prototype.set_structure_for_children(structure);
-        let mut object = |kind| alloc(&mut heap, Object::new(structure, kind));
-        // The spec makes this one a function, for old code that calls it.
-        let function_prototype = object(ObjectKind::Native(NativeFunction {
-            name: String::new(),
-            length: 0,
-            is_constructor: false,
-            intrinsic: Default::default(),
-            call: Box::new(|_, _, _| Ok(Value::UNDEFINED)),
-        }));
-        let array_prototype = object(ObjectKind::Array(Default::default()));
-        let number_prototype = object(ObjectKind::Primitive(Value::from_i32(0)));
-        let string_prototype = object(ObjectKind::Primitive(empty));
-        let boolean_prototype = object(ObjectKind::Primitive(Value::FALSE));
-        let symbol_prototype = object(ObjectKind::ordinary());
-        let global_object = object(ObjectKind::Global);
-        let protos = [(); Proto::COUNT].map(|()| object(ObjectKind::ordinary()));
-        let iterator_prototype = object(ObjectKind::ordinary());
-        // All others inherit from the first one.
-        let error_prototype = object(ObjectKind::ordinary());
-        let structure = alloc(&mut heap, Structure::root(Some(error_prototype)));
-        error_prototype.set_structure_for_children(structure);
-        let mut error_prototypes = [error_prototype; 7];
-        for prototype in &mut error_prototypes[1..] {
-            *prototype = alloc(&mut heap, Object::new(structure, ObjectKind::ordinary()));
-        }
-
-        let structure = alloc(&mut heap, Structure::root(Some(iterator_prototype)));
-        iterator_prototype.set_structure_for_children(structure);
-        let [array_iterator_prototype, string_iterator_prototype] =
-            [(); 2].map(|()| alloc(&mut heap, Object::new(structure, ObjectKind::ordinary())));
-
+        let realm = Realm::new(&mut heap, 0, null_structure, empty);
         let stack = Stack::new();
         let interrupt = Interrupt::new();
         let mut vm = Self {
@@ -284,39 +224,19 @@ impl Vm {
             stack_base: None,
             gc_pauses: 0,
             root_lists: RootLists::default(),
-            globals: Globals::default(),
+            realm,
+            other_realms: vec![None],
             type_names,
             atoms,
             names,
             null_structure,
-            global_object,
-            object_prototype,
-            function_prototype,
-            array_prototype,
-            array_class: None,
-            throw_type_error: Value::UNDEFINED,
             joining: Vec::new(),
-            number_prototype,
-            string_prototype,
-            boolean_prototype,
-            symbol_prototype,
             symbols,
             symbol_registry: HashMap::new(),
-            iterator_prototype,
-            array_iterator_prototype,
-            array_iterator_next: Value::UNDEFINED,
-            array_values: Value::UNDEFINED,
-            string_iterator_prototype,
-            promise_class: Value::UNDEFINED,
-            regexp_class: Value::UNDEFINED,
-            regexp_exec: Value::UNDEFINED,
             regexp_cache: RegExpCache::default(),
-            buffer_classes: [Value::UNDEFINED; 2],
-            typed_arrays: Vec::new(),
             kept_alive: Vec::new(),
             registries: Vec::new(),
             module_loader: None,
-            modules: HashMap::new(),
             started_module_env: None,
             async_modules: 0,
             identity: Rc::new(()),
@@ -324,17 +244,13 @@ impl Vm {
             jit_compiler: None,
             logs_gc: false,
             jit_give_up_at: None,
-            last_match: LastMatch::None,
-            self_hosted: Value::UNDEFINED,
             interrupt_address: interrupt.address(),
             interrupt,
             object_image: object_image(null_structure),
             panic: None,
             jobs: Jobs::default(),
+            waiters: Vec::new(),
             rejections: Vec::new(),
-            eval_function: Value::UNDEFINED,
-            protos,
-            error_prototypes,
             top_frame: None,
             native_new_target: None,
             pending: None,
@@ -355,7 +271,7 @@ impl Vm {
     }
 
     pub(crate) fn proto(&self, proto: Proto) -> Gc<Object> {
-        self.protos[proto as usize]
+        self.realm.protos[proto as usize]
     }
 
     /// Collects garbage before every `interval`th allocation, or only when needed
@@ -406,7 +322,7 @@ impl Vm {
         });
         let key = self.key_from_str(name);
         let value = Value::from_cell(function);
-        self.define(self.global_object, key, value, Attributes::HIDDEN);
+        self.define(self.realm.global_object, key, value, Attributes::HIDDEN);
     }
 
     /// Returns the errors of promises that were rejected without anything handling that,
@@ -453,16 +369,16 @@ impl Vm {
     pub(crate) fn declare_globals(&mut self, code: &CodeBlock) -> Result<(), Throw> {
         let declarations = code.globals.iter().map(|global| {
             let key = self.key_from_str(&global.name);
-            (self.globals.index_of(key), global)
+            (self.realm.globals.index_of(key), global)
         });
         let declarations: Vec<_> = declarations.collect();
         // Check everything first, so that a failure declares nothing.
-        let is_extensible = self.global_object.is_extensible.get();
+        let is_extensible = self.realm.global_object.is_extensible.get();
         for (index, global) in &declarations {
             let result = match global.kind {
-                GlobalKind::Var => self.globals.check_var(*index, false, is_extensible),
-                GlobalKind::Function => self.globals.check_var(*index, true, is_extensible),
-                GlobalKind::Let | GlobalKind::Const => self.globals.check_lexical(*index),
+                GlobalKind::Var => self.realm.globals.check_var(*index, false, is_extensible),
+                GlobalKind::Function => self.realm.globals.check_var(*index, true, is_extensible),
+                GlobalKind::Let | GlobalKind::Const => self.realm.globals.check_lexical(*index),
             };
             if let Err((kind, problem)) = result {
                 return Err(self.throw(kind, format!("`{}` {problem}", global.name)));
@@ -471,13 +387,17 @@ impl Vm {
         for (index, global) in declarations {
             match global.kind {
                 GlobalKind::Var => {
-                    self.globals.declare_var(index, false, global.is_deletable);
+                    self.realm
+                        .globals
+                        .declare_var(index, false, global.is_deletable);
                 }
                 GlobalKind::Function => {
-                    self.globals.declare_var(index, true, global.is_deletable);
+                    self.realm
+                        .globals
+                        .declare_var(index, true, global.is_deletable);
                 }
-                GlobalKind::Let => self.globals.declare_lexical(index, false),
-                GlobalKind::Const => self.globals.declare_lexical(index, true),
+                GlobalKind::Let => self.realm.globals.declare_lexical(index, false),
+                GlobalKind::Const => self.realm.globals.declare_lexical(index, true),
             }
         }
         Ok(())
@@ -497,7 +417,7 @@ fn object_image(structure: Gc<Structure>) -> Box<[MaybeUninit<u64>; OBJECT_WORDS
 }
 
 /// Allocates while the VM does not exist yet, so without collecting.
-fn alloc<T: Cell>(heap: &mut Heap, value: T) -> Gc<T> {
+pub(crate) fn alloc<T: Cell>(heap: &mut Heap, value: T) -> Gc<T> {
     // SAFETY: all of these become roots of the VM, which owns the heap.
     unsafe { heap.alloc(value) }
 }

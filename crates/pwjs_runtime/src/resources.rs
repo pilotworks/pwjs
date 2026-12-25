@@ -327,7 +327,7 @@ impl Vm {
             }
             Ok(Value::UNDEFINED)
         };
-        let prototype = self.iterator_prototype;
+        let prototype = self.realm.iterator_prototype;
         self.define_method(prototype, key, name, 0, dispose, Attributes::HIDDEN);
         let key = self.symbols.async_dispose;
         let name = "[Symbol.asyncDispose]";
