@@ -246,3 +246,23 @@ Measured on 2026-12-25 on the same machine, with 4 runs each: QuickJS 2026-06-04
 | strings | 21 | 40 | 30 | 28 | 0.53x | 0.70x | 0.75x |
 | tree | 110 | 110 | 55 | 108 | 1.00x | 1.99x | 1.02x |
 | geometric mean |  |  |  |  | 0.75x | 2.43x | 0.99x |
+
+Again with commit `9c226ed`, after shortcuts for regular expressions and sorting and a faster hash function for property keys, with 5 runs each. Other programs were running at the same time, so the times are only good for comparing the columns:
+
+| Program | quickjs | nojit | now | nojit speed | now speed |
+|---|---|---|---|---|---|
+| allocation | 727 | 559 | 63 | 1.30x | 11.49x |
+| arrays | 45 | 64 | 12 | 0.71x | 3.76x |
+| closures | 28 | 37 | 24 | 0.75x | 1.18x |
+| fib | 61 | 121 | 34 | 0.51x | 1.82x |
+| garbage | 224 | 237 | 67 | 0.95x | 3.34x |
+| inlining | 688 | 720 | 29 | 0.96x | 23.74x |
+| nbody | 66 | 78 | 19 | 0.85x | 3.54x |
+| numeric | 250 | 294 | 49 | 0.85x | 5.08x |
+| polymorphic | 37 | 51 | 18 | 0.72x | 2.04x |
+| properties | 41 | 46 | 11 | 0.89x | 3.80x |
+| regexp | 16 | 18 | 16 | 0.89x | 1.04x |
+| sort | 30 | 26 | 24 | 1.15x | 1.27x |
+| strings | 15 | 24 | 18 | 0.61x | 0.84x |
+| tree | 69 | 82 | 39 | 0.84x | 1.79x |
+| geometric mean |  |  |  | 0.83x | 2.82x |
