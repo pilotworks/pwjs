@@ -99,6 +99,7 @@ pub struct Vm {
 
 /// The prototypes that only the code of the builtins uses.
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(feature = "intl"), expect(dead_code))]
 pub(crate) enum Proto {
     AggregateError,
     ArrayBuffer,
@@ -115,6 +116,18 @@ pub(crate) enum Proto {
     FinalizationRegistry,
     Generator,
     GeneratorFunction,
+    IntlCollator,
+    IntlDateTimeFormat,
+    IntlDisplayNames,
+    IntlDurationFormat,
+    IntlListFormat,
+    IntlLocale,
+    IntlNumberFormat,
+    IntlPluralRules,
+    IntlRelativeTimeFormat,
+    IntlSegmenter,
+    IntlSegmentIterator,
+    IntlSegments,
     IteratorHelper,
     Map,
     MapIterator,

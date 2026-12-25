@@ -2,7 +2,7 @@
 
 Feature coverage of pwjs against ECMAScript, V8 and JSC.
 
-**Currently the language and its builtins run (M1 to M6), except for `Intl` and the newer features listed below.** The milestones in the tables come from the [roadmap](roadmap.md).
+**Currently the language and its builtins run (M1 to M6), except for a few of the newer features listed below.** The milestones in the tables come from the [roadmap](roadmap.md).
 
 ## Legend
 
@@ -49,8 +49,8 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | `Array` | M2–M4 | 🟡 | complete; test262 passes, apart from tests that need later features |
 | `Error` and its subclasses, `cause` | M3 | 🟡 | complete; test262 passes, apart from tests that need later features |
 | `Symbol` | M4 | 🟡 | complete; test262 passes, apart from tests that need later features |
-| `String` | M4 | 🟡 | complete. `localeCompare` uses a simple order of its own, as there is no `Intl` |
-| `Number`, `Math` | M4 | 🟡 | complete. `toLocaleString` always uses the English format |
+| `String` | M4 | 🟡 | complete |
+| `Number`, `Math` | M4 | 🟡 | complete |
 | `JSON` | M4 | 🟡 | complete, with `rawJSON` and the source text for revivers; test262 passes, apart from tests that need later features |
 | `Date` | M4 | 🟡 | complete. The locale methods always use the English format, and `toString` shows the IANA name of the time zone |
 | `Map`, `Set`, `WeakMap`, `WeakSet` | M4 | 🟡 | complete, with `getOrInsert`; test262 passes, apart from tests that need later features |
@@ -75,7 +75,8 @@ Standardization status and V8/JSC support change quickly for this group. Check t
 | `Error.isError`, `Math.sumPrecise` | after M6 | ✅ |
 | `Uint8Array` to and from base64 and hex | after M6 | ✅ |
 | `using`, `await using` | after M6 | ✅ |
-| `Temporal` | after M6 | ✅ with the calendars of ICU4X. `toLocaleString` is like `toString` |
+| `Temporal` | after M6 | ✅ with the calendars of ICU4X |
+| `Intl` (ECMA-402) | after M6 | 🟡 all classes, as the feature `intl` of the crate. Ten tests fail because of gaps in ICU4X, see [D-09](decisions.md) |
 | Decorators | unscheduled | ⬜ |
 
 ## Differences between V8 and JSC
@@ -118,7 +119,6 @@ In strict mode, `missing = value` looks up the variable only after evaluating th
 |---|---|
 | Web APIs, Node APIs | the host's responsibility |
 | WebAssembly ⛔ | needs its own pipeline; the host can use Wasmtime |
-| `Intl` (ECMA-402) | deferred, see [D-09](decisions.md) |
 | Inspector protocol | to be considered after M6 |
 
 ## test262 results

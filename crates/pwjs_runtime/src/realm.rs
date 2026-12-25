@@ -58,6 +58,8 @@ pub(crate) struct Realm {
     pub last_match: LastMatch,
     /// The functions of `self_hosted.js`, once something needed one.
     pub self_hosted: Value,
+    /// See `Vm::legacy_symbol`.
+    pub legacy_symbol: Option<Gc<crate::cells::Symbol>>,
     /// The original `eval`.
     pub eval_function: Value,
     /// See [`Vm::proto`].
@@ -131,6 +133,7 @@ impl Realm {
             modules: HashMap::new(),
             last_match: LastMatch::None,
             self_hosted: Value::UNDEFINED,
+            legacy_symbol: None,
             eval_function: Value::UNDEFINED,
             protos,
             error_prototypes,
@@ -187,6 +190,7 @@ unsafe impl Trace for Realm {
             modules,
             last_match,
             self_hosted,
+            legacy_symbol,
             eval_function,
             protos,
             error_prototypes,
@@ -208,6 +212,7 @@ unsafe impl Trace for Realm {
             object.trace(tracer);
         }
         array_class.trace(tracer);
+        legacy_symbol.trace(tracer);
         for value in [
             throw_type_error,
             array_iterator_next,

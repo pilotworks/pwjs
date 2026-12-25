@@ -5,7 +5,6 @@ use std::cmp::Ordering;
 use pwjs_gc::Gc;
 use pwjs_syntax::{is_line_terminator, is_whitespace};
 use unicode_normalization::UnicodeNormalization;
-use unicode_normalization::char::is_combining_mark;
 
 use crate::builtins::{Builtin, Result, arg};
 use crate::cells::JsString;
@@ -76,8 +75,20 @@ const METHODS: [(&str, u32, Builtin); 47] = [
     ("substr", 2, substr),
     ("substring", 2, substring),
     ("sup", 0, |vm, this, args| html(vm, this, args, "sup", "")),
-    ("toLocaleLowerCase", 0, to_lower_case),
-    ("toLocaleUpperCase", 0, to_upper_case),
+    ("toLocaleLowerCase", 0, |vm, this, args| {
+        let text = this_string(vm, this)?.to_string_lossy();
+        match crate::intl::lower_case(vm, &text, arg(args, 0))? {
+            Some(text) => Ok(vm.new_string_from(&text)),
+            None => to_lower_case(vm, this, args),
+        }
+    }),
+    ("toLocaleUpperCase", 0, |vm, this, args| {
+        let text = this_string(vm, this)?.to_string_lossy();
+        match crate::intl::upper_case(vm, &text, arg(args, 0))? {
+            Some(text) => Ok(vm.new_string_from(&text)),
+            None => to_upper_case(vm, this, args),
+        }
+    }),
     ("toLowerCase", 0, to_lower_case),
     ("toUpperCase", 0, to_upper_case),
     ("toWellFormed", 0, to_well_formed),
@@ -565,18 +576,7 @@ fn normalize(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
 fn locale_compare(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let a = this_string(vm, this)?;
     let b = vm.to_js_string(arg(args, 0))?;
-    let decompose = |string: Gc<JsString>| -> String { string.to_string_lossy().nfd().collect() };
-    let (a, b) = (decompose(a), decompose(b));
-    let letters = |text: &str| -> String {
-        let letters = text.chars().filter(|c| !is_combining_mark(*c));
-        letters.flat_map(char::to_lowercase).collect()
-    };
-    let accents = |text: &str| -> String { text.chars().flat_map(char::to_lowercase).collect() };
-    let order = letters(&a)
-        .cmp(&letters(&b))
-        .then_with(|| accents(&a).cmp(&accents(&b)))
-        // Lower case comes first.
-        .then_with(|| b.cmp(&a));
+    let order = crate::intl::locale_compare(vm, a.units(), b.units(), args)?;
     Ok(Value::from_i32(match order {
         Ordering::Less => -1,
         Ordering::Equal => 0,

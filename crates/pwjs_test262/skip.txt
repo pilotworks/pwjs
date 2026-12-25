@@ -2,12 +2,10 @@
 # description. Tests that need syntax which the parser reports as unsupported do not
 # have to be here.
 
-path test/intl402: Intl is deferred, see D-09
 path test/staging: not part of the standard yet
 
 flag CanBlockIsTrue: there is only one thread, which cannot wait
 
-feature Intl.Era-monthcode: Intl is deferred, see D-09
 feature await-dictionary: not part of the standard yet
 feature decorators: not scheduled
 feature error-stack-accessor: not part of the standard yet

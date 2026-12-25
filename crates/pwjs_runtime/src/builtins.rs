@@ -270,6 +270,7 @@ impl Vm {
         self.install_weak_refs();
         self.install_resources();
         self.install_temporal();
+        self.install_intl();
     }
 
     pub(crate) fn new_native(&mut self, function: NativeFunction) -> Gc<Object> {
@@ -899,6 +900,7 @@ pub(crate) fn object_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result 
             | ObjectKind::FinalizationRegistry(_)
             | ObjectKind::Resources(_)
             | ObjectKind::Temporal(_)
+            | ObjectKind::Intl(_)
             | ObjectKind::Promise(_)
             | ObjectKind::RegExpStringIterator(_)
             | ObjectKind::Coroutine(_)

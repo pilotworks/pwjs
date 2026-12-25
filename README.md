@@ -2,7 +2,7 @@
 
 A JavaScript engine written in Rust, modeled on the architecture of JavaScriptCore: register bytecode, NaN-boxing, hidden classes with inline caches, a non-moving GC, and a multi-tier JIT.
 
-> **Status: early. The language and its standard library work, apart from `Intl` and some recent proposals, and programs can embed the engine.** The JIT only works on ARM64 Macs so far. It is about as fast as the one of JavaScriptCore for some loops, and slower for most other code. Actual progress is in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md) documents.
+> **Status: early. The language and its standard library work, including `Temporal` and `Intl` but not decorators, and programs can embed the engine.** The JIT only works on ARM64 Macs so far. It is about as fast as the one of JavaScriptCore for some loops, and slower for most other code. Actual progress is in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md) documents.
 
 ## Goals
 

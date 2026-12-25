@@ -83,7 +83,7 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 }
 
 /// <https://tc39.es/ecma262/#sec-makeday>
-fn make_day(year: f64, month: f64, day: f64) -> f64 {
+pub(crate) fn make_day(year: f64, month: f64, day: f64) -> f64 {
     if !(year.is_finite() && month.is_finite() && day.is_finite()) {
         return f64::NAN;
     }
@@ -172,7 +172,7 @@ fn from_local(time: f64) -> f64 {
     time - offset
 }
 
-fn now() -> f64 {
+pub(crate) fn now() -> f64 {
     let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH);
     since_epoch.map_or(0.0, |duration| duration.as_millis() as f64)
 }
@@ -241,17 +241,6 @@ fn utc_text(time: f64) -> String {
         fields.minutes,
         fields.seconds
     )
-}
-
-/// The format for English, as there is no `Intl`.
-fn locale_date(fields: &Fields) -> String {
-    format!("{}/{}/{}", fields.month + 1.0, fields.day, fields.year)
-}
-
-fn locale_time(fields: &Fields) -> String {
-    let half = if fields.hours < 12.0 { "AM" } else { "PM" };
-    let hours = (fields.hours + 11.0) % 12.0 + 1.0;
-    format!("{hours}:{:02}:{:02} {half}", fields.minutes, fields.seconds)
 }
 
 // Parsing
@@ -504,6 +493,22 @@ fn parse_loosely(text: &str) -> Option<f64> {
     })
 }
 
+/// Returns the local date and time without `Intl`, unless the time is NaN.
+#[cfg(not(feature = "intl"))]
+pub(crate) fn american_text(time: f64) -> Option<(String, String)> {
+    if time.is_nan() {
+        return None;
+    }
+    let fields = Fields::new(to_local(time));
+    let half = if fields.hours < 12.0 { "AM" } else { "PM" };
+    let hours = (fields.hours + 11.0) % 12.0 + 1.0;
+    let (minutes, seconds) = (fields.minutes, fields.seconds);
+    Some((
+        format!("{}/{}/{}", fields.month + 1.0, fields.day, fields.year),
+        format!("{hours}:{minutes:02}:{seconds:02} {half}"),
+    ))
+}
+
 // Objects
 
 fn this_date(vm: &mut Vm, this: Value) -> Result<Gc<Object>> {
@@ -605,17 +610,17 @@ const METHODS: [(&str, u32, Builtin); 18] = [
     }),
     ("toISOString", 0, to_iso_string),
     ("toJSON", 1, to_json),
-    ("toLocaleDateString", 0, |vm, this, _| {
-        text(vm, this, |time| locale_date(&Fields::new(to_local(time))))
+    ("toLocaleDateString", 0, |vm, this, args| {
+        let time = this_time(vm, this)?;
+        crate::intl::date_text(vm, time, args, crate::intl::Kind::Date)
     }),
-    ("toLocaleString", 0, |vm, this, _| {
-        text(vm, this, |time| {
-            let fields = Fields::new(to_local(time));
-            format!("{}, {}", locale_date(&fields), locale_time(&fields))
-        })
+    ("toLocaleString", 0, |vm, this, args| {
+        let time = this_time(vm, this)?;
+        crate::intl::date_text(vm, time, args, crate::intl::Kind::All)
     }),
-    ("toLocaleTimeString", 0, |vm, this, _| {
-        text(vm, this, |time| locale_time(&Fields::new(to_local(time))))
+    ("toLocaleTimeString", 0, |vm, this, args| {
+        let time = this_time(vm, this)?;
+        crate::intl::date_text(vm, time, args, crate::intl::Kind::Time)
     }),
     ("toString", 0, |vm, this, _| text(vm, this, full_text)),
     ("toTemporalInstant", 0, |vm, this, _| {

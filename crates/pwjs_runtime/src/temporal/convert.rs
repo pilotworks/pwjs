@@ -28,6 +28,7 @@ use crate::convert::Hint;
 use crate::error::ErrorKind;
 use crate::interpreter::describe;
 use crate::object::{Object, ObjectKind};
+use crate::options::*;
 use crate::value::Value;
 use crate::vm::Vm;
 
@@ -48,14 +49,6 @@ pub(super) fn check<T>(vm: &mut Vm, result: TemporalResult<T>) -> Result<T> {
     })
 }
 
-pub(super) fn range_error<T>(vm: &mut Vm, message: impl Into<String>) -> Result<T> {
-    Err(vm.throw(ErrorKind::RangeError, message))
-}
-
-pub(super) fn type_error<T>(vm: &mut Vm, message: impl Into<String>) -> Result<T> {
-    Err(vm.throw(ErrorKind::TypeError, message))
-}
-
 pub(super) fn as_temporal(object: &Object) -> Option<&Temporal> {
     match &object.kind {
         ObjectKind::Temporal(value) => Some(value),
@@ -63,67 +56,7 @@ pub(super) fn as_temporal(object: &Object) -> Option<&Temporal> {
     }
 }
 
-// Numbers
-
-/// <https://tc39.es/proposal-temporal/#sec-tointegerwithtruncation>
-pub(super) fn to_integer_with_truncation(vm: &mut Vm, value: Value) -> Result<f64> {
-    let number = vm.to_number(value)?;
-    if !number.is_finite() {
-        return range_error(vm, "the number must be finite");
-    }
-    Ok(number.trunc() + 0.0)
-}
-
-/// <https://tc39.es/proposal-temporal/#sec-tointegerifintegral>
-pub(super) fn to_integer_if_integral(vm: &mut Vm, value: Value) -> Result<f64> {
-    let number = vm.to_number(value)?;
-    if !number.is_finite() || number.trunc() != number {
-        return range_error(vm, "the number must be an integer");
-    }
-    Ok(number + 0.0)
-}
-
 // Options
-
-pub(super) type Options = Option<Gc<Object>>;
-
-/// <https://tc39.es/ecma262/#sec-getoptionsobject>
-pub(super) fn options_object(vm: &mut Vm, value: Value) -> Result<Options> {
-    if value.is_undefined() {
-        return Ok(None);
-    }
-    match value.downcast::<Object>() {
-        Some(object) => Ok(Some(object)),
-        None => type_error(vm, "the options must be an object"),
-    }
-}
-
-pub(super) fn get_option(vm: &mut Vm, options: Options, name: &str) -> Result {
-    let Some(options) = options else {
-        return Ok(Value::UNDEFINED);
-    };
-    let key = vm.key_from_str(name);
-    vm.get(options, key)
-}
-
-/// Reads an option with a fixed set of values.
-/// <https://tc39.es/ecma262/#sec-getoption>
-fn parse_option<T>(
-    vm: &mut Vm,
-    options: Options,
-    name: &str,
-    parse: impl Fn(&str) -> Option<T>,
-) -> Result<Option<T>> {
-    let value = get_option(vm, options, name)?;
-    if value.is_undefined() {
-        return Ok(None);
-    }
-    let text = vm.to_js_string(value)?.to_string_lossy();
-    match parse(&text) {
-        Some(value) => Ok(Some(value)),
-        None => range_error(vm, format!("`{text}` is not valid for `{name}`")),
-    }
-}
 
 /// Like [`parse_option`], for types of the library.
 pub(super) fn option<T: FromStr>(vm: &mut Vm, options: Options, name: &str) -> Result<Option<T>> {
@@ -454,11 +387,15 @@ impl Fields {
     /// Fails if something is missing for a date. That comes before what is out of range.
     /// <https://tc39.es/proposal-temporal/#sec-temporal-calendarresolvefields>
     fn require_date(&self, vm: &mut Vm) -> Result<()> {
+        self.require(vm, true)
+    }
+
+    fn require(&self, vm: &mut Vm, needs_day: bool) -> Result<()> {
         let fields = &self.calendar;
         let has_era = fields.era.is_some() && fields.era_year.is_some();
         let missing = if fields.year.is_none() && !has_era {
             "year"
-        } else if fields.day.is_none() {
+        } else if needs_day && fields.day.is_none() {
             "day"
         } else if fields.month.is_none() && fields.month_code.is_none() {
             "month"
@@ -650,7 +587,7 @@ fn are_units_in_order(units: &[u16]) -> bool {
 }
 
 /// <https://tc39.es/proposal-temporal/#sec-temporal-totemporalduration>
-pub(super) fn to_duration(vm: &mut Vm, value: Value) -> Result<Duration> {
+pub(crate) fn to_duration(vm: &mut Vm, value: Value) -> Result<Duration> {
     let object = match source(vm, value, "Duration")? {
         Source::Object(object) => object,
         Source::Text(text) => {
@@ -830,6 +767,7 @@ pub(super) fn to_year_month(vm: &mut Vm, value: Value, options: Value) -> Result
                 let calendar = calendar_of(vm, object)?;
                 let fields = Fields::read(vm, object, &calendar, &[YEAR_MONTH])?;
                 let overflow = overflow(vm, options)?;
+                fields.require(vm, false)?;
                 let partial = PartialYearMonth {
                     calendar_fields: fields.year_month(),
                     calendar,

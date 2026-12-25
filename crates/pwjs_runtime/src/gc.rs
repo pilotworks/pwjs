@@ -324,6 +324,7 @@ unsafe impl Trace for Object {
             ObjectKind::DataView(view) => view.buffer.trace(tracer),
             ObjectKind::WeakRef(cell) => cell.trace(tracer),
             ObjectKind::FinalizationRegistry(registry) => registry.trace(tracer),
+            ObjectKind::Intl(intl) => intl.trace(tracer),
             ObjectKind::Resources(resources) => resources.trace(tracer),
             ObjectKind::Promise(data) => data.trace(tracer),
             ObjectKind::RegExp(data) => data.trace(tracer),

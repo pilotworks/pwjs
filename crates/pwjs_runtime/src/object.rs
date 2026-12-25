@@ -17,6 +17,7 @@ use crate::coroutines::Coroutine;
 use crate::elements::{ElementsCell, ElementsMut};
 use crate::error::{ErrorKind, Throw};
 use crate::errors::ErrorData;
+use crate::intl::IntlObject;
 use crate::iterator_helpers::IteratorHelper;
 use crate::iterators::{ArrayIterator, Iterator, StringIterator};
 use crate::jit::Intrinsic;
@@ -93,6 +94,8 @@ pub(crate) enum ObjectKind {
     FinalizationRegistry(Box<Registry>),
     Resources(Box<Resources>),
     Temporal(Box<Temporal>),
+    #[cfg_attr(not(feature = "intl"), expect(dead_code))]
+    Intl(Box<IntlObject>),
     Promise(PromiseData),
     RegExp(RegExpData),
     RegExpStringIterator(RegExpStringIterator),

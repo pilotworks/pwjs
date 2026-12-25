@@ -27,6 +27,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo build --workspace --locked
+      - run: cargo clippy -p pwjs --no-default-features --locked -- -D warnings
       - run: cargo test --workspace --all-features --locked
       # Both builds, as the compiler keeps pointers in different places.
       - name: Test with a collection at every allocation

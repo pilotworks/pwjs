@@ -4,7 +4,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 
 | Milestone | Contents | Status |
 |---|---|---|
-| M0 | Project scaffold | In progress: waiting for the first CI run |
+| M0 | Project scaffold | Done |
 | M1 | Core language | Done |
 | M2 | Objects and prototypes | Done |
 | M3 | GC, exceptions, test262 | Done |
@@ -113,4 +113,4 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 | Conservative stack scanning is unreliable with Rust | confirm early in M3, before writing many builtins |
 | Getting drawn into performance before conformance | do not start the JIT before M7 is done |
 | Deopt rebuilds the wrong frame | shared layout, and a forced-deopt mode |
-| The scope of builtins is too large | prioritize with [parity.md](parity.md), defer `Intl` |
+| The scope of builtins is too large | prioritize with [parity.md](parity.md) |

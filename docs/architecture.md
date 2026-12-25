@@ -232,6 +232,13 @@ A loop stays in tier 2 if it calls functions that are too big or that contain re
 - All variables at the top level of a module are in its environment on the heap. An import is a variable of the importing module that holds an `ImportBinding`, which points to the slot in the other module. `LoadImport` follows it at each use, so imports are live.
 - `modules.rs` follows the algorithms of the spec for linking and evaluating, including the order in which modules that wait continue.
 
+## `Temporal` and `Intl`
+
+- The arithmetic of `Temporal` is in the crate `temporal`, and the data and patterns of `Intl` are in ICU4X. The modules `temporal/` and `intl/` read arguments and options in the order that scripts can observe, and wrap the results. `options.rs` has what both need.
+- An object keeps its internal slots in `ObjectKind::Temporal` or `ObjectKind::Intl`. Only the latter can refer to a value: the bound function of `format` and `compare`, or the string of `Segments`.
+- `Intl.DateTimeFormat` takes the CLDR pattern for the closest set of fields from ICU4X, changes the widths to what the options say, and formats with that.
+- `Intl` is a feature of the crate, which `no_intl.rs` replaces when it is off.
+
 ## Realms
 
 - A `Realm` has a global object, the builtins and the loaded modules. Strings, symbols and the heap belong to the `Vm`. `Vm::realm` is the realm of the running function, in place, so that builtins read `vm.realm.object_prototype` without looking anything up. The others wait in `Vm::other_realms`.

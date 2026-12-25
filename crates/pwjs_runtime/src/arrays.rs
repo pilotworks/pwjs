@@ -57,7 +57,7 @@ pub(crate) const ARRAY_METHODS: [(&str, u32, Builtin); 35] = [
     ("with", 2, with),
 ];
 
-fn key_at(vm: &mut Vm, index: u64) -> PropertyKey {
+pub(crate) fn key_at(vm: &mut Vm, index: u64) -> PropertyKey {
     vm.index_key(index)
 }
 
@@ -1075,7 +1075,8 @@ fn join<const TYPED: bool>(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
 }
 
 /// <https://tc39.es/ecma262/#sec-array.prototype.tolocalestring>
-fn to_locale_string<const TYPED: bool>(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
+fn to_locale_string<const TYPED: bool>(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let args = [arg(args, 0), arg(args, 1)];
     let (object, length) = subject::<TYPED>(vm, this)?;
     without_cycle(vm, object, |vm| {
         let mut units = Vec::new();
@@ -1087,7 +1088,7 @@ fn to_locale_string<const TYPED: bool>(vm: &mut Vm, this: Value, _: &[Value]) ->
             let value = vm.get_index(object, index)?;
             if !is_nullish(value) {
                 let method = vm.get_value(value, key)?;
-                let text = vm.call(method, value, &[])?;
+                let text = vm.call(method, value, &args)?;
                 vm.append_string(text, &mut units)?;
             }
             vm.check_string_length(units.len())?;

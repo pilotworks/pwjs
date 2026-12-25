@@ -12,7 +12,7 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 | D-06 | Three execution tiers | Proposed |
 | D-07 | Code generation for the JIT: own encoder | Accepted |
 | D-08 | RegExp engine: `regress` | Accepted |
-| D-09 | `Intl` | Deferred |
+| D-09 | `Intl`: `icu` (ICU4X) | Accepted |
 | D-10 | Unicode data for identifiers: `unicode-id-start` | Proposed |
 | D-11 | Arena for the AST: `bumpalo` | Proposed |
 | D-12 | Unicode normalization: `unicode-normalization` | Accepted |
@@ -68,9 +68,13 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 **Cost:** it only searches, so the `y` flag needs a second program that also matches any single character, see `RegExp::match_at`. A pattern that backtracks a lot cannot be interrupted. A few cases are wrong: backreferences to a name that several groups share, and complements with `v` and `i` together. They are in the list of known failures.
 **Revisit when:** RegExp shows up in benchmarks, or needs a JIT.
 
-## D-09: `Intl` (deferred)
+## D-09: `Intl`
 
-`Intl` (ECMA-402) is a separate spec and brings in a lot of locale data. When it is done, ICU4X is the main candidate, and it has to sit behind a feature flag.
+**Why:** `Intl` (ECMA-402) needs patterns, names and rules for hundreds of locales. ICU4X has them in Rust, without `unsafe` on our side, and `Temporal` already uses its calendars. `intl/` implements the options, the choice of a locale and the splitting into parts.
+**What ICU4X does not have:** `intl/units.txt` and `intl/names.txt` contain the patterns of units and the names of calendars and date fields, and `intl/dates.txt` the number of digits in numeric dates. They are data of CLDR (Unicode License v3), read from the ICU in Node 24. `intl/zones.txt` is from `zone.tab` of the time zone database. `intl/locales.txt` lists the locales for which ICU4X has data.
+**Cost:** almost 16 MB. The release build of `crates/pwjs/examples/embed.rs` for ARM64 macOS has 20.9 MB, and 5.1 MB without `Intl` (`--no-default-features --features jit`). The feature `intl` of the crate `pwjs` is on by default. Without it, `no_intl.rs` gives `Date`, `Number`, `String` and `Temporal` methods that always use American English.
+**Known gaps:** languages with more than three letters, parts of the day other than AM and PM outside of English, names of currencies for themselves (`US dollar` instead of `US Dollar`), and collations for searching. ICU4X has newer data than Node 24, so some formats differ.
+**Revisit when:** the size matters to an embedder.
 
 ## D-10: Unicode data for identifiers
 

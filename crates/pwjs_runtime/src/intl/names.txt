@@ -1,0 +1,3774 @@
+@af
+buddhist	Boeddhistiese kalender
+chinese	Chinese kalender
+coptic	Koptiese kalender
+dangi	Dangi-kalender
+ethioaa	Etiopiese Amete Alem-kalender
+ethiopic	Etiopiese kalender
+gregory	Gregoriaanse kalender
+hebrew	Hebreeuse kalender
+indian	Indiese nasionale kalender
+islamic-civil	Islamitiese siviele kalender
+islamic-umalqura	Islamitiese kalender (Umm al-Qura)
+iso8601	ISO-8601-kalender
+japanese	Japannese kalender
+persian	Persiese kalender
+roc	Minguo-kalender
+era	era
+year	jaar	j.
+quarter	kwartaal	kw.
+month	maand	md.
+weekOfYear	week	wk.
+weekday	dag van die week	dag van wk.
+day	dag	d.
+dayPeriod	vm./nm.
+hour	uur	u.
+minute	minuut	min.	m.
+second	sekonde	s.
+timeZoneName	tydsone	sone
+@ak
+buddhist	Budafoɔ Kalɛnna
+chinese	Kyaenafoɔ Kalɛnna
+coptic	Kɔtesefoɔ Kalɛnna
+dangi	Dangi Kalɛnna
+ethioaa	Yitiopia Amete Alɛm Kalɛnna
+ethiopic	Yitiopia Kalɛnna
+gregory	Gregorian Kalɛnna
+hebrew	Hibri Kalɛnda
+islamic-civil	Higyiri Kalɛnda (tabula, sivil epokyi
+islamic-umalqura	Higyiri Kalɛnda (Ummm al-Kura)
+iso8601	ISO-8601 Kalɛnna
+japanese	Gyapanfoɔ Kalɛnna
+persian	Pɛɛsiafoɔ Kalɛnda
+roc	Minguo Kalɛnda
+era	berɛ
+year	Afe
+quarter	kɔta
+month	Bosome
+weekOfYear	Nnawɔtwe
+weekday	nnawɔtwe mu da
+day	Da
+dayPeriod	anɔpa/anwummerɛ
+hour	dɔnhwere
+minute	sima
+second	Simasin
+timeZoneName	berɛ mu wiase nkyekyɛmu	nkyekyɛmu
+@am
+buddhist	የቡዲስት ቀን አቆጣጠር
+chinese	የቻይና የቀን አቆጣጠር
+coptic	የኮፕቲክ የቀን አቆጣጠር
+dangi	የዳንጊ የቀን አቆጣጠር
+ethioaa	የኢትዮፒክ አመተ አለም የቀን አቆጣጠር
+ethiopic	የኢትዮጵያ የቀን አቆጣጠር
+gregory	የግሪጎሪያን የቀን አቆጣጠር
+hebrew	የእብራዊያን የቀን አቆጣጠር
+indian	የህንድ ብሔራዊ የቀን አቆጣጠር
+islamic-civil	የሂጅራ የቀን አቆጣጠር (ታቡላር፣ ሲቪል አፖች)
+islamic-umalqura	የሂጅራ የቀን አቆጣጠር (ኡም አል-ቁራ)
+iso8601	ISO-8601 የቀን አቆጣጠር
+japanese	የጃፓን የቀን አቆጣጠር
+persian	የፐርሽያ የቀን አቆጣጠር
+roc	የሚንጉ የቀን አቆጣጠር
+era	ዘመን
+year	ዓመት
+quarter	ሩብ
+month	ወር
+weekOfYear	ሳምንት
+weekday	አዘቦት
+day	ቀን
+dayPeriod	ጥዋት/ከሰዓት
+hour	ሰዓት
+minute	ደቂቃ
+second	ሰከንድ
+timeZoneName	የሰዓት ሰቅ
+@ar
+buddhist	التقويم البوذي
+chinese	التقويم الصيني
+coptic	التقويم القبطي
+dangi	تقويم دانجي
+ethioaa	تقويم أميتي أليم الإثيوبي
+ethiopic	التقويم الإثيوبي
+gregory	التقويم الميلادي
+hebrew	التقويم العبري
+indian	التقويم القومي الهندي
+islamic-civil	التقويم الهجري المدني
+islamic-tbla	التقويم الهجري (الحسابات الفلكية)
+islamic-umalqura	التقويم الهجري (أم القرى)
+iso8601	تقويم ISO-8601
+japanese	التقويم الياباني
+persian	التقويم الفارسي
+roc	تقويم مينجو
+era	العصر
+year	السنة
+quarter	ربع السنة
+month	الشهر
+weekOfYear	الأسبوع
+weekday	اليوم
+day	يوم
+dayPeriod	ص/م
+hour	الساعات
+minute	الدقائق
+second	الثواني
+timeZoneName	التوقيت	توقيت
+@as
+buddhist	বৌদ্ধ কেলেণ্ডাৰ
+chinese	চীনা কেলেণ্ডাৰ
+coptic	ক’প্টিক কেলেণ্ডাৰ
+dangi	দাংগি কেলেণ্ডাৰ
+ethioaa	ইথিঅ’পিক এমিটি এলেম কেলেণ্ডাৰ
+ethiopic	ইথিঅ’পিক কেলেণ্ডাৰ
+gregory	গ্ৰেগোৰিয়ান কেলেণ্ডাৰ
+hebrew	হিব্ৰু কেলেণ্ডাৰ
+indian	ভাৰতীয় ৰাষ্ট্ৰীয় পঞ্জিকা
+islamic-civil	হিজৰি কেলেণ্ডাৰ (টেবুলাৰ, নাগৰিক যুগ)
+islamic-umalqura	হিজৰি কেলেণ্ডাৰ (উম অল-কুৰা)
+iso8601	আই. এছ. অ’.-৮৬০১ কেলেণ্ডাৰ
+japanese	জাপানী কেলেণ্ডাৰ
+persian	ফাৰ্চী কেলেণ্ডাৰ
+roc	চীনা প্ৰজাতন্ত্ৰৰ কেলেণ্ডাৰ
+era	যুগ
+year	বছৰ
+quarter	তিনি মাহ
+month	মাহ
+weekOfYear	সপ্তাহ
+weekday	সপ্তাহৰ দিন
+day	দিন
+dayPeriod	পূৰ্বাহ্ন/অপৰাহ্ন
+hour	ঘণ্টা
+minute	মিনিট
+second	ছেকেণ্ড
+timeZoneName	সময় ক্ষেত্ৰ	ক্ষেত্ৰ
+@ast
+buddhist	calendariu budista
+chinese	calendariu chinu
+coptic	calendariu coptu
+dangi	calendariu dangi
+ethioaa	calendariu etíope Amete Alem
+ethiopic	calendariu etíope
+gregory	calendariu gregorianu
+hebrew	calendariu hebréu
+indian	calendariu nacional indiu
+iso8601	calendariu ISO-8601
+japanese	calendariu xaponés
+persian	calendariu persa
+roc	calendariu de la República de China
+era	era
+year	añu
+quarter	trimestre	tri.
+month	mes
+weekOfYear	selmana	sel.
+weekday	día de la selmana
+day	día
+dayPeriod	periodu del día
+hour	hora	h.
+minute	minutu	min.	m.
+second	segundu	s.
+timeZoneName	estaya horaria
+@az
+buddhist	Buddist təqvimi
+chinese	Çin təqvimi
+coptic	Kopt təqvimi
+dangi	Dangi təqvimi
+ethioaa	Efiop amet-alem təqvimi
+ethiopic	Efiop təqvimi
+gregory	Qriqori təqvimi
+hebrew	Yəhudi Təqvimi
+indian	Hindi təqvimi
+islamic-civil	Hicri təqvimi (tabulyar, vətəndaşlıq dövrü)
+islamic-tbla	Hicri təqvim (tabulyar, astromonik dövr)
+islamic-umalqura	Hicri təqvim (Umm əl-Qura)
+iso8601	ISO-8601 Təqvimi
+japanese	Yapon Təqvimi
+persian	İran Təqvimi
+roc	Minquo Təqvimi
+era	Era
+year	İl	il
+quarter	Rüb	rüb
+month	Ay	ay
+weekOfYear	Həftə	həftə
+weekday	Həftənin Günü	hft. günü
+day	Gün
+dayPeriod	AM/PM
+hour	Saat	saat
+minute	Dəqiqə	dəq.
+second	Saniyə	san.
+timeZoneName	Saat Qurşağı	qurşaq
+@ba
+buddhist	будда календары
+chinese	ҡытай календары
+coptic	копт календары
+dangi	данги календары
+ethioaa	эфиоп амете-алем календары
+ethiopic	эфиоп календары
+gregory	григориан календары
+hebrew	йәһүд календары
+indian	Һиндостан милли календары
+islamic-civil	һижри календарь (таблицалы, граждандар эпохаһы)
+islamic-tbla	һижри календарь (таблицалы, астрономик эпоха)
+islamic-umalqura	һижри календарь (Үмм әл-Ҡура)
+iso8601	ISO-8601 календары
+japanese	япон календары
+persian	фарсы календары
+roc	минго календары
+era	эра
+year	йыл	й.
+quarter	квартал	кв.
+month	ай
+weekOfYear	аҙна
+weekday	аҙна көнө
+day	көн
+dayPeriod	AM/PM
+hour	сәғәт	сәғ.	сәғ
+minute	минут	мин.	мин
+second	секунд	сек.	сек
+timeZoneName	сәғәт бүлкәте	бүлкәт
+@be
+buddhist	будыйскі каляндар
+chinese	кітайскі каляндар
+coptic	копцкі каляндар
+dangi	каляндар дангі
+ethioaa	эфіопскі каляндар Аметэ Алем
+ethiopic	эфіопскі каляндар
+gregory	грыгарыянскі каляндар
+hebrew	яўрэйскі каляндар
+islamic-civil	свецкі каляндар хіджры (таблічны)
+islamic-umalqura	каляндар хіджры (Ум аль-Кура)
+iso8601	каляндар ISO-8601
+japanese	японскі каляндар
+persian	персідскі каляндар
+roc	каляндар Міньго
+era	эра
+year	год	г.
+quarter	квартал	кв.
+month	месяц	мес.
+weekOfYear	тыд
+weekday	дзень тыдня
+day	дзень	дзень	д.
+dayPeriod	Dayperiod
+hour	гадзіна	гадз
+minute	хвіліна	хв
+second	секунда	с
+timeZoneName	часавы пояс
+@bg
+buddhist	будистки календар
+chinese	китайски календар
+coptic	коптски календар
+dangi	корейски календар
+ethioaa	етиопски календар Амит Алем
+ethiopic	етиопски календар
+gregory	григориански календар
+hebrew	еврейски календар
+indian	Индийски граждански календар
+islamic-civil	ислямски календар Хиджра
+islamic-umalqura	ислямски календар Хиджра (Ум ал-Кура)
+iso8601	календар съгласно ISO 8601
+japanese	японски календар
+persian	персийски календар
+roc	календар на Република Китай
+era	ера
+year	година	год.	г.
+quarter	тримесечие	трим.
+month	месец	мес.
+weekOfYear	седмица	седм.
+weekday	ден от седмицата	ден от седм.
+day	ден	д
+dayPeriod	пр.об./сл.об.
+hour	час	ч
+minute	минута	мин
+second	секунда	сек
+timeZoneName	часова зона	час. зона
+@blo
+buddhist	Buɖa kǝbaja bɩshilé na bɩŋɔrɔ ɩtʊrka
+chinese	Caɩna kɩshilé na kɩŋɔrɔ ɩtʊrka
+coptic	Kɔpǝt kǝbaja bɩshilé na bɩŋɔrɔ ɩtʊrka
+dangi	ɖaŋgi kɩshilé na kɩŋɔrɔ ɩtʊrka
+ethioaa	Etiyopii kɩshilé na kɩŋɔrɔ ɩtʊrka (Amete Alɛm)
+ethiopic	Etiyopii kɩshilé na kɩŋɔrɔ ɩtʊrka
+gregory	Gregɔɔ ‘ɩshilé n’‘ɩŋɔrɔ ɩtʊrka
+hebrew	Yahuuɖi kǝbaja bɩshilé na bɩŋɔrɔ ɩtʊrka
+indian	Inɖiya kɩshilé na kɩŋɔrɔ ɩtʊrka
+islamic-civil	gɩnǝma kɩshilé na kɩŋɔrɔ ɩtʊrka aɖʊ (gatǝna kʊsǝu katam)
+islamic-tbla	gɩnǝma kɩshilé na kɩŋɔrɔ ɩtʊrka aɖʊ (ɩŋɔripi ɩceuka katam)
+islamic-umalqura	gɩnǝma kɩshilé na kɩŋɔrɔ ɩtʊrka (Um al-Kra)
+iso8601	Gregɔɔ ‘ɩshilé n’‘ɩŋɔrɔ ɩtʊrka (asǝba na gaja)
+japanese	Japaŋ kɩshilé na kɩŋɔrɔ ɩtʊrka
+persian	Pɛrs kǝbaja bɩshilé na kɩŋɔrɔ ɩtʊrka
+roc	miŋguwo kɩshilé na kɩŋɔrɔ ɩtʊrka
+era	saamanɩ
+year	gaja	gj.	gj
+quarter	ɩŋɔrɩriu	ɩŋɔ.	ɩŋɔ
+month	aŋɔrɔ	aŋ.	aŋ
+weekOfYear	bɔkɔɩ	bk.	bk
+weekday	bɔkɔɩ kʊshilé
+day	ʊshilé	ʊsh.	ʊsh
+dayPeriod	ʊshilé kaŋkǝlǝ́
+hour	gakɔŋkɔŋɔ̀	gk.	gk
+minute	gʊnaŋa	gn.	gn
+second	gɩpi	gp.	gp
+timeZoneName	gakɔŋkɔŋɔ̀ kansaʊ
+@bn
+buddhist	বৌদ্ধ ক্যালেন্ডার
+chinese	চীনা ক্যালেন্ডার
+coptic	কপটিক ক্যালেন্ডার
+dangi	দাঙ্গি ক্যালেন্ডার
+ethioaa	ইথিওপিও আমেতে আলেম ক্যালেন্ডার
+ethiopic	ইথিওপিক ক্যালেন্ডার
+gregory	গ্রিগোরিয়ান ক্যালেন্ডার
+hebrew	হিব্রু ক্যালেন্ডার
+indian	ভারতীয় জাতীয় বর্ষপঞ্জী
+islamic-civil	ইসলামিক ক্যালেন্ডার (ছকবদ্ধ, নাগরিক বর্ষপঞ্জি)
+islamic-tbla	ইসলামিক বর্ষপঞ্জী (ছকবদ্ধ, জ্যোতির্বিদ্যীয় যুগ)
+islamic-umalqura	ইসলামিক বর্ষপঞ্জী (উম্মা আল-কুরআ)
+iso8601	গ্রেগরীয় ক্যালেন্ডার (প্রথম বর্ষ)
+japanese	জাপানি ক্যালেন্ডার
+persian	ফারসি ক্যালেন্ডার
+roc	মিঙ্গুও ক্যালেন্ডার
+era	যুগ
+year	বছর
+quarter	ত্রৈমাসিক
+month	মাস
+weekOfYear	সপ্তাহ
+weekday	সপ্তাহের দিন
+day	দিন
+dayPeriod	AM/PM
+hour	ঘণ্টা
+minute	মিনিট
+second	সেকেন্ড
+timeZoneName	সময় অঞ্চল	অঞ্চল
+@br
+buddhist	deiziadur boudaat
+chinese	deiziadur sinaat
+coptic	deiziadur kopt
+dangi	deiziadur dangi
+ethioaa	deiziadur etiopiat Amete Alem
+ethiopic	deiziadur etiopiat
+gregory	deiziadur gregorian
+hebrew	deiziadur hebraek
+indian	deiziadur indian
+iso8601	deiziadur ISO-8601
+japanese	deiziadur japanat
+persian	deiziadur persek
+roc	deiziadur Republik Sina
+era	amzervezh	amzerv.
+year	bloaz	bl.	b.
+quarter	trimiziad	trim.	t.
+month	miz	miz	m.
+weekOfYear	sizhun	sizh.
+weekday	deiz ar sizhun	d. ar sizh.
+day	deiz	d.
+dayPeriod	AM/GM
+hour	eur	e
+minute	munut	min
+second	eilenn	s
+timeZoneName	takad eur	takad
+@brx
+buddhist	बौद्ध फान्जामुथि
+chinese	चाइनिज फान्जामुथि
+coptic	कप्तिक फान्जामुथि
+dangi	दांगि फान्जामुथि
+ethioaa	इथिय’पिक आमेते आलेम फान्जामुथि
+ethiopic	इथिय’पियानि फान्जामुथि
+gregory	ग्रेग’रियान फान्जामुथि
+hebrew	हिब्रिउ फान्जामुथि
+indian	भारतनि हादोरनां फान्जामुथि
+islamic-civil	इस्लामिक फान्जामुथि ( फारि, हादोरारि मुगा)
+islamic-umalqura	इस्लामिक फान्जामुथि( ऊम आल-कूरा)
+iso8601	आइ.एस.अ-8601 फान्जामुथि
+japanese	जापानीज फान्जामुथि
+persian	पार्सियान फान्जामुथि
+roc	मिंगुव’ फान्जामुथि
+era	मुगा
+year	बोसोर
+quarter	ब्रै बाहागो खोन्दोेसे	खोन्दोेसे
+month	दान
+weekOfYear	सप्थाह
+weekday	सप्थाहनि सान
+day	सान
+dayPeriod	फुं/बेलासे
+hour	घन्टा
+minute	मिनित
+second	सेकेण्ड
+timeZoneName	सम मण्डल	मण्डल
+@bs
+buddhist	budistički kalendar
+chinese	kineski kalendar
+coptic	koptski kalendar
+dangi	dangi kalendar
+ethioaa	etiopski kalendar "Amete Alem"
+ethiopic	etiopski kalendar
+gregory	gregorijanski kalendar
+hebrew	hebrejski kalendar
+indian	indijski nacionalni kalendar
+islamic-civil	islamski građanski kalendar, tabelarni
+islamic-tbla	islamski kalendar, tabelarni, astronomska epoha
+islamic-umalqura	islamski kalendar, Umm al-Qura
+iso8601	kalendar ISO-8601
+japanese	japanski kalendar
+persian	perzijski kalendar
+roc	kalendar Republike Kine
+era	era
+year	godina	god.	g.
+quarter	kvartal	kv.
+month	mjesec	mj.
+weekOfYear	sedmica	sedm.
+weekday	dan u sedmici	dan u sed.
+day	dan
+dayPeriod	prijepodne/poslijepodne
+hour	sat	h
+minute	minuta	min
+second	sekunda	s
+timeZoneName	vremenska zona	zona
+@bua
+era	Era
+year	Year
+quarter	Quarter
+month	Month
+weekOfYear	Week
+weekday	Day of the Week
+day	Day
+dayPeriod	Dayperiod
+hour	Hour
+minute	Minute
+second	Second
+timeZoneName	Zone
+@ca
+buddhist	calendari budista
+chinese	calendari xinès
+coptic	calendari copte
+dangi	calendari dangi
+ethioaa	calendari etíop amete-alem
+ethiopic	calendari etíop
+gregory	calendari gregorià
+hebrew	calendari hebreu
+indian	calendari hindú
+islamic-civil	calendari civil islàmic
+islamic-umalqura	calendari islàmic (Umm al-Qura)
+iso8601	calendari ISO-8601
+japanese	calendari japonès
+persian	calendari persa
+roc	calendari de la República de Xina
+era	era
+year	any
+quarter	trimestre	trim.
+month	mes
+weekOfYear	setmana	setm.
+weekday	dia de la setmana	dia de la setm.
+day	dia
+dayPeriod	a. m./p. m.
+hour	hora	h
+minute	minut	min
+second	segon	s
+timeZoneName	fus horari
+@ceb
+gregory	Gregorian nga Kalendaryo
+iso8601	Gregorian nga Kalendaryo (Tuig Una)
+era	panahon
+year	tuig
+quarter	quarter	qtr.
+month	buwan
+weekOfYear	semana
+weekday	adlaw sa semana
+day	adlaw
+dayPeriod	AM/PM
+hour	oras
+minute	minuto	min.	min
+second	segundo	seg.	seg
+timeZoneName	time zone
+@chr
+buddhist	ᏊᏗᏍᏘ ᏅᏙ ᏗᏎᏍᏗ
+chinese	ᏓᎶᏂᎨᏍᏛ ᏅᏙ ᏗᏎᏍᏗ
+coptic	ᎧᏘ ᏅᏙ ᏗᏎᏍᏗ
+dangi	ᏓᏂᎩ ᏅᏙ ᏗᏎᏍᏗ
+ethioaa	ᎡᏘᎣᏈᎠ ᎠᎺᏖ ᎠᎴᎻ ᏅᏙ ᏗᏎᏍᏗ
+ethiopic	ᎢᏗᏯᏈᎩ ᏅᏙ ᏗᏎᏍᏗ
+gregory	ᎩᎴᎪᎵᎠᏂ ᏅᏙ ᏗᏎᏍᏗ
+hebrew	ᎠᏂᏈᎷ ᏅᏙ ᏗᏎᏍᏗ
+islamic-civil	ᎢᏌᎳᎻᎩ ᏅᏙ ᏗᏎᏍᏗ (ᏴᏫ ᎡᏆᎩ)
+islamic-umalqura	ᎢᏌᎳᎻᎩ ᏅᏙ ᏗᏎᏍᏗ (ᎥᎻ ᎠᎵ-ᏊᎳ)
+iso8601	ISO-8601 ᏅᏙ ᏗᏎᏍᏗ
+japanese	ᏣᏆᏂᏏ ᏅᏙ ᏗᏎᏍᏗ
+persian	ᏇᏏᎠᏂ ᏅᏙ ᏗᏎᏍᏗ
+roc	ᏍᎦᏚᎩ ᎾᎿ ᏓᎶᏂᎨᏍᏛ ᏅᏙ ᏗᏎᏍᏗ
+era	ᏗᏓᎴᏂᏍᎬ
+year	ᎤᏕᏘᏴᏌᏗᏒᎢ	ᎤᏕ.
+quarter	ᎩᏄᏙᏗ	ᎩᏄᏘ.
+month	ᎧᎸᎢ	ᎧᎸ.
+weekOfYear	ᏒᎾᏙᏓᏆᏍᏗ	ᏒᎾ.
+weekday	ᎢᎦ ᏕᎨᏌᏗᏒ	ᎢᎦ ᏕᎨ.
+day	ᎢᎦ
+dayPeriod	ᏌᎾᎴ/ᏒᎯᏱ
+hour	ᏑᏟᎶᏓ	ᏑᏟ.
+minute	ᎢᏯᏔᏬᏍᏔᏅ	ᎢᏯᏔ.
+second	ᎠᏎᏢ	ᎠᏎ.
+timeZoneName	ᏂᎬᎾᏛ ᏧᏓᎴᏅᏓ ᏓᏟᎢᎵᏍᏒᎢ	ᏂᎬᎾᏛ ᏧᏓᎴᏅᏓ
+@ckb
+era	Era
+year	Year
+quarter	Quarter
+month	Month
+weekOfYear	Week
+weekday	Day of the Week
+day	Day
+dayPeriod	Dayperiod
+hour	Hour
+minute	Minute
+second	Second
+timeZoneName	Zone
+@cs
+buddhist	Buddhistický kalendář
+chinese	Čínský kalendář
+coptic	Koptský kalendář
+dangi	Korejský kalendář Dangi
+ethioaa	Etiopský kalendář (amete alem)
+ethiopic	Etiopský kalendář
+gregory	Gregoriánský kalendář
+hebrew	Hebrejský kalendář
+indian	Indický národní kalendář
+islamic-civil	Kalendář podle hidžry (občanský)
+islamic-umalqura	Kalendář podle hidžry (Umm al-Qura)
+iso8601	Kalendář ISO-8601
+japanese	Japonský kalendář
+persian	Perský kalendář
+roc	Kalendář Čínské republiky
+era	letopočet	letop.	let.
+year	rok	r.
+quarter	čtvrtletí	Q
+month	měsíc	měs.
+weekOfYear	týden	týd.
+weekday	den v týdnu	den v týd.	d. v týd.
+day	den
+dayPeriod	část dne	část dne	část d.
+hour	hodina	h
+minute	minuta	min
+second	sekunda	s
+timeZoneName	časové pásmo	čas. pásmo	pásmo
+@csw
+era	Era
+year	ᐊᐢᑭᕀ
+quarter	Quarter
+month	ᐲᓯᒼ
+weekOfYear	ᑮᓯᑳᐘ
+weekday	Day of the Week
+day	ᑮᓯᑳᐤ
+dayPeriod	Dayperiod
+hour	ᐚᐢᑳᐸᓂᐤ
+minute	ᑎᐸᐦᐃᑲᓂᐢ
+second	Second
+timeZoneName	Zone
+@cv
+buddhist	буддистсен календарӗ
+chinese	китай календарӗ
+coptic	копт календарӗ
+dangi	данги календарӗ
+ethioaa	эфиоп амете-алем календарӗ
+ethiopic	эфиоп календарӗ
+gregory	грегориан календарӗ
+hebrew	еврей календарӗ
+indian	Инди наци календарӗ
+islamic-civil	хиджра календарӗ (таблицӑллӑ, граждан)
+islamic-tbla	хиджра календарӗ (таблицӑллӑ, астрономи тапхӑрӗ)
+islamic-umalqura	хиджра календарӗ (Умм аль-Кура)
+iso8601	ISO-8601 календарӗ
+japanese	япон календарӗ
+persian	перс календарӗ
+roc	Миньго календарӗ
+era	самана	сам.
+year	ҫул
+quarter	чӗрӗк	чӗр.
+month	уйӑх
+weekOfYear	эрне
+weekday	эрнен кунӗ	эрн. кунӗ
+day	кун
+dayPeriod	к. у./к. х.	к. у./к. х.	КУ/КХ
+hour	сехет	сех.	сех
+minute	минут	мин.	мин
+second	ҫеккунт	ҫек.	ҫ
+timeZoneName	вӑхӑт тӑрӑхӗ	вӑх. тӑрӑхӗ
+@cy
+buddhist	Calendr Bwdaidd
+chinese	Calendr Tsieineaidd
+coptic	Calendr y Coptiaid
+dangi	Calendr Dangi
+ethioaa	Calendr Amete Alem Ethiopia
+ethiopic	Calendr Ethiopia
+gregory	Calendr Gregori
+hebrew	Calendr Hebreaidd
+indian	Calendr Cenedlaethol India
+islamic-civil	Calendr Hijri (tabl, cyfnod sifil)
+islamic-umalqura	Calendr Hijri (Umm al-Qura)
+iso8601	Calendr ISO-8601
+japanese	Calendr Japan
+persian	Calendr Persia
+roc	Calendr Gweriniaeth Tseina
+era	oes
+year	blwyddyn	bl.
+quarter	chwarter	chw.
+month	mis
+weekOfYear	wythnos
+weekday	diwrnod o’r wythnos
+day	diwrnod
+dayPeriod	AM/PM
+hour	awr
+minute	munud	mun.
+second	eiliad
+timeZoneName	cylchfa amser	cylchfa amser	cylchfa
+@da
+buddhist	buddhistisk kalender
+chinese	kinesisk kalender
+coptic	koptisk kalender
+dangi	dangi-kalender
+ethioaa	etiopisk amete-alem-kalender
+ethiopic	etiopisk kalender
+gregory	gregoriansk kalender
+hebrew	jødisk kalender
+indian	indisk nationalkalender
+islamic-civil	verdslig hijri-kalender
+islamic-umalqura	hijri-kalender (Umm al-Qura)
+iso8601	ISO-8601-kalender
+japanese	japansk kalender
+persian	persisk kalender
+roc	kalender for Republikken Kina
+era	æra
+year	år
+quarter	kvartal	kvt.
+month	måned	md.
+weekOfYear	uge
+weekday	ugedag
+day	dag
+dayPeriod	AM/PM
+hour	time	t.
+minute	minut	min.
+second	sekund	sek.	s
+timeZoneName	tidszone	zone
+@de
+buddhist	Buddhistischer Kalender
+chinese	Chinesischer Kalender
+coptic	Koptischer Kalender
+dangi	Dangi-Kalender
+ethioaa	Äthiopischer Amätä-Aläm-Kalender
+ethiopic	Äthiopischer Kalender
+gregory	Gregorianischer Kalender
+hebrew	Jüdischer Kalender
+indian	Indischer Nationalkalender
+islamic-civil	Hidschra-Kalender (tabellarisch, nicht-astronomisch)
+islamic-umalqura	Hidschra-Kalender (Umm al-Qura)
+iso8601	ISO-8601-Kalender
+japanese	Japanischer Kalender
+persian	Persischer Kalender
+roc	Minguo-Kalender
+era	Epoche	Ep.	E
+year	Jahr	Jahr	J
+quarter	Quartal	Quart.	Q
+month	Monat	Mon.	M
+weekOfYear	Woche	Woche	W
+weekday	Wochentag	Wochentag	Wochent.
+day	Tag
+dayPeriod	Tageshälfte	Tageshälfte	Tagesh.
+hour	Stunde	Std.
+minute	Minute	Min.
+second	Sekunde	Sek.
+timeZoneName	Zeitzone	Zeitzone	Zeitz.
+@doi
+gregory	ग्रेगोरी कैलेन्डर
+era	जुग
+year	ब’रा	ब.
+quarter	त्रमाही	त्रमा.
+month	म्हीना	म्ही.
+weekOfYear	हफ्ता	ह.
+weekday	हफ्ते दा दिन	कम्म-दिन
+day	दिन
+dayPeriod	सवेर/बा.दपै.	बडलै/स’ञां
+hour	घैंटा	घैं.
+minute	मिंट्‌ट	मिं.
+second	सकैंट	सकैं.
+timeZoneName	समां खेत्तर	ज़ोन
+@dsb
+buddhist	buddhistiski kalender
+chinese	chinski kalender
+coptic	koptiski kalendaŕ
+dangi	dangi kalender
+ethioaa	etiopiski amete-alem-kalendaŕ
+ethiopic	etiopiski kalender
+gregory	gregoriański kalender
+hebrew	žydojski kalender
+islamic-civil	islamski ciwilny kalendaŕ
+islamic-umalqura	islamski umalqui-kalendaŕ
+iso8601	iso-8601-kalender
+japanese	japański kalender
+persian	persiski kalender
+roc	kalender republiki China
+era	epocha
+year	lěto	l.
+quarter	kwartal	kwart.	kw.
+month	mjasec	mjas.
+weekOfYear	tyźeń	tyź.
+weekday	źeń tyźenja
+day	źeń	źeń	ź
+dayPeriod	połojca dnja	połojca dnja	poł. dnja
+hour	góźina	góź.	g
+minute	minuta	min.	m
+second	sekunda	sek.	s
+timeZoneName	casowe pasmo	casowe pasmo	cas. pasmo
+@ee
+buddhist	buddha subɔlawo ƒe kalenda
+chinese	chinatɔwo ƒe kalenda
+coptic	coptia kalenda
+ethioaa	ethiopia amate alemtɔwo ƒe kalenda
+ethiopic	ethiopiatɔwo ƒe kalenda
+gregory	Gregorian kalenda
+hebrew	hebritɔwo ƒe kalenda
+indian	india dukɔ ƒe kalenda
+japanese	japantɔwo ƒe kalenda
+persian	persiatɔwo ƒe kalenda
+roc	china repɔbliktɔwo ƒe kalenda tso 1912
+era	ŋɔli
+year	ƒe
+quarter	kɔta
+month	ɣleti
+weekOfYear	kɔsiɖa ɖeka
+weekday	kɔsiɖa me ŋkeke
+day	ŋkeke
+dayPeriod	ŋkekea me
+hour	gaƒoƒo
+minute	aɖabaƒoƒo
+second	sekend
+timeZoneName	nutomegaƒoƒo
+@el
+buddhist	Βουδιστικό ημερολόγιο
+chinese	Κινεζικό ημερολόγιο
+coptic	Κοπτικό ημερολόγιο
+dangi	Κορεατικό ημερολόγιο ντάνγκι
+ethioaa	Αιθιοπικό ημερολόγιο Άμετ Άλεμ
+ethiopic	Αιθιοπικό ημερολόγιο
+gregory	Γρηγοριανό ημερολόγιο
+hebrew	Εβραϊκό ημερολόγιο
+indian	Ινδικό εθνικό ημερολόγιο
+islamic-civil	Ημερολόγιο Εγίρας (σε μορφή πίνακα, αστικό εποχής)
+islamic-umalqura	Ημερολόγιο Εγίρας (Umm al-Qura)
+iso8601	Ημερολόγιο ISO-8601
+japanese	Ιαπωνικό ημερολόγιο
+persian	Περσικό ημερολόγιο
+roc	Ημερολόγιο της Δημοκρατίας της Κίνας
+era	περίοδος	περ.
+year	έτος	έτ.
+quarter	τρίμηνο	τρίμ.
+month	μήνας	μήν.
+weekOfYear	εβδομάδα	εβδ.
+weekday	καθημερινή	καθημερ.
+day	ημέρα	ημ.
+dayPeriod	π.μ./μ.μ.	πμ/μμ
+hour	ώρα	ώ.
+minute	λεπτό	λεπ.	λ.
+second	δευτερόλεπτο	δευτ.	δ.
+timeZoneName	ζώνη ώρας	ζώνη
+@en
+buddhist	Buddhist Calendar
+chinese	Chinese Calendar
+coptic	Coptic Calendar
+dangi	Dangi Calendar
+ethioaa	Ethiopic Amete Alem Calendar
+ethiopic	Ethiopic Calendar
+gregory	Gregorian Calendar
+hebrew	Hebrew Calendar
+indian	Indian National Calendar
+islamic-civil	Hijri Calendar (tabular, civil epoch)
+islamic-tbla	Hijri Calendar (tabular, astronomical epoch)
+islamic-umalqura	Hijri Calendar (Umm al-Qura)
+iso8601	Gregorian Calendar (ISO 8601 Weeks)
+japanese	Japanese Calendar
+persian	Persian Calendar
+roc	Minguo Calendar
+era	era
+year	year	yr.	yr
+quarter	quarter	qtr.	qtr
+month	month	mo.	mo
+weekOfYear	week	wk.	wk
+weekday	day of the week	day of wk.
+day	day
+dayPeriod	AM/PM
+hour	hour	hr.	hr
+minute	minute	min.	min
+second	second	sec.	sec
+timeZoneName	time zone	zone
+@eo
+buddhist	budaisma kalendaro
+chinese	ĉina kalendaro
+coptic	kopta kalendaro
+dangi	korea kalendaro
+ethioaa	etiopa kalendaro (Amete Alem)
+ethiopic	etiopa kalendaro
+gregory	gregoria kalendaro
+hebrew	juda kalendaro
+islamic-civil	tabela islama kalendaro
+islamic-umalqura	islama kalendaro (Umm al-Qura)
+iso8601	gregoria kalendaro (jaro unue)
+japanese	japana kalendaro
+persian	persa kalendaro
+roc	kalendaro de Respubliko Ĉinujo
+era	erao
+year	jaro
+quarter	jarkvarono	jarkvarono	jk.
+month	monato	mon.
+weekOfYear	semajno	sem.
+weekday	tago de semajno	semajntago	st.
+day	tago	tago	t.
+dayPeriod	tagtempo
+hour	horo	horo	h
+minute	minuto	min.	min
+second	sekundo	sek.	s
+timeZoneName	horzono	horzono	zono
+@es
+buddhist	calendario budista
+chinese	calendario chino
+coptic	calendario cóptico
+dangi	calendario dangi
+ethioaa	calendario etíope Amete Alem
+ethiopic	calendario etíope
+gregory	calendario gregoriano
+hebrew	calendario hebreo
+indian	calendario nacional hindú
+islamic-civil	calendario hijri tabular
+islamic-umalqura	calendario hijri Umm al-Qura
+iso8601	calendario ISO-8601
+japanese	calendario japonés
+persian	calendario persa
+roc	calendario de la República de China
+era	era
+year	año	a
+quarter	trimestre	trim.
+month	mes	m
+weekOfYear	semana	sem.
+weekday	día de la semana	día de sem.
+day	día	d
+dayPeriod	a. m./p. m.
+hour	hora	h
+minute	minuto	min
+second	segundo	s
+timeZoneName	zona horaria	zona
+@et
+buddhist	budistlik kalender
+chinese	Hiina kalender
+coptic	kopti kalender
+dangi	dangi kalender
+ethioaa	Etioopia amete alemi kalender
+ethiopic	Etioopia kalender
+gregory	Gregoriuse kalender
+hebrew	juudi kalender
+indian	India rahvuslik kalender
+islamic-civil	hidžra kalender (tabelkalender, ilmalik)
+islamic-tbla	hidžra kalender (tabelkalender, astronoomiline ajastu)
+islamic-umalqura	hidžra kalender (Umm al-Qurá)
+iso8601	ISO-8601 kalender
+japanese	Jaapani kalender
+persian	Pärsia kalender
+roc	Hiina Vabariigi kalender
+era	ajastu
+year	aasta	a
+quarter	kvartal	kv
+month	kuu	k
+weekOfYear	nädal	näd
+weekday	nädalapäev	nädalap.
+day	päev	p
+dayPeriod	enne/pärast lõunat
+hour	tund	t
+minute	minut	min
+second	sekund	sek	s
+timeZoneName	ajavöönd	vöönd
+@eu
+buddhist	Egutegi budista
+chinese	Txinatar egutegia
+coptic	Egutegi koptoa
+dangi	Dangi egutegia
+ethioaa	Amete Alem egutegi etiopiarra
+ethiopic	Egutegi etiopiarra
+gregory	Egutegi gregoriarra
+hebrew	Hebrear egutegia
+indian	Indiar egutegia
+islamic-civil	Egutegi islamiarra (taula-formakoa, garai zibilekoa)
+islamic-tbla	Islamiar egutegia (taula-formakoa, gai astronomikokoa)
+islamic-umalqura	Egutegi islamiarra (Umm al-Qura)
+iso8601	ISO-8601 egutegia
+japanese	Japoniar egutegia
+persian	Egutegi persiarra
+roc	Minguo egutegia
+era	aroa
+year	urtea
+quarter	hiruhilekoa	hiruhil.
+month	hilabetea	hil.
+weekOfYear	astea	ast.
+weekday	asteguna
+day	eguna	eg.
+dayPeriod	AM/PM
+hour	ordua	h
+minute	minutua	min
+second	segundoa	s
+timeZoneName	ordu-zona
+@fa
+buddhist	تقویم بودایی
+chinese	تقویم چینی
+coptic	تقویم قبطی
+dangi	تقویم دانگی
+ethioaa	تقویم اتیوپیایی عامت عالم
+ethiopic	تقویم اتیوپیایی
+gregory	تقویم میلادی
+hebrew	تقویم عبری
+indian	تقویم ملی هند
+islamic-civil	تقویم هجری قمری جدولی مدنی
+islamic-tbla	تقویم هجری قمری جدولی نجومی
+islamic-umalqura	تقویم هجری قمری ام‌القری
+iso8601	تقویم ایزو ۸۶۰۱
+japanese	تقویم ژاپنی
+persian	تقویم هجری شمسی
+roc	تقویم جمهوری چین (تایوان)
+era	دوره
+year	سال
+quarter	سه‌ماهه
+month	ماه
+weekOfYear	هفته
+weekday	روز هفته
+day	روز
+dayPeriod	ق.ظ/ب.ظ
+hour	ساعت
+minute	دقیقه
+second	ثانیه
+timeZoneName	منطقهٔ زمانی
+@fi
+buddhist	buddhalainen kalenteri
+chinese	kiinalainen kalenteri
+coptic	koptilainen kalenteri
+dangi	dangilainen kalenteri
+ethioaa	etiopialainen amete alem -kalenteri
+ethiopic	etiopialainen kalenteri
+gregory	gregoriaaninen kalenteri
+hebrew	juutalainen kalenteri
+indian	intialainen kalenteri
+islamic-civil	hidžra-siviilikalenteri (tabulaarinen, perjantaiepookki)
+islamic-tbla	hidžra-matemaattinen kalenteri (tabulaarinen, torstaiepookki)
+islamic-umalqura	hidžra-kalenteri, Umm al-Qura
+iso8601	ISO 8601 -kalenteri
+japanese	japanilainen kalenteri
+persian	persialainen kalenteri
+roc	Kiinan tasavallan kalenteri
+era	aikakausi
+year	vuosi	v
+quarter	neljännesvuosi	neljännes	nelj.
+month	kuukausi	kk
+weekOfYear	viikko	vk
+weekday	viikonpäivä
+day	päivä	pv
+dayPeriod	vuorokaudenaika
+hour	tunti	t
+minute	minuutti	min
+second	sekunti	s
+timeZoneName	aikavyöhyke
+@fil
+buddhist	Kalendaryo ng Buddhist
+chinese	Kalendaryong Chinese
+coptic	Kalendaryong Coptic
+dangi	Dangi na Kalendaryo
+ethioaa	Kalendaryong Ethiopic Amete Alem
+ethiopic	Kalendaryo ng Ethiopia
+gregory	Gregorian na Kalendaryo
+hebrew	Hebrew na Kalendaryo
+indian	Pambansang Kalendaryong Indian
+islamic-civil	Kalendaryong Hijri (tabular, Civil epoch)
+islamic-tbla	Kalendaryong Islamiko (tabular, astronomikal na epoch)
+islamic-umalqura	Kalendaryong Hijri (Umm al-Qura)
+iso8601	Kalendaryong Gregorian (Unang Taon)
+japanese	Kalendaryong Japanese
+persian	Kalendaryong Persian
+roc	Kalendaryong Minguo
+era	panahon
+year	taon
+quarter	quarter	qtr.
+month	buwan
+weekOfYear	linggo
+weekday	araw ng linggo
+day	araw
+dayPeriod	AM/PM
+hour	oras
+minute	minuto	min.
+second	segundo	seg.
+timeZoneName	time zone	zone
+@fo
+buddhist	buddistiskur kalendari
+chinese	kinesiskur kalendari
+coptic	koptiskur kalendari
+dangi	dangi kalendari
+ethioaa	etiopiskur amete alem kalendari
+ethiopic	etiopiskur kalendari
+gregory	gregorianskur kalendari
+hebrew	hebraiskur kalendari
+islamic-civil	islamiskur kalendari (talvuskapaður, fólkaligt tíðarskeið)
+islamic-umalqura	islamiskur kalendari (Umm al-Qura)
+iso8601	ISO-8601 kalendari
+japanese	japanskur kalendari
+persian	persiskur kalendari
+roc	minguo kalendari
+era	tíðarrokning
+year	ár
+quarter	ársfjórðingur	ársfj.
+month	mánaður	mnð.
+weekOfYear	vika	vi.	v.
+weekday	vikudagur
+day	dagur	da.	d.
+dayPeriod	AM/PM
+hour	tími	t.
+minute	minuttur	min.	m.
+second	sekund	sek.	s.
+timeZoneName	tíðarøki
+@fr
+buddhist	calendrier bouddhiste
+chinese	calendrier chinois
+coptic	calendrier copte
+dangi	calendrier dangi
+ethioaa	calendrier éthiopien Amete Alem
+ethiopic	calendrier éthiopien
+gregory	calendrier grégorien
+hebrew	calendrier hébraïque
+indian	calendrier indien
+islamic-civil	calendrier hégirien (tabulaire, époque civile)
+islamic-tbla	calendrier hégirien (tabulaire, époque astronomique)
+islamic-umalqura	calendrier hégirien (Umm al-Qura)
+iso8601	calendrier ISO 8601
+japanese	calendrier japonais
+persian	calendrier persan
+roc	calendrier républicain chinois
+era	ère
+year	année	an	a
+quarter	trimestre	trim.
+month	mois	m.
+weekOfYear	semaine	sem.
+weekday	jour de la semaine	j (sem.)
+day	jour	j
+dayPeriod	cadran
+hour	heure	h
+minute	minute	min
+second	seconde	s
+timeZoneName	fuseau horaire
+@ga
+buddhist	Féilire Búdaíoch
+chinese	Féilire Síneach
+coptic	Féilire Coptach
+dangi	Féilire Dangi
+ethioaa	Féilire Aetóipice Amete Alem
+ethiopic	Féilire Aetóipice
+gregory	Féilire Ghréagóra
+hebrew	Féilire na nEabhrach
+indian	Féilire Náisiúnta na hIndia
+islamic-civil	Féilire na Moslamach (táblach, seanré shibhialta)
+islamic-umalqura	Féilire na Moslamach (Umm al-Qura)
+iso8601	Féilire Ghréagóra (an bhliain ag an tús)
+japanese	Féilire Seapánach
+persian	Féilire Peirseach
+roc	Féilire Téavánach
+era	ré
+year	bliain	bl.
+quarter	ráithe
+month	mí
+weekOfYear	seachtain	scht.
+weekday	lá den tseachtain	lá den tscht.
+day	lá
+dayPeriod	a.m./p.m.
+hour	uair	uair	u
+minute	nóiméad	nóim.	n
+second	soicind	soic.	s
+timeZoneName	crios ama	crios
+@gd
+buddhist	Am Mìosachan Bùdach
+chinese	Am Mìosachan Sìneach
+coptic	Am Mìosachan Coptach
+dangi	Mìosachan Dangi
+ethioaa	Mìosachan Itiopach Amete Alem
+ethiopic	Mìosachan na h-Itioipe
+gregory	Am Mìosachan Griogarach
+hebrew	Am Mìosachan Eabhrach
+indian	Mìosachan Nàiseanta nan Innseachan
+islamic-civil	Am Mìosachan Hijri (clàrach, linn sìobhalta)
+islamic-tbla	Am Mìosachan Hijri (clàrach, linn reul-eòlach)
+islamic-umalqura	Am Mìosachan Hijri (Umm al-Qura)
+iso8601	Mìosachan ISO-8601
+japanese	Am Mìosachan Seapanach
+persian	Am Mìosachan Pearsach
+roc	Mìosachan Poblachd na Sìne
+era	linn	linn	li.
+year	bliadhna	blia.	bl.
+quarter	cairteal	cairt.	c.
+month	mìos	mìos	mì.
+weekOfYear	seachdain	seachd.	sn.
+weekday	latha na seachdaine	là seachd.	là sn.
+day	latha	là
+dayPeriod	m/f
+hour	uair a thìde	uair	u
+minute	mionaid	mion.	m
+second	diog	diog	d
+timeZoneName	roinn-tìde	roinn
+@gl
+buddhist	calendario budista
+chinese	calendario chinés
+coptic	calendario copto
+dangi	calendario dangi
+ethioaa	calendario etíope amete alem
+ethiopic	calendario etíope
+gregory	calendario gregoriano
+hebrew	calendario hebreo
+indian	Calendario nacional indio
+islamic-civil	calendario da héxira (tabular, época civil)
+islamic-umalqura	calendario da héxira (Umm al-Qura)
+iso8601	calendario ISO-8601
+japanese	calendario xaponés
+persian	calendario persa
+roc	calendario Minguo
+era	era
+year	ano
+quarter	trimestre	trim.
+month	mes
+weekOfYear	semana	sem.
+weekday	día da semana	día da sem.
+day	día
+dayPeriod	a.m./p.m.
+hour	hora	h
+minute	minuto	min
+second	segundo	s
+timeZoneName	fuso horario	fuso
+@gu
+buddhist	બુદ્ધિસ્ટ કેલેન્ડર
+chinese	ચાઇનીઝ કેલેન્ડર
+coptic	કોપ્ટિક કેલેન્ડર
+dangi	ડાંગી કેલેન્ડર
+ethioaa	ઇથિઓપિક એમેટ એલેમ કેલેન્ડર
+ethiopic	ઇથિઓપિક કેલેન્ડર
+gregory	ગ્રેગોરિઅન કેલેન્ડર
+hebrew	હિબ્રુ કેલેન્ડર
+indian	ભારતીય રાષ્ટ્રીય કેલેન્ડર
+islamic-civil	હિજરી-નાગરિક કેલેન્ડર
+islamic-tbla	ઇસ્લામિક કેલેન્ડર (ટેબ્યુલર, ખગોળશાસ્ત્રીય યુગ)
+islamic-umalqura	હિજરી કેલેન્ડર (ઉમ અલ-કુરા)
+iso8601	ISO-8601 કેલેન્ડર
+japanese	જાપાનીઝ કેલેન્ડર
+persian	પર્શિયન કેલેન્ડર
+roc	મિંગુઓ કેલેન્ડર
+era	યુગ
+year	વર્ષ	વ.
+quarter	ત્રિમાસિક	ત્રિમાસ.
+month	મહિનો	મ.
+weekOfYear	અઠવાડિયું	અઠ.
+weekday	અઠવાડિયાનો દિવસ
+day	દિવસ
+dayPeriod	AM/PM
+hour	કલાક	ક૰
+minute	મિનિટ	મિ૰
+second	સેકંડ	સે.
+timeZoneName	સમય ઝોન
+@ha
+buddhist	Kalandar Buddist
+chinese	Kalandar Sin
+coptic	Kalandar Coptic
+dangi	Kalandar Dangi
+ethioaa	Kalandar Ethiopic Amete Alem
+ethiopic	Kalandar Etiofic
+gregory	Kalandar Gregoria
+hebrew	Kalandar Ibrananci
+islamic-civil	Kalandar Musulunci (tabular, civil epoch)
+islamic-tbla	Kalandar Musulunci (tabular, astronomical epoch)
+islamic-umalqura	Kalandar Musulunci (Umm al-Qura)
+iso8601	Kalandar ISO-8601
+japanese	Kalandar Jafan
+persian	Kalandar Farisa
+roc	Kalandar kasar Sin
+era	zamani
+year	shekara
+quarter	kwata
+month	wata
+weekOfYear	mako
+weekday	ranar mako
+day	kwana
+dayPeriod	SF/YM
+hour	awa
+minute	minti
+second	daƙiƙa
+timeZoneName	Lokacin yanki
+@he
+buddhist	לוח השנה הבודהיסטי
+chinese	לוח השנה הסיני
+coptic	לוח השנה הקופטי
+dangi	לוח השנה הקוריאני
+ethioaa	לוח השנה אמטה אלם האתיופי
+ethiopic	לוח השנה האתיופי
+gregory	לוח השנה הגרגוריאני
+hebrew	לוח השנה העברי
+indian	לוח השנה ההודי הלאומי
+islamic-civil	לוח השנה המוסלמי האזרחי
+islamic-tbla	לוח השנה המוסלמי האסטרונומי
+islamic-umalqura	לוח השנה המוסלמי אום אל-קורא
+iso8601	לוח שנה ISO-8601
+japanese	לוח השנה היפני
+persian	לוח השנה הפרסי
+roc	לוח השנה הטייוואני
+era	תקופה
+year	שנה	שנ׳
+quarter	רבעון	רבע׳
+month	חודש	חו׳
+weekOfYear	שבוע	שב׳
+weekday	יום בשבוע
+day	יום
+dayPeriod	לפנה״צ/אחה״צ	AM/PM
+hour	שעה	שעה	שע׳
+minute	דקה	דק׳
+second	שנייה	שנ׳
+timeZoneName	אזור זמן	אזור
+@hi
+buddhist	बौद्ध पंचांग
+chinese	चीनी पंचांग
+coptic	कॉप्टिक कैलेंडर
+dangi	दांगी कैलेंडर
+ethioaa	इथियोपिक अमेते अलेम कैलेंडर
+ethiopic	इथियोपिक कैलेंडर
+gregory	ग्रेगोरियन कैलेंडर
+hebrew	हिब्रू पंचांग
+indian	भारतीय राष्ट्रीय कैलेंडर
+islamic-civil	हिजरी नागरिक कैलेंडर
+islamic-umalqura	हिजरी कैलेंडर (उम्म अल-क़ुरा)
+iso8601	आईएसओ-8601 कैलेंडर
+japanese	जापानी पंचांग
+persian	फ़ारसी कैलेंडर
+roc	चीनी गणतंत्र पंचांग
+era	युग
+year	वर्ष
+quarter	तिमाही
+month	माह
+weekOfYear	सप्ताह
+weekday	सप्ताह का दिन
+day	दिन
+dayPeriod	पूर्वाह्न/अपराह्न	पू/अ
+hour	घंटा	घं॰
+minute	मिनट	मि॰
+second	सेकंड	से॰
+timeZoneName	समय क्षेत्र	क्षेत्र
+@hr
+buddhist	budistički kalendar
+chinese	kineski kalendar
+coptic	koptski kalendar
+dangi	dangi kalendar
+ethioaa	etiopski kalendar "Amete Alem"
+ethiopic	etiopski kalendar
+gregory	gregorijanski kalendar
+hebrew	hebrejski kalendar
+indian	indijski nacionalni kalendar
+islamic-civil	hijri kalendar (tabularni, civilna epoha)
+islamic-umalqura	hijri kalendar (Umm al-Qura)
+iso8601	ISO-8601 kalendar
+japanese	japanski kalendar
+persian	perzijski kalendar
+roc	kalendar Republike Kine
+era	era
+year	godina	g.
+quarter	kvartal	kv.
+month	mjesec	mj.	m.
+weekOfYear	tjedan	tj.
+weekday	dan u tjednu	dan u tjed.	dan u tj.
+day	dan	d.
+dayPeriod	AM/PM
+hour	sat	h
+minute	minuta	min
+second	sekunda	s
+timeZoneName	vremenska zona	zona
+@hsb
+buddhist	buddhistiska protyka
+chinese	chinska protyka
+coptic	koptiska protyka
+dangi	dangi-protyka
+ethioaa	etiopiska amete-alem-protyka
+ethiopic	etiopiska protyka
+gregory	gregorianska protyka
+hebrew	židowska protyka
+islamic-civil	islamska ciwilna protyka
+islamic-umalqura	islamska umalqura-protyka
+iso8601	protyka po iso-8601
+japanese	japanska protyka
+persian	persiska protyka
+roc	protyka republiki China
+era	doba
+year	lěto	l.
+quarter	kwartal	kwart.	kw.
+month	měsac	měs.
+weekOfYear	tydźeń	tydź.
+weekday	dźeń tydźenja	dźeń tydźenja	dź. tydźenja
+day	dźeń	dźeń	d
+dayPeriod	połojca dnja	połojca dnja	poł. dnja
+hour	hodźina	hodź.	h
+minute	minuta	min.	m
+second	sekunda	sek.	s
+timeZoneName	časowe pasmo	časowe pasmo	čas. pasmo
+@hu
+buddhist	Buddhista naptár
+chinese	Kínai naptár
+coptic	Kopt naptár
+dangi	Dangi naptár
+ethioaa	Etióp amete alem naptár
+ethiopic	Etióp naptár
+gregory	Gergely-naptár
+hebrew	Héber naptár
+indian	Indiai nemzeti naptár
+islamic-civil	Hidzsra naptár (táblázatos, polgári)
+islamic-umalqura	Hidzsra naptár (Umm al-Qura)
+iso8601	ISO-8601 naptár
+japanese	Japán naptár
+persian	Perzsa naptár
+roc	Kínai köztársasági naptár
+era	éra
+year	év
+quarter	negyedév	n.év
+month	hónap
+weekOfYear	hét
+weekday	hét napja
+day	nap
+dayPeriod	napszak
+hour	óra	óra	ó
+minute	perc	perc	p
+second	másodperc	másodperc	mp
+timeZoneName	időzóna
+@hy
+buddhist	բուդդայական օրացույց
+chinese	չինական օրացույց
+coptic	ղպտական օրացույց
+dangi	դանգի օրացույց
+ethioaa	եթովպական Ամետե Ալեմ օրացույց
+ethiopic	եթովպական օրացույց
+gregory	գրիգորյան օրացույց
+hebrew	հրեական օրացույց
+islamic-civil	հիջրայի քաղաքացիական օրացույց (աղյուսակային)
+islamic-umalqura	հիջրայի օրացույց (Ում ալ Քուրա)
+iso8601	ISO-8601 օրացույց
+japanese	ճապոնական օրացույց
+persian	պարսկական օրացույց
+roc	Մինգո օրացույց
+era	թվարկություն	թ․
+year	տարի	տ
+quarter	եռամսյակ	եռմս
+month	ամիս	ամս
+weekOfYear	շաբաթ	շաբ
+weekday	շաբաթվա օր
+day	օր
+dayPeriod	ԿԱ/ԿՀ
+hour	ժամ	ժ
+minute	րոպե	ր
+second	վայրկյան	վ
+timeZoneName	ժամային գոտի
+@ia
+buddhist	calendario buddhista
+chinese	calendario chinese
+coptic	calendario copte
+dangi	calendario dangi
+ethioaa	calendario ethiope Amete Alem
+ethiopic	calendario ethiope
+gregory	calendario gregorian
+hebrew	calendario hebraic
+indian	calendario national indian
+islamic-civil	calendario hegiric (tabular, epocha civil)
+islamic-tbla	calendario hegiric (tabular, epocha astronomic)
+islamic-umalqura	calendario hegiric (Umm al-Qura)
+iso8601	calendario ISO-8601
+japanese	calendario japonese
+persian	calendario persa
+roc	calendario del Republica de China
+era	era	era	e.
+year	anno	an.	a.
+quarter	trimestre	trim.	t.
+month	mense	mns.	m.
+weekOfYear	septimana	sept.	s.
+weekday	die del septimana	die del sept.	d.d.s.
+day	die	die	d.
+dayPeriod	AM/PM
+hour	hora	hr.	h.
+minute	minuta	min.	m.
+second	secunda	sec.	s.
+timeZoneName	fuso horari	fuso
+@id
+buddhist	Kalender Buddha
+chinese	Kalender Tionghoa
+coptic	Kalender Koptik
+dangi	Kalender Dangi
+ethioaa	Kalender Amete Alem Etiopia
+ethiopic	Kalender Etiopia
+gregory	Kalender Gregorian
+hebrew	Kalender Ibrani
+indian	Kalender Nasional India
+islamic-civil	Kalender Sipil Islam
+islamic-tbla	Kalender Astronomi Islam
+islamic-umalqura	Kalender Islam (Umm al-Qura)
+iso8601	Kalender ISO-8601
+japanese	Kalender Jepang
+persian	Kalender Persia
+roc	Kalender Min-guo
+era	era
+year	tahun	thn.
+quarter	kuartal	krtl.
+month	bulan	bln.
+weekOfYear	minggu	mgg.
+weekday	hari dalam seminggu	hari dlm seminggu
+day	hari	hr	h
+dayPeriod	AM/PM
+hour	jam	jam	j
+minute	menit	mnt.	m
+second	detik	dtk.	d
+timeZoneName	zona waktu	zona wkt
+@ie
+buddhist	buddhist calendare
+chinese	chinesi calendare
+coptic	coptic calendare
+ethiopic	etiopic calendare
+gregory	gregorian calendare
+hebrew	hebreic calendare
+iso8601	gregorian (li annu in avan)
+era	era
+year	annu	annu	a
+quarter	trimestre	trimestre	tr
+month	mensu	mn.	mn
+weekOfYear	semane	sem.	sem
+weekday	die del semane
+day	die	die	d
+dayPeriod	midídie
+hour	hor	hor	h
+minute	minute	min	m
+second	seconde	sec	s
+timeZoneName	zone horari
+@ii
+gregory	ꄉꉻꃅꑍ
+era	ꃅꋊ
+year	ꃅꈎ
+quarter	ꄮꐰ
+month	ꃅꆪ
+weekOfYear	ꆏꊂ
+weekday	ꆏꑍꃅꑍ
+day	ꃅꑍ
+dayPeriod	ꎸꄑ/ꁯꋒ
+hour	ꄮꈉꂷ
+minute	ꄮꈉꃏ
+second	ꄮꈉꇅ
+timeZoneName	ꄮꈉꎖꌐꅉ
+@is
+buddhist	Búddískt tímatal
+chinese	Kínverskt tímatal
+coptic	Koptískt tímatal
+dangi	Dangi-tímatal
+ethioaa	Eþíópískt ‘amete alem’ tímatal
+ethiopic	Eþíópískt tímatal
+gregory	Gregorískt tímatal
+hebrew	Hebreskt tímatal
+indian	indverskt dagatal
+islamic-civil	Íslamskt borgaradagatal
+islamic-umalqura	Íslamskt dagatal (Umm al-Qura)
+iso8601	ISO-8601 tímatal
+japanese	Japanskt tímatal
+persian	Persneskt tímatal
+roc	Minguo-tímatal
+era	tímabil
+year	ár
+quarter	ársfjórðungur	ársfjórð.	ársfj.
+month	mánuður	mán.
+weekOfYear	vika	vika	v.
+weekday	vikudagur	vikud.
+day	dagur
+dayPeriod	f.h./e.h.
+hour	klukkustund	klst.
+minute	mínúta	mín.
+second	sekúnda	sek.
+timeZoneName	tímabelti	tímab.
+@it
+buddhist	Calendario buddista
+chinese	Calendario cinese
+coptic	Calendario copto
+dangi	Calendario dangi
+ethioaa	Calendario etiope Amete Alem
+ethiopic	Calendario etiope
+gregory	Calendario gregoriano
+hebrew	Calendario ebraico
+indian	calendario nazionale indiano
+islamic-civil	Calendario Hijri (tabulare, epoca civile)
+islamic-umalqura	Calendario Hijri (Umm al-Qura)
+iso8601	Calendario ISO-8601
+japanese	Calendario giapponese
+persian	Calendario persiano
+roc	Calendario minguo
+era	era
+year	anno
+quarter	trimestre	trim.
+month	mese
+weekOfYear	settimana	sett.
+weekday	giorno della settimana	giorno settimana	giorno sett.
+day	giorno	g.
+dayPeriod	AM/PM
+hour	ora	h
+minute	minuto	min
+second	secondo	s
+timeZoneName	fuso orario	fuso
+@ja
+buddhist	仏暦
+chinese	中国暦
+coptic	コプト暦
+dangi	ダンギ暦
+ethioaa	エチオピア創世紀元暦
+ethiopic	エチオピア暦
+gregory	西暦(グレゴリオ暦)
+hebrew	ユダヤ暦
+indian	インド国定暦
+islamic-civil	イスラム暦(定周期、公民紀元)
+islamic-umalqura	イスラム暦(ウンム・アルクラー)
+iso8601	ISO-8601
+japanese	和暦
+persian	ペルシア暦
+roc	中華民国暦
+era	時代
+year	年
+quarter	四半期
+month	月
+weekOfYear	週
+weekday	曜日
+day	日
+dayPeriod	午前/午後
+hour	時
+minute	分
+second	秒
+timeZoneName	タイムゾーン
+@jv
+buddhist	Tanggalan Buddha
+chinese	Tanggalan Cina
+coptic	Tanggalan Koptik
+dangi	Tanggalan Dangi
+ethioaa	Tanggalan Etiopia Amete Alem
+ethiopic	Tanggalan Etiopia
+gregory	Tanggalan Gregorian
+hebrew	Tanggalan Ibrani
+islamic-civil	Tanggalan Hijriah (tabel, jaman sipil)
+islamic-tbla	Tanggalan Hijriah (tabel, jaman astronomis)
+islamic-umalqura	Tanggalan Hijriah (Ummul Qura)
+iso8601	Tanggalan ISO-8601
+japanese	Tanggalan Jepang
+persian	Tanggalan Persia
+roc	Tanggalan Minguo
+era	era
+year	taun
+quarter	triwulan
+month	sasi
+weekOfYear	pekan
+weekday	dino sepekan
+day	dino
+dayPeriod	isuk/wengi
+hour	jam
+minute	menit
+second	detik
+timeZoneName	zona wektu
+@ka
+buddhist	ბუდისტური კალენდარი
+chinese	ჩინური კალენდარი
+coptic	კოპტური კალენდარი
+dangi	კალენდარი დანგი
+ethioaa	ეთიოპიური ამეთე ალემი კალენდარი
+ethiopic	ეთიოპიური კალენდარი
+gregory	გრიგორიანული კალენდარი
+hebrew	ებრაული კალენდარი
+indian	ინდოეთის ეროვნული კალენდარი
+islamic-civil	ჰიჯრის სამოქალაქო კალენდარი (ტაბულარული)
+islamic-umalqura	ჰიჯრის კალენდარი (უმ-ალ-ქურა)
+iso8601	ISO-8601 კალენდარი
+japanese	იაპონური კალენდარი
+persian	სპარსული კალენდარი
+roc	ჩინეთის რესპუბლიკის კალენდარი
+era	ეპოქა
+year	წელი	წ.
+quarter	კვარტალი	კვარტ.
+month	თვე
+weekOfYear	კვირა	კვ.
+weekday	კვირის დღე	კვ. დღე
+day	დღე
+dayPeriod	დღის ნახევარი	დღ. ნახევარი
+hour	საათი	სთ.
+minute	წუთი	წთ.
+second	წამი	წმ.
+timeZoneName	დროის სარტყელი	დროის სარტყ.
+@kea
+buddhist	Kalendáriu budista
+chinese	Kalendáriu xines
+coptic	Kalendáriu kopta
+dangi	Kalendáriu dangi
+ethioaa	Kalendáriu etíopi ameti alem
+ethiopic	Kalendáriu etiópiku
+gregory	Kalendáriu Gregorianu
+hebrew	Kalendáriu ebraiku
+indian	Kalendáriu nasional indianu
+islamic-civil	Kalendáriu islámiku (sivil)
+islamic-tbla	Kalendáriu islámiku (astronómiku)
+islamic-umalqura	Kalendáriu islámiku (Umm al-Qura)
+iso8601	Kalendáriu ISO-8601
+japanese	Kalendáriu japones
+persian	Kalendáriu persa
+roc	Kalendáriu di Repúblika di Xina
+era	era
+year	anu
+quarter	trimestri	trim.
+month	mes
+weekOfYear	simana	sim.
+weekday	dia di simana	dia di sim.
+day	dia
+dayPeriod	am/pm
+hour	ora	ora	h
+minute	minutu	min	m
+second	sigundu	sig	s
+timeZoneName	ora lokal
+@kgp
+buddhist	Munisita Prỹg-kurã-kar
+chinese	Sĩnẽj Prỹg-kurã-kar
+coptic	Komtike Prỹg-kurã-kar
+dangi	Nági Prỹg-kurã-kar
+ethioaa	Amete Alem Etijópi Prỹg-kurã-kar
+ethiopic	Etijópi Prỹg-kurã-kar
+gregory	Papa Gregorju Prỹg-kurã-kar
+hebrew	Emrajko Prỹg-kurã-kar
+indian	Ĩnija Prỹg-kurã-kar pẽ
+iso8601	Prỹg-kurã-kar ISO-8601
+japanese	Japonẽj Prỹg-kurã-kar
+persian	Pérsa Prỹg-kurã-kar
+roc	Sĩnỹ Kar-mỹ Prỹg-kurã-kar
+era	vãsỹ
+year	prỹg
+quarter	kysã-tẽgtũ
+month	kysã
+weekOfYear	simỹnỹ	sim.
+weekday	simỹnỹ kurã ũ kã	sim. kurã ũ kã
+day	kurã
+dayPeriod	AM/PM
+hour	óra	h
+minute	mĩnũtu	mĩn.
+second	segũno	seg.
+timeZoneName	ẽmã ũ tá óra	tá óra
+@ki
+era	Kĩhinda
+year	Mwaka
+quarter	Quarter
+month	Mweri
+weekOfYear	Kiumia
+weekday	Mũthenya kiumia-inĩ
+day	Mũthenya
+dayPeriod	Dayperiod
+hour	Ithaa
+minute	Ndagĩka
+second	Sekunde
+timeZoneName	Mũcooro wa mathaa
+@kk
+buddhist	Будда күнтізбесі
+chinese	Қытай күнтізбесі
+coptic	Копт күнтізбесі
+dangi	Данги күнтізбесі
+ethioaa	Эфиопияның Амете-Алем күнтізбесі
+ethiopic	Эфиопия күнтізбесі
+gregory	Грегориандық күнтізбе
+hebrew	Көне еврей күнтізбесі
+indian	Үндістанның ұлттық күнтізбесі
+islamic-civil	Ислам күнтізбесі (кестелік, азаматтық дәуір)
+islamic-tbla	Ислам күнтізбесі (кестелік, астрономиялық дәуір)
+islamic-umalqura	Ислам күнтізбесі (Умм аль-Кура)
+iso8601	ISO-8601 күнтізбесі
+japanese	Жапон күнтізбесі
+persian	Парсы күнтізбесі
+roc	Мингуо күнтізбесі
+era	дәуір
+year	жыл	ж.
+quarter	ширек	ш.
+month	ай
+weekOfYear	апта	ап.
+weekday	апта күні
+day	күн
+dayPeriod	АМ/РМ
+hour	сағат	сағ
+minute	минут	мин.	мин
+second	секунд	с
+timeZoneName	уақыт белдеуі	уақ. белдеуі
+@km
+buddhist	ប្រតិទិនពុទ្ធសាសនា
+chinese	ប្រតិទិន​ចិន
+coptic	ប្រតិទិនកបទិច
+dangi	ប្រតិទិនថានហ្គី
+ethioaa	ប្រតិទិនអេត្យូពីអាម៉េតេ​អាលែម
+ethiopic	ប្រតិទិន​អេត្យូពី
+gregory	ប្រតិទិនហ្គ្រីហ្គររៀន
+hebrew	ប្រតិទិនហេប្រឺ
+islamic-civil	ប្រតិទិនអ៊ិស្លាម (តារាង, សម័យស៊ីវិល)
+islamic-umalqura	ប្រតិទិនអ៊ិស្លាម (អ៊ុំអាល់គូរ៉ា)
+iso8601	ប្រតិទិនហ្គ្រីហ្គររៀន (ឆ្នាំនៅពីមុខ)
+japanese	ប្រតិទិន​ជប៉ុន
+persian	ប្រតិទិនពែក្ស
+roc	ប្រតិទិនមីងគ័រ
+era	សករាជ
+year	ឆ្នាំ
+quarter	ត្រីមាស
+month	ខែ
+weekOfYear	សប្ដាហ៍
+weekday	ថ្ងៃ​នៃ​សប្ដាហ៍
+day	ថ្ងៃ
+dayPeriod	ព្រឹក/ល្ងាច
+hour	ម៉ោង
+minute	នាទី
+second	វិនាទី
+timeZoneName	ល្វែងម៉ោង
+@kn
+buddhist	ಬೌದ್ಧರ ಕ್ಯಾಲೆಂಡರ್
+chinese	ಚೈನೀಸ್ ಕ್ಯಾಲೆಂಡರ್
+coptic	ಕೋಪ್ಟಿಕ್ ಕ್ಯಾಲೆಂಡರ್
+dangi	ಡಾಂಗಿ ಕ್ಯಾಲೆಂಡರ್
+ethioaa	ಇಥಿಯೋಪಿಕ್ ಅಮೆಟೆ ಅಲೆಮ್ ಕ್ಯಾಲೆಂಡರ್
+ethiopic	ಇಥಿಯೋಪಿಕ್ ಕ್ಯಾಲೆಂಡರ್
+gregory	ಗ್ರೆಗೋರಿಯನ್ ಕ್ಯಾಲೆಂಡರ್
+hebrew	ಹೀಬ್ರೂ ಕ್ಯಾಲೆಂಡರ್
+indian	ಭಾರತೀಯ ರಾಷ್ಟ್ರೀಯ ಕ್ಯಾಲೆಂಡರ್
+islamic-civil	ಇಸ್ಲಾಮಿಕ್-ಸಿವಿಲ್ ಕ್ಯಾಲೆಂಡರ್
+islamic-umalqura	ಇಸ್ಲಾಮಿಕ್ ಕ್ಯಾಲೆಂಡರ್ (ಉಮ್ ಅಲ್-ಖುರಾ)
+iso8601	ISO-8601 ಕ್ಯಾಲೆಂಡರ್
+japanese	ಜಪಾನೀಸ್ ಕ್ಯಾಲೆಂಡರ್
+persian	ಪರ್ಷಿಯನ್ ಕ್ಯಾಲೆಂಡರ್
+roc	ಮಿಂಗೋ ಕ್ಯಾಲೆಂಡರ್
+era	ಯುಗ
+year	ವರ್ಷ
+quarter	ತ್ರೈಮಾಸಿಕ
+month	ತಿಂಗಳು	ತಿಂ.	ತಿಂ
+weekOfYear	ವಾರ
+weekday	ವಾರದ ದಿನ
+day	ದಿನ
+dayPeriod	AM/PM
+hour	ಗಂಟೆ
+minute	ನಿಮಿಷ
+second	ಸೆಕೆಂಡ್
+timeZoneName	ಸಮಯ ವಲಯ	ವಲಯ
+@ko
+buddhist	불교력
+chinese	음력
+coptic	콥트력
+dangi	단기력
+ethioaa	에티오피아 아메테 알렘력
+ethiopic	에티오피아력
+gregory	양력
+hebrew	히브리력
+indian	인도력
+islamic-civil	히즈라 상용력
+islamic-umalqura	히즈라력(움 알 쿠라)
+iso8601	ISO-8601 달력
+japanese	일본력
+persian	페르시안력
+roc	대만력
+era	연호
+year	년
+quarter	분기
+month	월
+weekOfYear	주
+weekday	요일
+day	일
+dayPeriod	오전/오후
+hour	시
+minute	분
+second	초
+timeZoneName	시간대
+@kok
+buddhist	बौद्ध दिनदर्शिका
+chinese	चीनी दिनदर्शिका
+coptic	कॉप्टिक दिनदर्शिका
+dangi	डांगी दिनदर्शिका
+ethioaa	इथियोपिक अमिटी आलेम दिनदर्शिका
+ethiopic	इथियोपिक दिनदर्शिका
+gregory	ग्रेगोरियन कॅलॅण्डर
+hebrew	हिब्रू दिनदर्शिका
+indian	भारतीय राष्ट्रीय दिनदर्शिका
+islamic-civil	ईस्लामीक दिनदर्शिका (कोश्टक, नागरी शक)
+islamic-umalqura	ईस्लामीक दिनदर्शिका (उम अल-कुरा)
+iso8601	आयएसओ-8601 दिनदर्शिका
+japanese	जपानी दिनदर्शिका
+persian	पर्शियन दिनदर्शिका
+roc	मिंगुआ दिनदर्शिका (अणकाराची कुरू: जाका चिनी दिनदर्शिकेचें प्रजासत्ताक", "रिपब्लिकन दिनदर्शिका")
+era	शक
+year	वर्स
+quarter	त्रैमासीक
+month	म्हयनो
+weekOfYear	सप्तक
+weekday	सप्तकाचो दीस
+day	दीस
+dayPeriod	AM/PM
+hour	वर
+minute	मिनीट
+second	सेकंद
+timeZoneName	वेळ झोन	क्षेत्र
+@ks
+buddhist	بُدَن ہُند کیلنڑَر
+chinese	چیٖنی کیلَنڑَر
+gregory	گرگوریَن کیلنڑَر
+hebrew	ہِبرِو کیلنڑَر
+indian	انڈین نیشنل کیلنڈر
+iso8601	ISO-8601 کیلنڈر
+japanese	جاپٲنؠ کیلنڑَر
+roc	جموٗریٲتی چیٖنی کیلَنڑَر
+era	دور
+year	ؤری
+quarter	کوارٹر
+month	رؠتھ
+weekOfYear	ہفتہٕ
+weekday	ہفتُک دۄہ
+day	دۄہ
+dayPeriod	صُبح/راتھ
+hour	گٲنٹہٕ
+minute	مِنَٹ
+second	سؠکَنڈ
+timeZoneName	وَکھ زون
+@ksh
+buddhist	buddistesche Kaländer
+chinese	schinehsesche Kalännder
+coptic	kopttesche Kaländer
+dangi	Dangikalännder
+ethioaa	ätejoopesche Amete Alem Kaländer
+ethiopic	ätejohpesche Kalännder
+gregory	jrejorejahnesche Kalännder
+hebrew	jühdesche Kalännder
+indian	indesche Nazjonahl-Kaländer
+japanese	japaanesche Kaländer
+persian	pärsesche Kaländer
+roc	rotschineesesche Kaländer
+era	Ähra
+year	Johr	J.
+quarter	Quattahl	Q.
+month	Mohnd	Mohnd	M.
+weekOfYear	Woch	W.
+weekday	Wochedaach
+day	Daach	D.
+dayPeriod	Daachteil
+hour	Schtund	Std.	S.
+minute	Menutt	min.	m.
+second	Sekond	sek.	s.
+timeZoneName	Zickzohn
+@ku
+buddhist	Teqwîma Budîst
+chinese	Teqwîma Çînî
+coptic	Teqwîma Qiptî
+dangi	Teqwîma Dangî
+ethioaa	Teqwîma Amete Alem ya Etîyopîk
+ethiopic	Teqwîma Etîyopîk
+gregory	Teqwîma Mîladî
+hebrew	Teqwîma Îbranî
+indian	Teqwîma Milî ya Hindî
+islamic-civil	Teqwîma Hicrî (16ê tîrmeha 622yan)
+islamic-tbla	Teqwîma Hicrî (15ê tîrmeha 622yan)
+islamic-umalqura	Teqwîma Hicrî (Um el-Qura)
+iso8601	Teqwîma ISO-8601ê
+japanese	Teqwîma Japonî
+persian	Teqwîma Îranî
+roc	Teqwîma Cimhûrîyeta Çînê
+era	çax
+year	sal
+quarter	çaryek	çrk.
+month	meh
+weekOfYear	hefte	hf.	hf
+weekday	roja hefteyê
+day	roj
+dayPeriod	BN/PN
+hour	saet	sa.
+minute	deqîqe	dq.
+second	sanîye	sn.
+timeZoneName	qada saetê	qad
+@kxv
+gregory	gregoriyan kelenḍr
+indian	barat jatiya kelenḍr
+era	jug
+year	barsa	ba.
+quarter	kuarṭer
+month	lenju	le
+weekOfYear	vara	va
+weekday	vara ti dina
+day	dina
+dayPeriod	am/pm
+hour	belā	be
+minute	miniṭ	min.
+second	sekenḍ	sek.
+timeZoneName	belā muṭha
+@ky
+buddhist	Будда жылнаамасы
+chinese	Кытай жылнаамасы
+coptic	Копт жылнаамасы
+dangi	Данги жылнаамасы
+ethioaa	Эфиопиялык Амет Алем жылнаамасы
+ethiopic	Эфиоп жылнаамасы
+gregory	Григориан жылнаамасы
+hebrew	Иврит жылнаамасы
+islamic-civil	Ислам жылнаамасы (жадыбал)
+islamic-umalqura	Ислам жылнаамасы (Умм аль-Кура)
+iso8601	ИСО-8601 жылнаамасы
+japanese	Жапон жылнаамасы
+persian	Перс жылнаамасы
+roc	Мингуо жылнаамасы
+era	заман
+year	жыл	ж.
+quarter	чейрек	чейр.
+month	ай
+weekOfYear	апта	апт
+weekday	аптанын күнү
+day	күн
+dayPeriod	ТЧ/ТК	тң/тк
+hour	саат	ст
+minute	мүнөт	мүн.	м.
+second	секунд	сек.
+timeZoneName	убакыт алкагы
+@lb
+buddhist	Buddhistesche Kalenner
+chinese	Chinesesche Kalenner
+coptic	Koptesche Kalenner
+dangi	Dangi-Kalenner
+ethioaa	Ethiopesche Kalenner "Amete Alem"
+ethiopic	Ethiopesche Kalenner
+gregory	Gregorianesche Kalenner
+hebrew	Hebräesche Kalenner
+indian	Indeschen Nationalkalenner
+iso8601	ISO-8601-Kalenner
+japanese	Japanesche Kalenner
+persian	Persesche Kalenner
+roc	Kalenner vun der Republik China
+era	Epoch
+year	Joer	J.
+quarter	Quartal	Q.
+month	Mount	M.
+weekOfYear	Woch	W.
+weekday	Wochendag
+day	Dag	D.
+dayPeriod	Dageshallschent
+hour	Stonn	St.
+minute	Minutt	Min.
+second	Sekonn	Sek.
+timeZoneName	Zäitzon
+@lij
+era	Era
+year	Year
+quarter	Quarter
+month	Month
+weekOfYear	Week
+weekday	Day of the Week
+day	Day
+dayPeriod	Dayperiod
+hour	Hour
+minute	Minute
+second	Second
+timeZoneName	Zone
+@lo
+buddhist	ປະຕິທິນ ພຸດທະສັງກາດ
+chinese	ປະຕິທິນຈີນ
+coptic	ປະຕິທິນຄັອບຕິກ
+dangi	ປະ​ຕິ​ທິນ​ດັງ​ກີ
+ethioaa	ປະຕິທິນປີໂອເອທິໂອເປຍ
+ethiopic	ປະຕິທິນເອທິໂອເປຍ
+gregory	ປະຕິທິນເກຣໂກຣຽນ
+hebrew	ປະ​ຕິ​ທິນ​ຮີບ​ຣິວ
+indian	ປະຕິທິນແຫ່ງຊາດອິນເດຍ
+islamic-civil	ປະຕິທິນອິດສະລາມ
+islamic-umalqura	ປະຕິທິນອິດສະລາມ (ອຳອາວຄິວຣາ)
+iso8601	ປະ​ຕິ​ທິນ ISO-8601
+japanese	ປະຕິທິນຍີ່ປຸ່ນ
+persian	ປະຕິທິນເປີຊຽນ
+roc	ປະຕິທິນໄຕ້ຫວັນ
+era	ສະໄໝ
+year	ປີ
+quarter	ໄຕຣມາດ	ຕມ.
+month	ເດືອນ	ດ.
+weekOfYear	ອາທິດ	ອ.
+weekday	ມື້ຂອງອາທິດ
+day	ມື້
+dayPeriod	ກ່ອນທ່ຽງ/ຫຼັງທ່ຽງ
+hour	ຊົ່ວໂມງ	ຊມ.
+minute	ນາທີ	ນທ.
+second	ວິນາທີ	ວິ.
+timeZoneName	ເຂດເວລາ
+@lt
+buddhist	budistų kalendorius
+chinese	kinų kalendorius
+coptic	koptų kalendorius
+dangi	dangi kalendorius
+ethioaa	Etiopijos „Amete Alem“ kalendorius
+ethiopic	Etiopijos kalendorius
+gregory	Grigaliaus kalendorius
+hebrew	hebrajų kalendorius
+indian	nacionalinis indų kalendorius
+islamic-civil	musulmonų kalendorius (lentelinis, pilietinė era)
+islamic-tbla	Islamo kalendorius (lentelinis, astronominė era)
+islamic-umalqura	musulmonų kalendorius (Umm al-Qura)
+iso8601	ISO 8601 kalendorius
+japanese	japonų kalendorius
+persian	persų kalendorius
+roc	Kinijos Respublikos kalendorius
+era	era
+year	metai	m.
+quarter	ketvirtis	ketv.
+month	mėnuo	mėn.
+weekOfYear	savaitė	sav.
+weekday	savaitės diena
+day	diena	d.
+dayPeriod	iki pietų / po pietų
+hour	valanda	val.	h
+minute	minutė	min.
+second	sekundė	sek.	s
+timeZoneName	laiko juosta
+@lv
+buddhist	budistu kalendārs
+chinese	ķīniešu kalendārs
+coptic	Koptu kalendārs
+dangi	dangi kalendārs
+ethioaa	etiopiešu Amete Alem kalendārs
+ethiopic	etiopiešu kalendārs
+gregory	Gregora kalendārs
+hebrew	ebreju kalendārs
+indian	Indijas nacionālais kalendārs
+islamic-civil	Hidžrī kalendārs (pilsoņu)
+islamic-umalqura	Hidžrī kalendārs (Umm al-kura)
+iso8601	ISO 8601 kalendārs
+japanese	japāņu kalendārs
+persian	persiešu kalendārs
+roc	Ķīnas Republikas kalendārs
+era	ēra
+year	gads	g.
+quarter	ceturksnis	cet.
+month	mēnesis	mēn.
+weekOfYear	nedēļa	ned.
+weekday	nedēļas diena
+day	diena	d.
+dayPeriod	priekšpusdienā/pēcpusdienā	priekšpusd./pēcpusd.
+hour	stundas	st.	h
+minute	minūtes	min
+second	sekundes	sek.	s
+timeZoneName	laika josla
+@mai
+buddhist	बौद्ध कैलेंडर
+chinese	चीनी कैलेंडर
+coptic	काप्टिक कैलेंडर
+dangi	डांगी कैलेंडर
+ethioaa	इथोपियाई एमटे अलेम कैलेंडर
+ethiopic	इथोपियाई कैलेंडर
+gregory	ग्रेगोरियन कैलेंडर
+hebrew	हीब्रू कैलेंडर
+indian	भारतीय राष्ट्रीय कैलेंडर
+islamic-civil	इस्लामिक कैलेंडर (टैबुलर, सिविल एपेक)
+islamic-umalqura	इस्लामिक कैलेंडर (उम अल कुरा)
+iso8601	ISO-8601 कैलेंडर
+japanese	जापानी कैलेंडर
+persian	फारसी कैलेंडर
+roc	मिंगो कैलेंडर
+era	महीना केर सप्ताह	जुग
+year	वर्ष
+quarter	तिमाही
+month	महीना	मास
+weekOfYear	सप्ताह
+weekday	सप्ताहक दिन
+day	दिन
+dayPeriod	पूर्वाह्न/अपराह्न
+hour	घंटा
+minute	मिनट
+second	सेकंड
+timeZoneName	समय क्षेत्र
+@mi
+buddhist	Maramataka Puta
+chinese	Maramataka Haina
+coptic	Maramataka Kopitika
+dangi	Maramataka Tangi
+ethioaa	Maramataka Etiopia Amete Arema
+ethiopic	Maramataka Etiopia
+gregory	Maramataka Pākehā
+hebrew	Maramataka Hīperu
+islamic-civil	Maramataka Hitiuri (tūtohi, wā o naiānei)
+islamic-umalqura	Maramataka Hitiuri (Uma ara Kura)
+iso8601	Maramataka Pākehā (Tau Tuatahi)
+japanese	Maramataka Hapanihi
+persian	Maramataka Pāhia
+roc	Maramataka Minguo
+era	takiwātanga	tkwt.	tkwt
+year	tau	t.	t
+quarter	hauwhā	hw.	hw
+month	marama	m.	m
+weekOfYear	wiki	w.	w
+weekday	rā o te wiki	rā. o. t. w.	rā o t w
+day	rā	rā.	rā
+dayPeriod	i te ata/i te ahiahi/i te pō	ata/ahi/pō	at/ah/pō
+hour	hāora	hr.	hr
+minute	meneti	men.	men
+second	hēkona	hēk
+timeZoneName	rohe wā	r. wā.	r wā
+@mk
+buddhist	Будистички календар
+chinese	Кинески календар
+coptic	Коптски календар
+dangi	Дангиски календар
+ethioaa	Етиопски Амет Алем календар
+ethiopic	Етиопски календар
+gregory	Грегоријански календар
+hebrew	Еврејски календар
+indian	Индиски национален календар
+islamic-civil	Исламски граѓански календар
+islamic-tbla	Исламски календар (астрономска епоха)
+islamic-umalqura	Исламски календар (Ум ал-Кура)
+iso8601	Календар ISO-8601
+japanese	Јапонски календар
+persian	Персиски календар
+roc	Мингуо-календар
+era	ера
+year	година	год.
+quarter	тримесечје	тримес.
+month	месец	мес.
+weekOfYear	седмица	сед.
+weekday	ден од неделата	ден од нед.
+day	ден
+dayPeriod	претпладне/попладне	претпл./попл.
+hour	час	ч.
+minute	минута	мин.
+second	секунда	сек.
+timeZoneName	временска зона	зона
+@ml
+buddhist	ബുദ്ധിസ്റ്റ് കലണ്ടർ
+chinese	ചൈനീസ് കലണ്ടർ
+coptic	കോപ്റ്റിക് കലണ്ടർ
+dangi	ഡാംഗി കലണ്ടർ
+ethioaa	എത്യോപിക് അമെതെ അലെം കലണ്ടർ
+ethiopic	എത്യോപിക് കലണ്ടർ
+gregory	ഇംഗ്ലീഷ് കലണ്ടർ
+hebrew	ഹീബ്രൂ കലണ്ടർ
+indian	ശകവർഷ കലണ്ടർ
+islamic-civil	ഇസ്ലാമിക് കലണ്ടർ (ടാബുലർ, സിവിൽ ഇപോക്ക്)
+islamic-tbla	ഇസ്ലാം-ജ്യോതിഷ കലണ്ടർ
+islamic-umalqura	ഇസ്ലാമിക് കലണ്ടർ (ഉം അൽ ഖുറ)
+iso8601	ഐഎസ്ഓ 8601 കലണ്ടർ
+japanese	ജാപ്പനീസ് കലണ്ടർ
+persian	പേർഷ്യൻ കലണ്ടർ
+roc	മിംഗ്വോ കലണ്ടർ
+era	കാലഘട്ടം	കാലഘട്ടം	കാല.
+year	വർഷം	വ.
+quarter	പാദം
+month	മാസം	മാ.
+weekOfYear	ആഴ്ച	ആ.
+weekday	ആഴ്ചയിലെ ദിവസം	ആഴ്‌ച. ദിവസം
+day	ദിവസം
+dayPeriod	AM/PM
+hour	മണിക്കൂർ	മ.
+minute	മിനിറ്റ്	മി.
+second	സെക്കൻഡ്	സെ.
+timeZoneName	സമയ മേഖല	മേഖല
+@mn
+buddhist	буддын цаглавар
+chinese	хятад цаглавар
+coptic	коптик цаглавар
+dangi	данги цаглавар
+ethioaa	этиоп цаглавар
+ethiopic	этиоп цаглавар
+gregory	грегорийн цаглавар
+hebrew	еврей цаглавар
+indian	энэтхэгийн үндэсний цаглавар
+islamic-civil	исламын цаглавар (хүснэгт, иргэний эрин үе)
+islamic-tbla	исламийн цаглавар (хүснэгтэн, одон орны эрин)
+islamic-umalqura	исламын цаглавар (Umm al-Qura)
+iso8601	ISO-8601 цаглавар
+japanese	япон цаглавар
+persian	перс цаглавар
+roc	минго цаглавар
+era	эрин
+year	жил
+quarter	улирал
+month	сар
+weekOfYear	долоо хоног	7 хоног
+weekday	гараг
+day	өдөр
+dayPeriod	ү.ө./ү.х.
+hour	цаг	ц
+minute	минут	мин
+second	секунд	сек
+timeZoneName	цагийн бүс
+@mni
+gregory	গ্রিগোরিয়ান কেলেন্দর
+era	চক
+year	চহী
+quarter	মসুং
+month	থা
+weekOfYear	চয়োল
+weekday	চয়োলগী নুমিৎ
+day	নুমিৎ
+dayPeriod	এ এম/পি এম
+hour	পুং
+minute	মিনট
+second	সেকেণ্ড
+timeZoneName	টাইম জোন
+@mr
+buddhist	बौद्ध दिनदर्शिका
+chinese	चीनी दिनदर्शिका
+coptic	कॉप्टिक दिनदर्शिका
+dangi	डांगी दिनदर्शिका
+ethioaa	इथियोपिक अमेते अलेम दिनदर्शिका
+ethiopic	इथिओपिक दिनदर्शिका
+gregory	ग्रेगोरियन दिनदर्शिका
+hebrew	यहूदी दिनदर्शिका
+indian	भारतीय राष्ट्रीय दिनदर्शिका
+islamic-civil	हिजरी दिनदर्शिका (टॅब्युलर, सिव्हील ईपॉक्)
+islamic-umalqura	हिजरी दिनदर्शिका (उम-अल-कुरा)
+iso8601	ग्रेगोरियन दिनदर्शिका (प्रथम वर्ष)
+japanese	जपानी दिनदर्शिका
+persian	फारसी दिनदर्शिका
+roc	मिनगुओ वर्ष
+era	युग
+year	वर्ष
+quarter	तिमाही
+month	महिना	म.
+weekOfYear	आठवडा	आठ.
+weekday	आठवड्याचा दिवस
+day	दिवस	दि.	दिवस
+dayPeriod	AM/PM
+hour	तास	ता.
+minute	मिनिट	मि.
+second	सेकंद	से.
+timeZoneName	टाइम झोन	क्षेत्र
+@ms
+buddhist	Kalendar Buddha
+chinese	Kalendar Cina
+coptic	Kalendar Qibti
+dangi	Kalendar Dangi
+ethioaa	Kalendar Amete Alem Ethiopia
+ethiopic	Kalendar Ethiopia
+gregory	Kalendar Gregory
+hebrew	Kalendar Ibrani
+indian	Kalendar Kebangsaan India
+islamic-civil	Kalendar Hijrah (jadual, zaman sivil)
+islamic-tbla	Kalendar Hijrah (jadual, zaman astronomi)
+islamic-umalqura	Kalendar Islam (Umm Al-Quran)
+iso8601	Kalendar Gregorian (Tahun Pertama)
+japanese	Kalendar Jepun
+persian	Kalendar Parsi
+roc	Kalendar Minguo
+era	era
+year	tahun	thn
+quarter	suku tahun	suku
+month	bulan	bln
+weekOfYear	minggu	mgu
+weekday	Hari dalam Minggu
+day	hari
+dayPeriod	PG/PTG
+hour	jam
+minute	minit	min
+second	saat
+timeZoneName	zon waktu	zon
+@mt
+buddhist	Kalendarju Buddist
+chinese	Kalendarju Ċiniż
+dangi	Kalendarju Dangi
+ethiopic	Kalendarju Etjopiku
+gregory	Kalendarju Gregorjan
+hebrew	Kalendarju Ebrajk
+iso8601	Kalendarju ISO-8601
+japanese	Kalendarju Ġappuniż
+era	Era
+year	Sena	Sn	Sena
+quarter	Quarter	kwrt	l-ewwel kwart tas-sena, it-tieni kwart tas-sena, it-tielet kwart tas-sena, ir-raba’ kwart tas-sena
+month	xahar	Xahar
+weekOfYear	ġimgħa	ġm
+weekday	jum tal-ġimgħa
+day	jum	Jum
+dayPeriod	AM/PM
+hour	siegħa
+minute	minuta	min.	m
+second	sekonda	sek.	s
+timeZoneName	żona tal-ħin	żona
+@my
+buddhist	ဗုဒ္ဓ ပြက္ခဒိန်
+chinese	တရုတ် ပြက္ခဒိန်
+coptic	ကို့ပ်တစ် ပြက္ခဒိန်
+dangi	ဒန်းဂိ ပြက္ခဒိန်
+ethioaa	အီသီယိုပစ်ခ် အာမဲတဲ အာလင်မ် ပြက္ခဒိန်
+ethiopic	အီသီယိုးပီးယား ပြက္ခဒိန်
+gregory	နိုင်ငံတကာသုံး ပြက္ခဒိန်
+hebrew	ဟီဘရူး ပြက္ခဒိန်
+indian	အိန္ဒြိယ အမျိုးသား ပြက္ခဒိန်
+islamic-civil	အစ္စလာမ်မစ် ပြက္ခဒိန်
+islamic-umalqura	အယ်လ်ကူရာ အစ္စလာမ်မစ် ပြက္ခဒိန်
+iso8601	ISO-8601 ပြက္ခဒိန်
+japanese	ဂျပန် ပြက္ခဒိန်
+persian	ပါရှား ပြက္ခဒိန်
+roc	မင်ဂုအို ပြက္ခဒိန်
+era	ခေတ်
+year	နှစ်
+quarter	သုံးလပတ်
+month	လ
+weekOfYear	ပတ်
+weekday	နေ့
+day	ရက်
+dayPeriod	နံနက်/ညနေ
+hour	နာရီ
+minute	မိနစ်
+second	စက္ကန့်
+timeZoneName	ဇုန်
+@nb
+buddhist	buddhistisk kalender
+chinese	kinesisk kalender
+coptic	koptisk kalender
+dangi	dangisk kalender
+ethioaa	etiopisk amete-alem-kalender
+ethiopic	etiopisk kalender
+gregory	gregoriansk kalender
+hebrew	hebraisk kalender
+indian	indisk nasjonalkalender
+islamic-civil	hijrikalender (tabell, sivil)
+islamic-tbla	islamsk kalender (tabell, astronomisk)
+islamic-umalqura	hijrikalender (Umm al-Qura)
+iso8601	ISO 8601-kalender
+japanese	japansk kalender
+persian	persisk kalender
+roc	minguo-kalender
+era	tidsalder
+year	år
+quarter	kvartal	kv.
+month	måned	mnd.	md.
+weekOfYear	uke	uke	u.
+weekday	ukedag	ukedag	uked.
+day	dag	dag	d.
+dayPeriod	a.m./p.m.	am/pm
+hour	time	t
+minute	minutt	min	m
+second	sekund	sek	s
+timeZoneName	tidssone
+@ne
+buddhist	बुद्धिष्ट पात्रो
+chinese	चिनियाँ पात्रो
+coptic	कोप्टिक पात्र
+dangi	डाङ्गी पात्रो
+ethioaa	इथियिपियाली आमेट आलेम पात्र
+ethiopic	इथिओपिक पात्रो
+gregory	ग्रेगोरियन पात्रो
+hebrew	हिब्रु पात्रो
+indian	भारतीय राष्ट्रिय पात्रो
+islamic-civil	हिजरी पात्रो (टेबुलर, नागरिक युग)
+islamic-umalqura	इस्लामी पात्रो
+iso8601	ISO-8601 पात्रो
+japanese	जापानी पात्रो
+persian	फारसी पात्रो
+roc	चिनियाँ गणतन्त्रको पात्रो
+era	काल
+year	वर्ष
+quarter	त्रैमासिक
+month	महिना
+weekOfYear	हप्ता
+weekday	हप्ताको बार
+day	बार
+dayPeriod	पूर्वाह्न / अपराह्न
+hour	घण्टा
+minute	मिनेट
+second	सेकेन्ड
+timeZoneName	क्षेत्र	समय क्षेत्र
+@nl
+buddhist	Boeddhistische kalender
+chinese	Chinese kalender
+coptic	Koptische kalender
+dangi	Dangi-kalender
+ethioaa	Ethiopische Amete Alem-kalender
+ethiopic	Ethiopische kalender
+gregory	Gregoriaanse kalender
+hebrew	Hebreeuwse kalender
+indian	Indiase nationale kalender
+islamic-civil	Islamitische kalender (cyclisch)
+islamic-tbla	Islamitische kalender (epoche)
+islamic-umalqura	Islamitische kalender (Umm al-Qura)
+iso8601	ISO-8601-kalender
+japanese	Japanse kalender
+persian	Perzische kalender
+roc	Kalender van de Chinese Republiek
+era	tijdperk
+year	jaar	jr
+quarter	kwartaal
+month	maand	mnd
+weekOfYear	week	wk
+weekday	dag van de week	dag van de wk	dag v.d. wk
+day	dag
+dayPeriod	a.m./p.m.
+hour	uur	uur	u
+minute	minuut	min
+second	seconde	sec	s
+timeZoneName	tijdzone	zone
+@nn
+buddhist	buddhistisk kalender
+chinese	kinesisk kalender
+coptic	koptisk kalender
+dangi	dangisk kalender
+ethioaa	etiopisk amete-alem-kalender
+ethiopic	etiopisk kalender
+gregory	gregoriansk kalender
+hebrew	hebraisk kalender
+indian	indisk nasjonalkalender
+islamic-civil	hijrikalender (tabell, sivil)
+islamic-tbla	islamsk kalender (tabell, astronomisk)
+islamic-umalqura	hijrikalender (Umm al-Qura)
+iso8601	ISO 8601-kalender
+japanese	japansk kalender
+persian	persisk kalender
+roc	minguo-kalender
+era	tidsalder
+year	år
+quarter	kvartal	kv.
+month	månad	md.
+weekOfYear	veke	veke	v.
+weekday	vekedag	vekedag	veked.
+day	dag	dag	d.
+dayPeriod	a.m./p.m.	am/pm
+hour	time	t
+minute	minutt	min	m
+second	sekund	sek	s
+timeZoneName	tidssone
+@no
+buddhist	buddhistisk kalender
+chinese	kinesisk kalender
+coptic	koptisk kalender
+dangi	dangisk kalender
+ethioaa	etiopisk amete-alem-kalender
+ethiopic	etiopisk kalender
+gregory	gregoriansk kalender
+hebrew	hebraisk kalender
+indian	indisk nasjonalkalender
+islamic-civil	hijrikalender (tabell, sivil)
+islamic-tbla	islamsk kalender (tabell, astronomisk)
+islamic-umalqura	hijrikalender (Umm al-Qura)
+iso8601	ISO 8601-kalender
+japanese	japansk kalender
+persian	persisk kalender
+roc	minguo-kalender
+era	tidsalder
+year	år
+quarter	kvartal	kv.
+month	måned	mnd.	md.
+weekOfYear	uke	uke	u.
+weekday	ukedag	ukedag	uked.
+day	dag	dag	d.
+dayPeriod	a.m./p.m.	am/pm
+hour	time	t
+minute	minutt	min	m
+second	sekund	sek	s
+timeZoneName	tidssone
+@nqo
+era	ߕߎ߬ߡߊ
+year	ߛߊ߲߭
+quarter	ߣߊ߯ߣߌ߲ߢߐ߲߮
+month	ߞߊߙߏ
+weekOfYear	ߟߐ߯ߕߍ
+weekday	ߟߐ߯ߕߍ ߟߏ߲ ߠߎ߬
+day	ߟߏ߲
+dayPeriod	ߛ/ߥ
+hour	ߕߎ߬ߡߊ߬ߙߋ߲	ߕ.
+minute	ߡߌ߬ߛߍ߲	ߡ.
+second	ߝߌ߬ߟߊ߲	ߝ.
+timeZoneName	ߝߊ߲߬ߕߙߊ߬ ߕߎߡߊ
+@nso
+era	Era
+year	Year
+quarter	Quarter
+month	Month
+weekOfYear	Week
+weekday	Day of the Week
+day	Day
+dayPeriod	Dayperiod
+hour	Hour
+minute	Minute
+second	Second
+timeZoneName	Zone
+@om
+ethiopic	Dhaha Baraa Itoophiyaa
+gregory	Dhaha Baraa Gorgooriyaa
+iso8601	Dhaba Baraa ISO-8601
+era	bara
+year	waggaa	wg.	wg
+quarter	kurmaana	kr.	kr
+month	ji’a	ji.	ji
+weekOfYear	torbee	tr.	tr
+weekday	guyyaa kan torbee	guyyaa kan tr.
+day	guyyaa
+dayPeriod	WD/WB
+hour	sa’aatii	sa.	sa
+minute	daqiiqaa	dq.	dq
+second	sekoondii	sek.	sek
+timeZoneName	zoonii yeroo	zoonii
+@or
+buddhist	ବୌଦ୍ଧ କ୍ୟାଲେଣ୍ଡର୍‌
+chinese	ଚାଇନିଜ୍‌ କ୍ୟାଲେଣ୍ଡର୍‌
+coptic	କପ୍ଟିକ୍ କ୍ୟାଲେଣ୍ଡର୍‌
+dangi	ଦାଙ୍ଗି କ୍ୟାଲେଣ୍ଡର୍‌
+ethioaa	ଏଥିଓପିକ୍-ଆମେଟ୍-ଆଲେମ୍
+ethiopic	ଇଥିଓପିକ୍‌ କ୍ୟାଲେଣ୍ଡର୍‌
+gregory	ଗ୍ରେଗୋରିୟ କ୍ୟାଲେଣ୍ଡର୍
+hebrew	ହିବୃ କ୍ୟାଲେଣ୍ଡର୍‌
+indian	ଭାରତୀୟ ରାଷ୍ଟ୍ରୀୟ କ୍ୟାଲେଣ୍ଡର୍‌
+islamic-civil	ହିଜ୍ରି କ୍ୟାଲେଣ୍ଡର (ଟାବୁଲାର୍, ନାଗରିକ ଯୁଗ)
+islamic-umalqura	ହିଜ୍ରି କ୍ୟାଲେଣ୍ଡର (ଉମ୍ ଅଲ୍-କୁରା)
+iso8601	ISO-8601 କ୍ୟାଲେଣ୍ଡର୍‌
+japanese	ଜାପାନିଜ୍‌ କ୍ୟାଲେଣ୍ଡର୍‌
+persian	ପର୍ସିଆନ୍‌ କ୍ୟାଲେଣ୍ଡର୍‌
+roc	ମିଙ୍ଗୋଓ କ୍ୟାଲେଣ୍ଡର୍‌
+era	ଯୁଗ
+year	ବର୍ଷ	ବ.
+quarter	ତ୍ରୟମାସ	ତ୍ରୟ.
+month	ମାସ	ମା.
+weekOfYear	ସପ୍ତାହ	ସ.
+weekday	ସ. ର ଦିନ
+day	ଦିନ
+dayPeriod	AM/PM
+hour	ଘଣ୍ଟା	ଘ.
+minute	ମିନିଟ୍	ମି.
+second	ସେକେଣ୍ଡ୍	ସେକେଣ୍ଡ୍	ସେ.
+timeZoneName	ସମୟ କ୍ଷେତ୍ର	କ୍ଷେତ୍ର
+@pa
+buddhist	ਬੋਧੀ ਕੈਲੰਡਰ
+chinese	ਚੀਨੀ ਕੈਲੰਡਰ
+coptic	ਕੋਪਟਿਕ ਕੈਲੰਡਰ
+dangi	ਡਾਂਗੀ ਕੈਲੰਡਰ
+ethioaa	ਇਥੀਓਪਿਕ-ਅਮੀਟ-ਆਲਮ
+ethiopic	ਇਥੀਓਪਿਕ ਕੈਲੰਡਰ
+gregory	ਗਰੇਗੋਰੀਅਨ ਕੈਲੰਡਰ
+hebrew	ਹਿਬਰੂ ਕੈਲੰਡਰ
+indian	ਭਾਰਤੀ ਕੌਮੀ ਕੈਲੰਡਰ
+islamic-civil	ਇਸਲਾਮੀ ਕੈਲੰਡਰ (ਸਾਰਨੀਬੱਧ, ਸਮਾਜਿਕ ਯੁੱਗ)
+islamic-tbla	ਇਸਲਾਮੀ ਕੈਲੰਡਰ (ਸਾਰਨੀਬੱਧ, ਖਗੋਲੀ ਯੁੱਗ)
+islamic-umalqura	ਇਸਲਾਮੀ ਕੈਲੰਡਰ (ਅਮ ਅਲ-ਕੁਰਾ)
+iso8601	(ISO-8601) ਕੈਲੰਡਰ
+japanese	ਜਪਾਨੀ ਕੈਲੰਡਰ
+persian	ਫ਼ਾਰਸੀ ਕੈਲੰਡਰ
+roc	ਮਿੰਗੂਓ ਕੈਲੰਡਰ
+era	ਸੰਮਤ
+year	ਸਾਲ
+quarter	ਤਿਮਾਹੀ
+month	ਮਹੀਨਾ
+weekOfYear	ਹਫ਼ਤਾ
+weekday	ਹਫ਼ਤੇ ਦਾ ਦਿਨ
+day	ਦਿਨ
+dayPeriod	AM/PM
+hour	ਘੰਟਾ	ਘੰਟਾ	ਘੰ
+minute	ਮਿੰਟ
+second	ਸਕਿੰਟ
+timeZoneName	ਇਲਾਕਾਈ ਵੇਲਾ
+@pl
+buddhist	kalendarz buddyjski
+chinese	kalendarz chiński
+coptic	kalendarz koptyjski
+dangi	kalendarz koreański
+ethioaa	kalendarz etiopski Amete Alem
+ethiopic	kalendarz etiopski
+gregory	kalendarz gregoriański
+hebrew	kalendarz hebrajski
+indian	narodowy kalendarz hinduski
+islamic-civil	kalendarz muzułmański (metoda obliczeniowa)
+islamic-tbla	kalendarz islamski (metoda obliczeniowa, epoka astronomiczna)
+islamic-umalqura	kalendarz muzułmański (Umm al-Kura)
+iso8601	kalendarz ISO-8601
+japanese	kalendarz japoński
+persian	kalendarz perski
+roc	kalendarz Republiki Chińskiej
+era	era
+year	rok	r.
+quarter	kwartał	kw.
+month	miesiąc	mies.	mc
+weekOfYear	tydzień	tydz.
+weekday	dzień tygodnia	dzień tyg.	dz. tyg.
+day	dzień	dz.	d.
+dayPeriod	rano / po południu / wieczorem	rano / po południu / wieczorem	rano / po poł. / wiecz.
+hour	godzina	godz.	g.
+minute	minuta	min
+second	sekunda	sek.	s
+timeZoneName	strefa czasowa	str. czasowa	str. czas.
+@ps
+buddhist	بودايي جنتري
+chinese	د چين جنتري
+coptic	کاپټیک کیلنډر
+dangi	ډانګي جنتري
+ethioaa	د ایتوپیک امیټ ایلم تقویم
+ethiopic	ایتوپيک جنتري
+gregory	ګريګورين جنتري
+hebrew	جورجویان جنتري
+islamic-civil	اسلامي جنتري (جدولي، مدني عصر)
+islamic-tbla	اسلامي جنتري (جدولي، ستورپوهنيز عصر)
+islamic-umalqura	اسلامي کلیزه (ام القری)
+iso8601	ISO-8601 جنتري
+japanese	جاپاني جنتري
+persian	فارسي جنتري
+roc	منگوو جنتري
+era	دور
+year	کال
+quarter	څلورمه برخه
+month	مياشت
+weekOfYear	اونۍ
+weekday	د اونۍ ورځ
+day	ورځ
+dayPeriod	ورځ شېبه
+hour	ساعت
+minute	دقيقه
+second	ثانيه
+timeZoneName	وخت سيمه
+@pt
+buddhist	Calendário Budista
+chinese	Calendário Chinês
+coptic	Calendário Copta
+dangi	Calendário Dangi
+ethioaa	Calendário Amete Alem Etíope
+ethiopic	Calendário Etíope
+gregory	Calendário Gregoriano
+hebrew	Calendário Hebraico
+indian	Calendário Nacional Indiano
+islamic-civil	Calendário Hegírico (tabular, época civil)
+islamic-umalqura	Calendário Hegírico (Umm al‑Qura)
+iso8601	Calendário ISO-8601
+japanese	Calendário Japonês
+persian	Calendário Persa
+roc	Calendário da República da China
+era	era
+year	ano
+quarter	trimestre	trim.
+month	mês
+weekOfYear	semana	sem.
+weekday	dia da semana	dia da sem.
+day	dia
+dayPeriod	AM/PM
+hour	hora	h
+minute	minuto	min.	min
+second	segundo	seg.
+timeZoneName	fuso horário	fuso
+@qu
+buddhist	Budista Intiwatana
+chinese	Chino Intiwatana
+coptic	Copto Intiwatana
+dangi	Dangi Intiwatana
+ethioaa	Etíope Amete Alem Intiwatana
+ethiopic	Etiope Intiwatana
+gregory	Gregoriano Intiwatana
+hebrew	Hebreo Intiwatana
+islamic-civil	Hijri Intiwatana (tabular, epoca civil)
+islamic-umalqura	Hijri Intiwatana (Umm al-Qura)
+iso8601	ISO-8601 Intiwatana
+japanese	Japones Intiwatana
+persian	Persa Intiwatana
+roc	Minguo Intiwatana
+era	Era
+year	wata
+quarter	trimestral nisqa
+month	killa
+weekOfYear	simana
+weekday	simanamanta punchaw
+day	punchaw
+dayPeriod	a. m. / p. m.
+hour	ura
+minute	minutu
+second	segundu
+timeZoneName	ura pachapi
+@rm
+buddhist	chalender budistic
+chinese	chalender chinais
+coptic	chalender coptic
+dangi	chalender dangi
+ethioaa	chalender etiopic amete alem
+ethiopic	chalender etiopic
+gregory	chalender gregorian
+hebrew	chalender ebraic
+indian	chalender naziunal indic
+islamic-civil	chalender hijri (tabellar, epoca civila)
+islamic-umalqura	chalender hijri (Umm al-Qura)
+iso8601	chalender gregorian (cun l’onn al cumenzament)
+japanese	chalender giapunais
+persian	chalender persian
+roc	chalender minguo
+era	èra
+year	onn	onn	o.
+quarter	quartal	quart.	Q
+month	mais	mais	m.
+weekOfYear	emna	emna	e.
+weekday	di da l’emna
+day	di	di	d
+dayPeriod	AM/PM
+hour	ura	h
+minute	minuta	min
+second	secunda	s
+timeZoneName	zona d’urari	zona d’urari	zona
+@ro
+buddhist	calendar budist
+chinese	calendar chinezesc
+coptic	calendar copt
+dangi	calendar dangi
+ethioaa	calendar etiopian amete alem
+ethiopic	calendar etiopian
+gregory	calendar gregorian
+hebrew	calendar ebraic
+indian	calendar național indian
+islamic-civil	calendarul hegirei (tabular, civil)
+islamic-umalqura	calendarul hegirei (Umm al-Qura)
+iso8601	calendar ISO-8601
+japanese	calendar japonez
+persian	calendar persan
+roc	calendarul Republicii Chineze
+era	eră
+year	an
+quarter	trimestru	trim.
+month	lună
+weekOfYear	săptămână	săpt.
+weekday	ziua din săptămână	ziua din săpt.
+day	zi
+dayPeriod	a.m./p.m.
+hour	oră	h
+minute	minut	min.	m
+second	secundă	sec.	s
+timeZoneName	fus orar	fus
+@ru
+buddhist	буддийский календарь
+chinese	китайский календарь
+coptic	коптский календарь
+dangi	календарь данги
+ethioaa	эфиопский календарь амете-алем
+ethiopic	эфиопский календарь
+gregory	григорианский календарь
+hebrew	еврейский календарь
+indian	Национальный календарь Индии
+islamic-civil	гражданский календарь хиджры (табличный)
+islamic-tbla	исламский календарь (табличный, астрономическая эпоха)
+islamic-umalqura	календарь хиджры (Умм аль-Кура)
+iso8601	григорианский (сначала год)
+japanese	японский календарь
+persian	персидский календарь
+roc	календарь Миньго
+era	эра
+year	год	г.
+quarter	квартал	кв.
+month	месяц	мес.
+weekOfYear	неделя	нед.
+weekday	день недели	дн. недели	дн. нед.
+day	день	дн.
+dayPeriod	AM/PM
+hour	час	ч
+minute	минута	мин.	мин
+second	секунда	сек.	с
+timeZoneName	часовой пояс	час. пояс
+@sa
+gregory	ग्रेगोरियन पञ्चाङ्ग
+era	युग
+year	वर्ष:	वर्ष:	वर्ष
+quarter	त्रेमासिक
+month	मास:	मास
+weekOfYear	सप्ताह:	सप्ताह
+weekday	सप्ताहस्य दिनं
+day	वासर:	वासर:	दिनम्
+dayPeriod	पूर्वाह्न/अपराह्न
+hour	होरा
+minute	निमेष
+second	क्षण	पल
+timeZoneName	समय मण्डल
+@sah
+buddhist	Буудда халандаара
+chinese	Кытай халандаара
+hebrew	Дьэбириэй халандаара
+japanese	Дьоппуон халандаара
+era	Ээрэ
+year	Сыл
+quarter	Чиэппэр	чпр.
+month	Ый
+weekOfYear	Нэдиэлэ
+weekday	Нэдиэлэ күнэ
+day	Күн
+dayPeriod	ЭИ/ЭК
+hour	Чаас
+minute	Мүнүүтэ
+second	Сөкүүндэ
+timeZoneName	Кэм балаһата
+@sat
+gregory	ᱜᱨᱮᱜᱚᱨᱤᱭᱟᱱ ᱠᱟᱞᱮᱱᱰᱟᱨ
+era	ᱡᱩᱜᱽ	ᱡᱩ	ᱡ
+year	ᱥᱮᱨᱢᱟ/ᱵᱚᱪᱷᱚᱞᱨ	ᱥᱮᱨᱢᱟ
+quarter	ᱯᱮᱪᱟᱸᱫᱚ
+month	ᱪᱟᱸᱫᱚ
+weekOfYear	ᱦᱟᱯᱛᱟ/ᱮᱢᱦᱟ
+weekday	ᱦᱟᱯᱛᱟ ᱨᱮᱭᱟᱜ ᱢᱟᱦᱟ
+day	ᱢᱟᱦᱟ
+dayPeriod	ᱥᱮᱛᱟᱜ/ᱟᱹᱭᱩᱵ
+hour	ᱴᱟᱲᱟᱝ
+minute	ᱴᱤᱯᱤᱡ
+second	ᱴᱤᱨᱤᱡ
+timeZoneName	ᱴᱚᱴᱷᱟ
+@sc
+buddhist	calendàriu buddhista
+chinese	calendàriu tzinesu
+coptic	calendàriu coptu
+dangi	calendàriu dangi
+ethioaa	calendàriu etìope Amete Alem
+ethiopic	calendàriu etìope
+gregory	calendàriu gregorianu
+hebrew	calendàriu ebràicu
+indian	calendàriu natzionale indianu
+islamic-civil	calendàriu egirianu (tabulare, època tzivile)
+islamic-tbla	calendàriu islàmicu (tabulare, època astronòmica)
+islamic-umalqura	calendàriu egirianu (Umm al-Qura)
+iso8601	calendàriu ISO-8601
+japanese	calendàriu giaponesu
+persian	calendàriu persianu
+roc	calendàriu minguo
+era	era
+year	annu
+quarter	trimestre	trim.
+month	mese
+weekOfYear	chida	ch.
+weekday	die de sa chida	die de sa ch.
+day	die
+dayPeriod	AM/PM
+hour	ora
+minute	minutu	min.
+second	segundu	seg.
+timeZoneName	fusu oràriu	fusu
+@scn
+buddhist	Calannariu buddista
+chinese	Calannariu cinisi
+coptic	Calannariu coptu
+dangi	Calannariu dangi
+ethioaa	Calannariu etìupi Amete-Alem
+ethiopic	Calannariu etìupi
+gregory	Calannariu grigurianu
+hebrew	Calannariu ebbràicu
+islamic-civil	Calannariu slàmicu civili
+islamic-umalqura	Calannariu slàmicu Umm Al-Qura
+iso8601	Calannariu grigurianu (prima l’annu)
+japanese	Calannariu giappunisi
+persian	Calannariu pirsianu
+roc	Calannariu minguo
+era	èbbica	èbb.	èbb
+year	annu	a.
+quarter	trimestri	tri.	tri
+month	misi	m.
+weekOfYear	simana	smn.
+weekday	jornu dâ simana	j. dâ smn.
+day	jornu	j.
+dayPeriod	AM/PM
+hour	ura	u.
+minute	minutu	min.
+second	sicunnu	sic.
+timeZoneName	fusu urariu	fusu
+@sd
+buddhist	ٻڌ ڌرم جو ڪئلينڊر
+chinese	چيني ڪئلينڊر
+coptic	ڪاپٽڪ ڪئلينڊر
+dangi	دانگي ڪئلينڊر
+ethioaa	ايٿوپڪ اميٽي عليم ڪئلينڊر
+ethiopic	ايٿوپيائي ڪئلينڊر
+gregory	جارجيائي ڪئلينڊر
+hebrew	عبراني ڪئلينڊر
+indian	هندوستاني قومي ڪئلينڊر
+islamic-civil	هجري ڪئلينڊر (ٽيبل وارو، شهري دور)
+islamic-tbla	هجري ڪئلينڊر (ٽيبلر، فلڪياتي دور)
+islamic-umalqura	هجري ڪئلينڊر (اُم القرا)
+iso8601	ISO-8601 ڪئلينڊر
+japanese	جاپاني ڪئلينڊر
+persian	فارسي ڪئلينڊر
+roc	منگوو ڪئلينڊر
+era	دور
+year	سال
+quarter	ٽي ماهي
+month	مهينو
+weekOfYear	هفتو
+weekday	هفتي جو ڏينهن
+day	ڏينهن
+dayPeriod	صبح/شام	صبح، منجهند/منجهند، شام
+hour	ڪلاڪ
+minute	منٽ
+second	سيڪنڊ
+timeZoneName	ٽائيم زون
+@shn
+buddhist	ပၵ်းယဵမ်ႈဝၼ်း ၸၢဝ်းပုတ်ႉထ
+chinese	ပၵ်းယဵမ်ႈဝၼ်းၶႄႇ
+coptic	ပၵ်းယဵမ်ႈဝၼ်း ၶွပ်ႉတိၵ်ႉ
+dangi	ပၵ်းယဵမ်ႈဝၼ်း တႅင်းၵီႇ
+ethioaa	ပၵ်းယဵမ်ႈဝၼ်း ဢမိတ်ႉဢလႅမ်း ဢီႇတီႇယူဝ်းပီးယႃး
+ethiopic	ပၵ်းယဵမ်ႈဝၼ်း ဢီႇတီႇယူဝ်းပီးယႃး
+gregory	ပၵ်းယဵမ်ႈဝၼ်း ၵရႅၵ်ႉၵူဝ်ႇရီႇယၼ်ႇ
+hebrew	ပပ်ႉယဵမ်ႈဝၼ်း ႁီးပရူး
+indian	ပၵ်းယဵမ်ႈဝၼ်းၸိူဝ်ႉၸၢတ်ႈဢိၼ်းတီးယႃး
+islamic-civil	ပပ်ႉယဵမ်ႈဝၼ်းႁိၸရိ (လွၵ်းသဵၼ်ႈ၊ ပၢၼ်ၵူၼ်းမိူင်း)
+islamic-tbla	ပၵ်းယဵမ်ႈဝၼ်းႁိၸရိ (လွၵ်းသဵၼ်ႈ၊ ပၢၼ်ပၢႆးလႅင်လၢဝ်)
+islamic-umalqura	ပၵ်းယဵမ်ႈဝၼ်းႁိၸရိ (ဢုမ်ဢႄလ်ၵူးရႃႇ)
+iso8601	ပၵ်းယဵမ်ႈဝၼ်း ၵရႅၵ်ႉၵူဝ်ႇရီႇယၼ်ႇ (ပီဢွၼ်တၢင်းသုတ်း)
+japanese	ပၵ်းယဵမ်ႈဝၼ်းၵျႃႇပၢၼ်ႇ
+persian	ပၵ်းယဵမ်ႈဝၼ်းပႃႇသျႃး
+roc	ပၵ်းယဵမ်ႈဝၼ်းမိင်းၵူႈ
+era	ပၢၼ်
+year	ပီ
+quarter	သၢမ်လိူၼ်ႁွပ်ႈ
+month	လိူၼ်
+weekOfYear	ဝူင်ႈ
+weekday	ဝၼ်းၶွင်ဝူင်ႈ
+day	ဝၼ်း
+dayPeriod	ၶၢဝ်းယၢမ်းဝၼ်း
+hour	မူင်း
+minute	မိၼိတ်ႉ
+second	သႅၵ်ႉၵၢၼ်ႉ
+timeZoneName	ၸူၼ်ႇၶၢဝ်းယၢမ်း	ၸူၼ်ႇ
+@si
+buddhist	බෞද්ධ දින දසුන
+chinese	චීන දින දසුන
+coptic	කොප්ටික් දින දසුන
+dangi	ඩැන්ගී දින දසුන
+ethioaa	ඉතියෝපියානු ඇමෙට් ඇලෙම් දින දසුන
+ethiopic	ඉතියෝපියානු දින දසුන
+gregory	ග්‍රෙගරියානු දින දසුන
+hebrew	හීබෲ දින දසුන
+islamic-civil	හිජ්රි දින දසුන (වගුව, සිවිල් වීර කාව්‍යය)
+islamic-umalqura	හිජ්රි දින දසුන (උම් අල් කුරා)
+iso8601	අයිඑස්ඕ-8601 දින දසුන
+japanese	ජපන් දින දසුන
+persian	පර්සියානු දින දසුන
+roc	මින්ගා දින දසුන
+era	යුගය
+year	වර්ෂය	වර්.
+quarter	කාර්තුව	කාර්.
+month	මාසය	මාස.
+weekOfYear	සතිය	සති.
+weekday	සතියේ දිනය
+day	දිනය
+dayPeriod	පෙ.ව/ප.ව
+hour	පැය
+minute	විනාඩිය	විනා.
+second	තත්පරය	තත්.
+timeZoneName	වේලා කලාපය	කලාපය
+@sk
+buddhist	budhistický kalendár
+chinese	čínsky kalendár
+coptic	koptský kalendár
+dangi	kórejský kalendár
+ethioaa	etiópsky kalendár Amete Alem
+ethiopic	etiópsky kalendár
+gregory	gregoriánsky kalendár
+hebrew	židovský kalendár
+indian	Indický národný kalendár
+islamic-civil	kalendár podľa hidžry (občiansky)
+islamic-umalqura	kalendár podľa hidžry (Umm al-Qura)
+iso8601	kalendár ISO 8601
+japanese	japonský kalendár
+persian	perzský kalendár
+roc	čínsky republikánsky kalendár
+era	letopočet	letop.
+year	rok	r.
+quarter	štvrťrok	Q
+month	mesiac	mes.
+weekOfYear	týždeň	týž.
+weekday	deň týždňa	deň týž.
+day	deň	d.
+dayPeriod	AM/PM
+hour	hodina	h
+minute	minúta	min
+second	sekunda	s
+timeZoneName	časové pásmo	pásmo
+@sl
+buddhist	budistični koledar
+chinese	kitajski koledar
+coptic	koptski koledar
+dangi	stari korejski koledar
+ethioaa	etiopsko ametsko alemski koledar
+ethiopic	etiopski koledar
+gregory	gregorijanski koledar
+hebrew	hebrejski koledar
+indian	indijanski koledar
+islamic-civil	islamski civilni koledar
+islamic-tbla	islamski koledar (tabelarni, astronomska epoha)
+islamic-umalqura	islamski koledar Umm al-Qura
+iso8601	koledar ISO-8601
+japanese	japonski koledar
+persian	perzijski koledar
+roc	koledar Minguo
+era	doba
+year	leto
+quarter	četrtletje	četrtl.	četr.
+month	mesec	mes.
+weekOfYear	teden	ted.
+weekday	dan v tednu
+day	dan
+dayPeriod	dop/pop
+hour	ura	ura	h
+minute	minuta	min.	min
+second	sekunda	sek.	s
+timeZoneName	časovni pas
+@so
+buddhist	Habeentiriska Buudhist
+chinese	Habeetiriska Shiinaha
+coptic	Habeentiriska Koptiga
+dangi	Habeetiriska Dangi
+ethioaa	Taariikhda Itoobiya ee Amete Alem
+ethiopic	Habeentiriska Itoobiya
+gregory	Habeetiriska Geregoriyaan
+hebrew	Habeentiriska yuhuudda
+indian	Habeentiris Qarameedka Hindiya
+islamic-civil	Taariikhda Islaamiga (shax ahaan, waayo madaniyeed)
+islamic-tbla	Taariikhda Islaamiga (shax ahaan, waayo xiddigeed)
+islamic-umalqura	Taariikhda Islaamiga(Umm al-Qura)
+iso8601	Habeentiriska ISO-8601
+japanese	Habeentiriska jabbaanka
+persian	Habeentiriska Baarshiyaanka
+roc	Habeentiriska Minguwo
+era	saman
+year	sannad	snd
+quarter	rubuc	rbc
+month	Bil	Bil	bil
+weekOfYear	Toddobaad	tdbd
+weekday	maalinta toddobaadka	maalinta tdbdka
+day	maalin	mln
+dayPeriod	GH/GD
+hour	Saacad	scd
+minute	daqiiqad	dqqd
+second	ilbiriqsi	ilbrqsi
+timeZoneName	wakhtiga aagga	aagga	Aagga
+@sq
+buddhist	kalendar budist
+chinese	kalendar kinez
+coptic	kalendar koptik
+dangi	kalendar dangi
+ethioaa	kalendar etiopik amete-alem
+ethiopic	kalendari etiopik
+gregory	kalendar gregorian
+hebrew	kalendar hebraik
+indian	Kalendari Kombëtar Indian
+islamic-civil	kalendar islam (tabelor, epoka civile)
+islamic-tbla	kalendar islam (tabelor, epoka astronomike)
+islamic-umalqura	kalendar islam (um al-qura)
+iso8601	kalendar ISO-8601
+japanese	kalendar japonez
+persian	kalendar persian
+roc	kalendar minguo
+era	erë
+year	vit
+quarter	tremujor	tmj.
+month	muaj
+weekOfYear	javë
+weekday	ditë e javës
+day	ditë
+dayPeriod	paradite/pasdite
+hour	orë
+minute	minutë	min
+second	sekondë	sek
+timeZoneName	brezi orar
+@sr
+buddhist	будистички календар
+chinese	кинески календар
+coptic	коптски календар
+dangi	данги календар
+ethioaa	етиопски амет алем календар
+ethiopic	етиопски календар
+gregory	грегоријански календар
+hebrew	хебрејски календар
+indian	Индијски национални календар
+islamic-civil	исламски цивилни календар
+islamic-tbla	исламски астрономски календар
+islamic-umalqura	исламски календар (Umm al-Qura)
+iso8601	ISO-8601 календар
+japanese	јапански календар
+persian	персијски календар
+roc	календар Републике Кине
+era	ера
+year	година	год.	г.
+quarter	квартал	кв.
+month	месец	мес.
+weekOfYear	недеља	нед.
+weekday	дан у недељи
+day	дан	д.
+dayPeriod	AM/PM	пре подне/по подне
+hour	сат	ч.
+minute	минут	мин.
+second	секунд	сек.	с
+timeZoneName	временска зона
+@su
+gregory	Kalénder Grégorian
+era	éra
+year	taun
+quarter	triwulan	tri.
+month	sasih	sa.
+weekOfYear	minggu	mgg.
+weekday	dinten dina saminggu
+day	dinten
+dayPeriod	AM/PM
+hour	jam	j.
+minute	menit	mnt.
+second	detik	dtk.
+timeZoneName	zona waktu
+@sv
+buddhist	buddistisk kalender
+chinese	kinesisk kalender
+coptic	koptisk kalender
+dangi	koreansk kalender
+ethioaa	etiopisk amete-alem-kalender
+ethiopic	etiopisk kalender
+gregory	gregoriansk kalender
+hebrew	hebreisk kalender
+indian	indisk kalender
+islamic-civil	islamisk civil kalender
+islamic-tbla	islamisk kalender, astronomisk
+islamic-umalqura	islamisk kalender, Umm al-Qura
+iso8601	ISO 8601-kalender
+japanese	japansk kalender
+persian	persisk kalender
+roc	kinesiska republikens kalender
+era	era
+year	år
+quarter	kvartal	kv.
+month	månad	mån	m
+weekOfYear	vecka	v.	v
+weekday	veckodag	veckod.	vd
+day	dag	d.	d
+dayPeriod	fm/em
+hour	timme	tim	h
+minute	minut	min	m
+second	sekund	sek	s
+timeZoneName	tidszon
+@syr
+buddhist	ܣܘܪܓܕܐ ܒܘܕܗܝܝܐ
+chinese	ܣܘܪܓܕܐ ܨܝܢܝܐ
+coptic	ܣܘܪܓܕܐ ܐܓܒܛܝܐ
+dangi	ܣܘܪܓܕܐ ܕܢܓܝ
+ethiopic	ܣܘܪܓܕܐ ܟܘܫܝܐ
+gregory	ܣܘܪܓܕܐ ܓܪܝܓܘܪܝܐ
+hebrew	ܣܘܪܓܕܐ ܝܗܘܕܝܐ
+indian	ܣܘܪܓܕܐ ܐܘܡܬܢܝܐ ܗܢܕܘܝܐ
+islamic-civil	ܣܘܪܓܕܐ ܡܫܠܡܢܐ ܡܕܝܢܝܐ
+iso8601	ܣܘܪܓܕܐ ISO-8601
+japanese	ܣܘܪܓܕܐ ܝܦܢܝܐ
+persian	ܣܘܪܓܕܐ ܦܪܣܝܐ
+roc	ܣܘܪܓܕܐ ܡܝܢܓܘ
+era	ܕܪܐ
+year	ܫܢܬܐ	܏ܫܢ
+quarter	ܪܘܒܥܐ ܕܫܢܬܐ	ܪܒܘܥ ܏ܫܢ
+month	ܝܪܚܐ	܏ܝܪܚ
+weekOfYear	ܫܒܘܥܐ	܏ܫܒܘ
+weekday	ܝܘܡܐ ܕܫܒܘܥܐ	ܝܘܡܐ ܕܫܒܐ
+day	ܝܘܡܐ	܏ܝܘܡ
+dayPeriod	ܩܕܡ ܛܗܪܐ/ܒܬܪ ܛܗܪܐ	܏ܩܛ‌/܏ܒܛ‌
+hour	ܫܥܬܐ	܏ܫܥ
+minute	ܩܛܝܢܬܐ	܏ܩܛܝܢ
+second	ܪܦܦܐ	܏ܪܦ
+timeZoneName	ܦܢܝܬܐ ܕܙܒܢܐ
+@ta
+buddhist	புத்த நாள்காட்டி
+chinese	சீன நாள்காட்டி
+coptic	காப்டிக் நாள்காட்டி
+dangi	டேங்கி நாள்காட்டி
+ethioaa	எத்தியோபிக் அமேதே ஆலெம் நாள்காட்டி
+ethiopic	எத்தியோப்பிய நாள்காட்டி
+gregory	கிரிகோரியன் நாள்காட்டி
+hebrew	ஹீப்ரு நாள்காட்டி
+indian	இந்திய தேசிய நாள்காட்டி
+islamic-civil	இஸ்லாமிய சிவில் நாள்காட்டி
+islamic-tbla	இஸ்லாமிய வானியல் நாள்காட்டி
+islamic-umalqura	இஸ்லாமிய நாள்காட்டி (உம்-அல்-குரா)
+iso8601	கிரிகோரிய நாள்காட்டி
+japanese	ஜப்பானிய நாள்காட்டி
+persian	பாரசீக நாள்காட்டி
+roc	மின்கோ நாள்காட்டி
+era	காலம்
+year	ஆண்டு	ஆண்டு	ஆ.
+quarter	காலாண்டு	கா.
+month	மாதம்	மாத.	மா.
+weekOfYear	வாரம்	வாரம்	வா.
+weekday	வாரத்தின் நாள்	வார. நாள்
+day	நாள்	நாள்	நா.
+dayPeriod	AM/PM
+hour	மணிநேரம்	ம.
+minute	நிமிடம்	நிமி.
+second	விநாடி	வி.
+timeZoneName	நேர மண்டலம்	மண்டலம்
+@te
+buddhist	బుద్ధుల క్యాలెండర్‌
+chinese	చైనీస్ క్యాలెండర్
+coptic	కాప్టిక్ క్యాలెండర్
+dangi	దాంగీ క్యాలెండర్
+ethioaa	ఇథియోపియన్ అమెటె ఆలెమ్ క్యాలెండర్
+ethiopic	ఇథియోపియన్ క్యాలెండర్
+gregory	గ్రేగోరియన్ క్యాలెండర్
+hebrew	హీబ్రూ క్యాలెండర్
+indian	భారతదేశ జాతీయ క్యాలెండర్
+islamic-civil	ఇస్లామిక్-సివిల్ క్యాలెండర్
+islamic-tbla	ఇస్లామిక్ క్యాలెండర్
+islamic-umalqura	ఇస్లామిక్ క్యాలెండర్ (ఉమ్ అల్-ఖురా)
+iso8601	ISO-8601 క్యాలెండర్
+japanese	జపనీస్ క్యాలెండర్
+persian	పర్షియన్ క్యాలెండర్
+roc	మింగ్యూ క్యాలెండర్
+era	యుగం
+year	సంవత్సరం	సం.
+quarter	త్రైమాసికం	త్రై.
+month	నెల	నెల	నె
+weekOfYear	వారము	వా
+weekday	వారంలో రోజు
+day	రోజు
+dayPeriod	AM/PM
+hour	గంట	గం.	గం
+minute	నిమిషము	నిమి.
+second	సెకను	సెక.
+timeZoneName	సమయ మండలి
+@tg
+gregory	Тақвими грегорианӣ
+islamic-civil	Тақвими ҳиҷрӣ (ҷадвал, давраи шаҳрвандӣ)
+islamic-tbla	Тақвими ҳиҷрӣ (ҷадвал, давраи ситорашиносӣ)
+iso8601	Тақвими ISO-8601
+era	мабдаи таърих
+year	сол	с.
+quarter	чоряк	чр.
+month	моҳ	м.
+weekOfYear	ҳафта	ҳ.
+weekday	рӯзи ҳафта	рӯзи ҳ.
+day	рӯз
+dayPeriod	субҳ/бегоҳ
+hour	соат	ст.
+minute	дақиқа	дақ.
+second	сония	сон.
+timeZoneName	минтақаи вақт
+@th
+buddhist	ปฏิทินพุทธ
+chinese	ปฏิทินจีน
+coptic	ปฏิทินคอปติก
+dangi	ปฏิทินเกาหลี
+ethioaa	ปฏิทินปีโลกเอธิโอเปีย
+ethiopic	ปฏิทินเอธิโอเปีย
+gregory	ปฏิทินเกรกอเรียน
+hebrew	ปฏิทินฮิบรู
+indian	ปฏิทินแห่งชาติอินเดีย
+islamic-civil	ปฏิทินอิสลามซีวิล
+islamic-umalqura	ปฏิทินอิสลาม (อุมม์อัลกุรา)
+iso8601	ปฏิทิน ISO-8601
+japanese	ปฏิทินญี่ปุ่น
+persian	ปฏิทินเปอร์เชีย
+roc	ปฏิทินไต้หวัน
+era	สมัย
+year	ปี
+quarter	ไตรมาส
+month	เดือน
+weekOfYear	สัปดาห์
+weekday	วันของสัปดาห์
+day	วัน
+dayPeriod	ช่วงวัน
+hour	ชั่วโมง	ชม.
+minute	นาที
+second	วินาที	วิ
+timeZoneName	เขตเวลา	โซน	เขตเวลา
+@ti
+buddhist	ናይ ቡድሃ ዓውደ ኣዋርሕ
+chinese	ናይ ቻይናዊ ዓውደ ኣዋርሕ
+coptic	ናይ ቅብጣዊ ዓውደ ኣዋርሕ
+dangi	ናይ ዳንጊ ዓውደ ኣዋርሕ
+ethioaa	ግእዝ ኣመተ ኣለም ዓውደ ኣዋርሕ
+ethiopic	ናይ ግእዝ ዓውደ ኣዋርሕ
+gregory	ጎርጎርዮሳዊ ዓውደ ኣዋርሕ
+hebrew	ናይ እብራይስጢ ዓውደ ኣዋርሕ
+islamic-civil	ናይ ሂጅሪ ዓውደ ኣዋርሕ (ሰንጠረዥ፣ ሲቪላዊ ዘመን)
+islamic-tbla	ናይ ሂጅሪ ዓውደ ኣዋርሕ (ሰንጠረዥ፣ ስነ-ፍልጠታዊ ዘመን)
+islamic-umalqura	ናይ ሂጅሪ ዓውደ ኣዋርሕ (ኡም ኣል-ቁራ)
+iso8601	ISO-8601 ዓውደ ኣዋርሕ
+japanese	ናይ ጃፓናዊ ዓውደ ኣዋርሕ
+persian	ናይ ፋርስ ዓውደ ኣዋርሕ
+roc	ናይ ሪፓብሊክ ቻይና ዓውደ ኣዋርሕ
+era	ዘመን
+year	ዓመት
+quarter	ርብዒ
+month	ወርሒ
+weekOfYear	ሰሙን
+weekday	መዓልቲ ናይ ሰሙን	መዓልቲ ናይ ሰሙን	መዓልቲ ናይ ሰ.
+day	መዓልቲ
+dayPeriod	ኤ.ኤም/ፒ.ኤም
+hour	ሰዓት
+minute	ደቒቕ	ደቒቕ	ደቒ.
+second	ሴኮንድ
+timeZoneName	ዞባ ግዜ	ዞባ
+@tk
+buddhist	Buddist senenamasy
+chinese	Hytaý senenamasy
+coptic	Kopt senenamasy
+dangi	Dangi senenamasy
+ethioaa	Efiopiýa Amete Alem senenamasy
+ethiopic	Efiop senenamasy
+gregory	Grigorian senenamasy
+hebrew	Ýewreý senenamasy
+islamic-civil	Hijri-kamary senenamasy (tablisaly, raýat eýýamy)
+islamic-tbla	Hijri-kamary senenamasy (tablisaly, astronomik eýýam)
+islamic-umalqura	Hijri-kamary senenamasy (Umm al-Kura)
+iso8601	ISO-8601 senenamasy
+japanese	Ýapon senenamasy
+persian	Pars senenamasy
+roc	Minguo senenamasy
+era	era
+year	ýyl	ý.
+quarter	çärýek	çär.
+month	aý
+weekOfYear	hepde	hep.
+weekday	hepdäniň güni	hep. güni
+day	gün
+dayPeriod	günortadan öň/günortadan soň	GÖ/GS
+hour	sagat	sag.
+minute	minut	min.
+second	sekunt	sek.
+timeZoneName	sagat guşaklygy	guşaklyk
+@to
+buddhist	fakaputa
+chinese	fakasiaina
+coptic	fakakopitika
+dangi	fakataniki
+ethioaa	fakaʻītiōpia-ʻamete-ʻalemi
+ethiopic	fakaʻītiōpia
+gregory	fakakelekolia
+hebrew	fakahepelū
+indian	fakaʻinitia
+islamic-civil	fakamohameti-sivile
+islamic-umalqura	fakamohameti-ʻumalakula
+iso8601	faka-iso8601
+japanese	fakasiapani
+persian	fakapēsia
+roc	fakalepupelika siaina
+era	kuonga
+year	taʻu	t.	t
+quarter	kuata	kt.	kt
+month	māhina	mh.	mh
+weekOfYear	uike	ui.	ui
+weekday	ʻaho ʻo e uike	ʻaho ʻoe uike
+day	ʻaho	ʻa.	ʻa
+dayPeriod	HH/EA
+hour	houa	h.	h
+minute	miniti	m.	m
+second	sekoni	s.	s
+timeZoneName	taimi fakavahe
+@tr
+buddhist	Budist Takvimi
+chinese	Çin Takvimi
+coptic	Kıpti Takvim
+dangi	Dangi Takvimi
+ethioaa	Etiyopik Amete Alem Takvimi
+ethiopic	Etiyopik Takvim
+gregory	Miladi Takvim
+hebrew	İbrani Takvimi
+indian	Ulusal Hint Takvimi
+islamic-civil	Hicri Takvim (16 Temmuz 622)
+islamic-tbla	Hicri Takvim (15 Temmuz 622)
+islamic-umalqura	Hicri Takvim (Ümmü-l Kurra Takvimi)
+iso8601	ISO-8601 Takvimi
+japanese	Japon Takvimi
+persian	İran Takvimi
+roc	Çin Cumhuriyeti Takvimi
+era	çağ
+year	yıl
+quarter	çeyrek	çyr.
+month	ay
+weekOfYear	hafta	hf.
+weekday	haftanın günü
+day	gün
+dayPeriod	ÖÖ/ÖS
+hour	saat	sa.
+minute	dakika	dk.
+second	saniye	sn.
+timeZoneName	saat dilimi	dilim
+@tt
+gregory	григориан ел исәбе
+iso8601	ISO-8601 календаре
+era	эра
+year	ел
+quarter	квартал	кв.
+month	ай
+weekOfYear	атна
+weekday	атна көне
+day	көн
+dayPeriod	AM/PM
+hour	сәгать	сәг.
+minute	минут	мин.
+second	секунд	с.
+timeZoneName	вакыт өлкәсе
+@tyv
+gregory	Григориан Календарь
+iso8601	Календарь ISO-8601
+era	эра
+year	чыл	ч.
+quarter	квартал	кв.
+month	ай
+weekOfYear	чедилик	чед.
+weekday	чедилик хүнү
+day	хүн	х.
+dayPeriod	AM/PM
+hour	шак	ш.
+minute	минута	мин.	мин
+second	секунда	сек.	с
+timeZoneName	шак куржаа
+@ug
+buddhist	بۇددا يىلنامەسى
+chinese	دېھقانلار يىلنامەسى
+coptic	كوپتىك يىلنامەسى
+dangi	دانگى يىلنامەسى
+ethioaa	ئېفىيوپىيە ئامېتې ئالېم يىلنامەسى
+ethiopic	ئېفىيوپىيە يىلنامەسى
+gregory	مىلادىيە يىلنامەسى
+hebrew	يەھۇدى يىلنامەسى
+indian	ھىندىستان دۆلەت يىلنامەسى
+iso8601	ISO-8601 يىلنامەسى
+japanese	ياپونىيە يىلنامەسى
+persian	پارىس يىلنامەسى
+roc	مىنگو يىلنامەسى
+era	مىلادىيە
+year	يىل
+quarter	Quarter
+month	ئاي
+weekOfYear	ھەپتە
+weekday	ھەپتە كۈنلىرى
+day	كۈن
+dayPeriod	چۈشتىن بۇرۇن/چۈشتىن كېيىن
+hour	سائەت
+minute	مىنۇت
+second	سېكۇنت
+timeZoneName	ۋاقىت رايونى
+@uk
+buddhist	буддійський календар
+chinese	китайський календар
+coptic	коптський календар
+dangi	корейський календар
+ethioaa	ефіопський амете алем календар
+ethiopic	ефіопський календар
+gregory	григоріанський календар
+hebrew	єврейський календар
+indian	індійський світський календар
+islamic-civil	календар Хіджра, світський
+islamic-tbla	ісламський астрономічний календар
+islamic-umalqura	календар Хіджра (Умм аль-Кура)
+iso8601	календар ISO-8601
+japanese	японський календар
+persian	перський календар
+roc	календар Китайської Республіки
+era	ера	е.	е
+year	рік	р.	р
+quarter	квартал	кв.	кв
+month	місяць	міс.	м
+weekOfYear	тиждень	тиж.	т
+weekday	день тижня	д. тижня	д. тиж.
+day	день	д.	д
+dayPeriod	дп/пп
+hour	година	год.	год
+minute	хвилина	хв.	хв
+second	секунда	с
+timeZoneName	часовий пояс	час. пояс	час. п.
+@ur
+buddhist	بودھ کلینڈر
+chinese	چینی کیلنڈر
+coptic	کاپٹک کیلنڈر
+dangi	ڈانگی کیلنڈر
+ethioaa	ایتھوپک امیٹ الیم کیلنڈر
+ethiopic	ایتھوپیائی کیلنڈر
+gregory	گریگورین کیلنڈر
+hebrew	عبرانی کیلنڈر
+indian	بھارتی قومی کیلنڈر
+islamic-civil	اسلامی شہری کیلنڈر (ٹیبیولر، مدنی دور)
+islamic-tbla	ہجری کیلنڈر (لوحی، ایسٹرونومیکل ایپوک)
+islamic-umalqura	ہجری کیلنڈر (ام القریٰ)
+iso8601	ISO-8601 کیلنڈر
+japanese	جاپانی کیلنڈر
+persian	فارسی کیلنڈر
+roc	منگوو کیلنڈر
+era	عہد
+year	سال
+quarter	سہ ماہی
+month	مہینہ	ماہ
+weekOfYear	ہفتہ
+weekday	ہفتے کا دن
+day	دن
+dayPeriod	قبل دوپہر/بعد دوپہر
+hour	گھنٹہ
+minute	منٹ
+second	سیکنڈ
+timeZoneName	منطقۂ وقت
+@uz
+buddhist	buddizm taqvimi
+chinese	xitoy taqvimi
+coptic	qibtiy taqvim
+dangi	dangi taqvimi
+ethioaa	Amete Alem habash taqvimi
+ethiopic	habash taqvimi
+gregory	grigorian taqvimi
+hebrew	yahudiy taqvimi
+islamic-civil	jadvalli hijriy taqvim
+islamic-tbla	jadvalli hijriy taqvim (astronomik davr)
+islamic-umalqura	hijriy taqvim (Ummul Quro)
+iso8601	ISO-8601 taqvimi
+japanese	yapon taqvimi
+persian	fors taqvimi
+roc	mingo taqvimi
+era	era
+year	yil
+quarter	chorak	ch
+month	oy
+weekOfYear	hafta
+weekday	hafta kuni
+day	kun
+dayPeriod	TO/TK
+hour	soat
+minute	daqiqa	daq.
+second	soniya	son.
+timeZoneName	vaqt mintaqasi
+@vec
+buddhist	lunaro budista
+chinese	lunaro sineze
+coptic	lunaro còptego
+dangi	lunaro dangi
+ethioaa	lunaro etiòpego (amete alem)
+ethiopic	lunaro etiòpego
+gregory	lunaro gregorian
+hebrew	lunaro ebràego
+islamic-civil	lunaro izlàmego (tabular)
+islamic-umalqura	lunaro izlàmego (Umm al-Qura)
+iso8601	lunaro ISO-8601
+japanese	lunaro japoneze
+persian	lunaro persian
+roc	lunaro mìnguo
+era	era
+year	ano
+quarter	trimestre	trim
+month	meze
+weekOfYear	setemana	set
+weekday	dì de la setemana	dì/set
+day	dì	dì	d
+dayPeriod	AM/PM
+hour	ora	ora	o
+minute	menuto	men	m
+second	segondo	seg	s
+timeZoneName	fuzorario
+@vi
+buddhist	Lịch Phật Giáo
+chinese	Lịch Trung Quốc
+coptic	Lịch Copts
+dangi	Lịch Dangi
+ethioaa	Lịch Ethiopic Amete Alem
+ethiopic	Lịch Ethiopia
+gregory	Lịch Gregory
+hebrew	Lịch Do Thái
+indian	Lịch Quốc gia Ấn Độ
+islamic-civil	Lịch Hồi Giáo (dạng bảng, kỷ nguyên dân sự)
+islamic-umalqura	Lịch Hồi Giáo (Umm al-Qura)
+iso8601	Lịch ISO-8601
+japanese	Lịch Nhật Bản
+persian	Lịch Ba Tư
+roc	Lịch Trung Hoa Dân Quốc
+era	thời đại
+year	Năm
+quarter	Quý
+month	Tháng
+weekOfYear	Tuần
+weekday	ngày trong tuần
+day	Ngày
+dayPeriod	SA/CH
+hour	Giờ
+minute	Phút
+second	Giây
+timeZoneName	Múi giờ
+@wo
+gregory	Arminaatu Gregoriyee
+iso8601	ISO-8601 Calendar
+era	jamono
+year	at	at.
+quarter	ñeenti-weer	ñw.
+month	weer	we.
+weekOfYear	ayu-bis	ayu-b.
+weekday	bisu ayu-bis
+day	fan
+dayPeriod	Sub/Ngo
+hour	waxt	wxt.
+minute	simili	sim.
+second	saa	saa.
+timeZoneName	goxu waxtu	goxu	gox
+@xh
+gregory	Ngokwekhalenda KaGregorian
+iso8601	Ikhalenda kaGregorian
+era	ixesha leminyaka
+year	unyaka	uny.	uny
+quarter	ikota	kot.	kot
+month	inyanga	iny.	nya
+weekOfYear	iveki	ive.	vek
+weekday	usuku lweveki
+day	usuku
+dayPeriod	Kusasa/Emva kwemini
+hour	iyure	yur.	yur
+minute	umzuzu	umz.	umz
+second	umzuzwana	zuzwa.	mzuzwa.
+timeZoneName	ingingqi yexesha
+@xnr
+buddhist	बौद्ध पंचांग
+chinese	चीनी पंचांग
+dangi	दांगी कैलेंडर
+ethiopic	इथियोपिक कैलेंडर
+gregory	ग्रेगोरियन कैलेंडर
+hebrew	हिब्रू पंचांग
+indian	भारतीय रास्टरिया कैलेंडर
+islamic-civil	इस्लामी नागरिक पंचांग
+iso8601	आईएसओ-8601 कैलेंडर
+japanese	जापानी पंचांग
+persian	फ़ारसी कैलेंडर
+roc	चीनी गणतंत्र पंचांग
+era	युग
+year	साल
+quarter	तिन मीन्ने	तिन मीन्ने	तरमाही
+month	मीन्ना
+weekOfYear	हफ्ता
+weekday	हफ्ते दा ध्याड़ा
+day	ध्याड़ा	ध्याड़ा	दिन
+dayPeriod	भ्यागा/संजा	भ्/सं
+hour	घंटा	घं॰
+minute	मिंट	मि॰
+second	सकिंट	स॰
+timeZoneName	टैम लाका	लाका
+@yo
+buddhist	Kàlẹ́ńdà Buddhist
+chinese	Kàlẹ́ńdà ti Ṣáìnà
+coptic	Èdè Kopti
+dangi	Kàlẹ́ńdà dangi
+ethioaa	Èdè Kalenda Alem Amete tio Etiopia
+ethiopic	Kàlẹ́ńdà Ẹtíópíìkì
+gregory	Kàlẹ́ńdà Gregory
+hebrew	Kàlẹ́ńdà Hébérù
+islamic-civil	Kàlẹ́ńdà ti Musulumi
+islamic-umalqura	Kàlẹ́ńdà Musulumi
+iso8601	Kàlẹ́ńdà ISO-8601
+japanese	Kàlẹ́ńdà ti Jàpánù
+persian	Kàlẹ́ńdà Pásíànù
+roc	Kàlẹ́ńdà Minguo
+era	sáà	sáà	Sáà
+year	Ọdún
+quarter	Ìdá mẹ́rin
+month	Osù	Osù	Oṣù
+weekOfYear	Ọ̀sẹ̀
+weekday	Ọjọ́ tó wà láàárín ọ̀sẹ̀	ọjọ́ inú ọṣẹ̀.
+day	Ọjọ́
+dayPeriod	Àárọ̀/ọ̀sán
+hour	Wákàtí
+minute	Ìsẹ́jú
+second	Ìsẹ́jú Ààyá
+timeZoneName	Agbègbè àkókò	Agbègbè
+@yrl
+buddhist	Akayupawa Budasuera
+chinese	Akayupawa Xinawara
+coptic	Akayupawa Kupitiku
+dangi	Akayupawa Dãgi
+ethioaa	Akayupawa Amete Alem Etiupiwara
+ethiopic	Akayupawa Etíupi
+gregory	Akayupawa Greguriuwara
+hebrew	Akayupawa Yudeu
+indian	Akayupawa Tetãmapawa Ĩdiawara
+iso8601	Akayupawa ISSO-8601
+japanese	Akayupawa Nipõwara
+persian	Akayupawa Persiyawara
+roc	Akayupawa Xina Repúbirikawara
+era	era
+year	akayú
+quarter	musapíri-yasí	mu-y.
+month	yasí
+weekOfYear	sẽmãna	sẽm.
+weekday	ara sẽmãna suí	ara s. suí	ara s.s.
+day	ara
+dayPeriod	AM/PM
+hour	hura	h
+minute	minutu	min.
+second	segũdu	seg.
+timeZoneName	eimã hura suí	eimã
+@yue
+buddhist	佛曆
+chinese	農曆
+coptic	科普特曆
+dangi	檀紀曆
+ethioaa	埃塞俄比亞阿美德阿萊姆曆
+ethiopic	埃塞俄比亞曆
+gregory	公曆
+hebrew	希伯來曆
+indian	印度國曆
+islamic-civil	伊斯蘭民用曆 (表格式)
+islamic-umalqura	伊斯蘭曆 (烏姆庫拉)
+iso8601	公曆 (元年)
+japanese	日本曆
+persian	波斯曆
+roc	民國曆
+era	年代
+year	年
+quarter	季
+month	月
+weekOfYear	週
+weekday	週天
+day	日
+dayPeriod	上午/下午
+hour	小時
+minute	分鐘
+second	秒
+timeZoneName	時區
+@zh
+buddhist	佛历
+chinese	农历
+coptic	科普特历
+dangi	檀纪历
+ethioaa	埃塞俄比亚阿米特阿莱姆日历
+ethiopic	埃塞俄比亚历
+gregory	公历
+hebrew	希伯来历
+indian	印度国定历
+islamic-civil	表格式伊斯兰历（民用纪元）
+islamic-tbla	表格式伊斯兰历（天文纪元）
+islamic-umalqura	伊斯兰历（乌姆库拉）
+iso8601	国际标准历法
+japanese	和历
+persian	波斯历
+roc	民国纪年
+era	纪元
+year	年
+quarter	季度	季
+month	月
+weekOfYear	周
+weekday	星期
+day	日
+dayPeriod	上午/下午
+hour	小时
+minute	分钟	分
+second	秒
+timeZoneName	时区
+@zu
+buddhist	ikhalenda lesi-Buddhist
+chinese	Ikhalenda lesi-Chinese
+coptic	i-Coptic Calender
+dangi	Ikhalenda lesi-Dangi
+ethioaa	i-Ethiopic Amete Alem Calender
+ethiopic	Ikhalenda lesi-Ethiopic
+gregory	ikhalenda lesi-Gregorian
+hebrew	Ikhalenda lesi-Hebrew
+indian	i-Indian National Calender
+islamic-civil	Ikhalenda lesiHijri (tabular, civil epoch)
+islamic-umalqura	Ikhalenda lesiHijri (Umm al-Qura))
+iso8601	Ikhalenda le-ISO-8601
+japanese	Ikhalenda lesi-Japanese
+persian	Ikhalenda lesi-Persian
+roc	Ikhalenda lesi-Minguo
+era	Isikhathi
+year	Unyaka
+quarter	Ikota
+month	Inyanga
+weekOfYear	Iviki
+weekday	Usuku evikini
+day	Usuku
+dayPeriod	AM/PM
+hour	Ihora
+minute	Iminithi
+second	Isekhondi
+timeZoneName	Isikhathi sendawo
+@zh-Hant
+buddhist	佛曆
+chinese	農曆
+coptic	科普特曆
+dangi	檀紀曆
+ethioaa	衣索比亞曆 (Amete Alem)
+ethiopic	衣索比亞曆
+gregory	公曆
+hebrew	希伯來曆
+indian	印度國曆
+islamic-civil	伊斯蘭民用曆
+islamic-tbla	伊斯蘭天文曆
+islamic-umalqura	伊斯蘭曆（烏姆庫拉）
+iso8601	ISO 8601 國際曆法
+japanese	和曆
+persian	波斯曆
+roc	國曆
+era	紀元
+year	年
+quarter	季度
+month	月
+weekOfYear	週
+weekday	星期
+day	日
+dayPeriod	時段
+hour	小時	時
+minute	分鐘	分
+second	秒
+timeZoneName	時區

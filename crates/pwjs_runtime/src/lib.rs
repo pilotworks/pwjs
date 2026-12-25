@@ -27,6 +27,11 @@ mod globals;
 mod host;
 mod ic;
 mod interpreter;
+#[cfg(feature = "intl")]
+mod intl;
+#[cfg(not(feature = "intl"))]
+#[path = "no_intl.rs"]
+mod intl;
 mod iterator_helpers;
 mod iterators;
 pub mod jit;
@@ -38,6 +43,7 @@ mod number_format;
 mod numbers;
 mod object;
 mod operators;
+mod options;
 mod promises;
 mod property;
 mod proxies;

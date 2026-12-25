@@ -20,11 +20,13 @@ use temporal::{
     PlainYearMonth, Sign, TimeZone, TinyAsciiStr, ZonedDateTime,
 };
 
+pub(crate) use self::convert::to_duration;
 use self::convert::*;
 use crate::builtins::{Builtin, Result, arg};
 use crate::cells::JsString;
 use crate::error::ErrorKind;
 use crate::object::{NativeFunction, Object, ObjectKind};
+use crate::options::*;
 use crate::property::Attributes;
 use crate::value::Value;
 use crate::vm::{Proto, Vm};
@@ -623,12 +625,22 @@ macro_rules! conversion {
     };
 }
 
-/// Implements `toJSON` and `toLocaleString`.
+/// Implements `toJSON`.
 macro_rules! plain_text {
     ($class:ty) => {
         |vm, this, _| {
             this_value::<$class>(vm, this)?;
             <$class>::to_text(vm, this, Value::UNDEFINED)
+        }
+    };
+}
+
+/// Implements `toLocaleString`.
+macro_rules! locale_text {
+    ($class:ty) => {
+        |vm, this, args| {
+            this_value::<$class>(vm, this)?;
+            crate::intl::temporal_text(vm, this, args)
         }
     };
 }
@@ -676,7 +688,10 @@ const DURATION: Members = Members {
         }),
         ("subtract", 1, plain_arithmetic!(Duration, subtract)),
         ("toJSON", 0, plain_text!(Duration)),
-        ("toLocaleString", 0, plain_text!(Duration)),
+        ("toLocaleString", 0, |vm, this, args| {
+            let duration = this_value::<Duration>(vm, this)?;
+            crate::intl::duration_text(vm, &duration, args)
+        }),
         ("toString", 0, to_string!(Duration)),
         ("total", 1, |vm, this, args| {
             let duration = this_value::<Duration>(vm, this)?;
@@ -746,7 +761,7 @@ const INSTANT: Members = Members {
         ("since", 1, difference!(Instant, since)),
         ("subtract", 1, plain_arithmetic!(Instant, subtract)),
         ("toJSON", 0, plain_text!(Instant)),
-        ("toLocaleString", 0, plain_text!(Instant)),
+        ("toLocaleString", 0, locale_text!(Instant)),
         ("toString", 0, to_string!(Instant)),
         ("toZonedDateTimeISO", 1, |vm, this, args| {
             let instant = this_value::<Instant>(vm, this)?;
@@ -798,7 +813,7 @@ const PLAIN_DATE: Members = Members {
         ("since", 1, difference!(PlainDate, since)),
         ("subtract", 1, arithmetic!(PlainDate, subtract)),
         ("toJSON", 0, plain_text!(PlainDate)),
-        ("toLocaleString", 0, plain_text!(PlainDate)),
+        ("toLocaleString", 0, locale_text!(PlainDate)),
         ("toPlainDateTime", 0, |vm, this, args| {
             let date = this_value::<PlainDate>(vm, this)?;
             let time = to_optional_time(vm, arg(args, 0))?;
@@ -887,7 +902,7 @@ const PLAIN_DATE_TIME: Members = Members {
         ("since", 1, difference!(PlainDateTime, since)),
         ("subtract", 1, arithmetic!(PlainDateTime, subtract)),
         ("toJSON", 0, plain_text!(PlainDateTime)),
-        ("toLocaleString", 0, plain_text!(PlainDateTime)),
+        ("toLocaleString", 0, locale_text!(PlainDateTime)),
         ("toPlainDate", 0, conversion!(PlainDateTime, to_plain_date)),
         ("toPlainTime", 0, conversion!(PlainDateTime, to_plain_time)),
         ("toString", 0, to_string!(PlainDateTime)),
@@ -951,7 +966,7 @@ const PLAIN_MONTH_DAY: Members = Members {
     methods: &[
         ("equals", 1, equals::<PlainMonthDay>),
         ("toJSON", 0, plain_text!(PlainMonthDay)),
-        ("toLocaleString", 0, plain_text!(PlainMonthDay)),
+        ("toLocaleString", 0, locale_text!(PlainMonthDay)),
         ("toPlainDate", 1, |vm, this, args| {
             let value = this_value::<PlainMonthDay>(vm, this)?;
             let fields = other_fields(vm, arg(args, 0), value.calendar(), "year")?;
@@ -992,7 +1007,7 @@ const PLAIN_TIME: Members = Members {
         ("since", 1, difference!(PlainTime, since)),
         ("subtract", 1, plain_arithmetic!(PlainTime, subtract)),
         ("toJSON", 0, plain_text!(PlainTime)),
-        ("toLocaleString", 0, plain_text!(PlainTime)),
+        ("toLocaleString", 0, locale_text!(PlainTime)),
         ("toString", 0, to_string!(PlainTime)),
         ("until", 1, difference!(PlainTime, until)),
         ("with", 1, |vm, this, args| {
@@ -1031,7 +1046,7 @@ const PLAIN_YEAR_MONTH: Members = Members {
         ("since", 1, difference!(PlainYearMonth, since)),
         ("subtract", 1, arithmetic!(PlainYearMonth, subtract)),
         ("toJSON", 0, plain_text!(PlainYearMonth)),
-        ("toLocaleString", 0, plain_text!(PlainYearMonth)),
+        ("toLocaleString", 0, locale_text!(PlainYearMonth)),
         ("toPlainDate", 1, |vm, this, args| {
             let value = this_value::<PlainYearMonth>(vm, this)?;
             let fields = other_fields(vm, arg(args, 0), value.calendar(), "day")?;
@@ -1110,7 +1125,7 @@ const ZONED_DATE_TIME: Members = Members {
         ("subtract", 1, arithmetic!(ZonedDateTime, subtract)),
         ("toInstant", 0, conversion!(ZonedDateTime, to_instant)),
         ("toJSON", 0, plain_text!(ZonedDateTime)),
-        ("toLocaleString", 0, plain_text!(ZonedDateTime)),
+        ("toLocaleString", 0, locale_text!(ZonedDateTime)),
         ("toPlainDate", 0, conversion!(ZonedDateTime, to_plain_date)),
         (
             "toPlainDateTime",
