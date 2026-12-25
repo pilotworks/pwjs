@@ -103,7 +103,7 @@ Compare before and after on the same machine. The numbers are the least processo
 
 ### M7
 
-Measured on 2026-12-25 on a Mac with 8 ARM64 cores that was busy with other programs, with 3 runs each. "Before" is commit `c9639d9`, "after" is `7642943`, and JSC is the one of macOS 27.2 with `JSC_useJIT=0`. "Before" and "after" come from separate runs. QuickJS was not installed.
+Measured on 2026-12-25 on a Mac with 8 ARM64 cores that was busy with other programs, with 3 runs each. "Before" is commit `c9639d9`, "after" is `7642943`, and JSC is the one of macOS 27.2 with `JSC_useJIT=0`. "Before" and "after" come from separate runs.
 
 | Program | Before | After | JSC without JIT |
 |---|---|---|---|
@@ -224,3 +224,25 @@ Measured on 2026-12-25 on the same machine, with 4 runs each. `before` is commit
 | strings | 23 | 22 | 20 | 18 | 1.05x | 1.13x | 1.29x |
 | tree | 37 | 37 | 71 | 26 | 1.00x | 0.52x | 1.42x |
 | geometric mean |  |  |  |  | 1.14x | 0.46x | 1.29x |
+
+### QuickJS
+
+Measured on 2026-12-25 on the same machine, with 4 runs each: QuickJS 2026-06-04 from Homebrew, and `now` is commit `042c775`, with and without `PWJS_JIT=0`. QuickJS has no JIT and needs far less memory and code, so `nojit` is the fair comparison.
+
+| Program | quickjs | nojit | now | jsc-nojit | nojit speed | now speed | jsc-nojit speed |
+|---|---|---|---|---|---|---|---|
+| allocation | 873 | 743 | 88 | 512 | 1.18x | 9.97x | 1.71x |
+| arrays | 75 | 90 | 18 | 67 | 0.83x | 4.07x | 1.13x |
+| closures | 39 | 51 | 32 | 53 | 0.76x | 1.21x | 0.73x |
+| fib | 84 | 166 | 47 | 107 | 0.51x | 1.78x | 0.78x |
+| garbage | 315 | 405 | 164 | 249 | 0.78x | 1.92x | 1.27x |
+| inlining | 736 | 754 | 30 | 622 | 0.98x | 24.80x | 1.18x |
+| nbody | 66 | 80 | 20 | 66 | 0.82x | 3.28x | 1.00x |
+| numeric | 244 | 295 | 49 | 239 | 0.83x | 4.96x | 1.02x |
+| polymorphic | 50 | 70 | 24 | 73 | 0.72x | 2.09x | 0.69x |
+| properties | 53 | 61 | 14 | 50 | 0.88x | 3.76x | 1.07x |
+| regexp | 22 | 41 | 37 | 19 | 0.55x | 0.60x | 1.16x |
+| sort | 38 | 71 | 67 | 48 | 0.53x | 0.56x | 0.79x |
+| strings | 21 | 40 | 30 | 28 | 0.53x | 0.70x | 0.75x |
+| tree | 110 | 110 | 55 | 108 | 1.00x | 1.99x | 1.02x |
+| geometric mean |  |  |  |  | 0.75x | 2.43x | 0.99x |
