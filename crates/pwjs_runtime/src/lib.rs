@@ -24,6 +24,7 @@ mod errors;
 mod evals;
 mod gc;
 mod globals;
+mod hash;
 mod host;
 mod ic;
 mod interpreter;

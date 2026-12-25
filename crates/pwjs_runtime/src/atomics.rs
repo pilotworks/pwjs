@@ -212,8 +212,13 @@ impl Vm {
             return;
         }
         let now = Instant::now();
-        let is_late = |waiter: &Waiter| waiter.deadline.is_some_and(|deadline| deadline <= now);
-        while let Some(next) = self.waiters.iter().position(is_late) {
+        loop {
+            // The one that has to wake up first, as more than one can be late.
+            let deadlines = self.waiters.iter().enumerate();
+            let deadlines = deadlines.filter_map(|(index, waiter)| Some((waiter.deadline?, index)));
+            let Some((_, next)) = deadlines.min().filter(|(deadline, _)| *deadline <= now) else {
+                break;
+            };
             let waiter = self.waiters.remove(next);
             self.wake(waiter, "timed-out");
         }

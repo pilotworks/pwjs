@@ -44,6 +44,7 @@ scripts! {
     temporal,
     proxy,
     regexp,
+    regexp_shortcuts,
     typed_arrays,
     using,
 }

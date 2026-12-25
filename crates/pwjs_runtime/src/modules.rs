@@ -8,7 +8,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use pwjs_bytecode::{CodeBlock, ModuleInfo, ModuleRequest, Op, compile_module};
@@ -22,6 +21,7 @@ use crate::code::Source;
 use crate::coroutines::Mode;
 use crate::error::{Error, ErrorKind, Throw};
 use crate::evals::Failure;
+use crate::hash::FastMap;
 use crate::object::{Function, Object, ObjectKind};
 use crate::operators::same_value;
 use crate::promises::Handler;
@@ -127,7 +127,7 @@ unsafe impl Trace for ImportBinding {
 pub(crate) struct Namespace {
     /// In order.
     names: Vec<PropertyKey>,
-    exports: HashMap<PropertyKey, Export>,
+    exports: FastMap<PropertyKey, Export>,
 }
 
 /// A variable of a module, or `None` for all of its exports.
@@ -428,7 +428,7 @@ impl Vm {
         let namespace = self.without_gc(|vm| {
             let mut namespace = Namespace {
                 names: Vec::new(),
-                exports: HashMap::new(),
+                exports: FastMap::default(),
             };
             for (name, export) in found {
                 let key = vm.key(&name);

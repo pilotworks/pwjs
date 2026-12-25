@@ -84,6 +84,10 @@ pub fn number_to_string(n: f64) -> String {
     if n == 0.0 {
         return "0".into();
     }
+    // These are exact, and need no search for the shortest digits.
+    if n.trunc() == n && n.abs() < 9e15 {
+        return (n as i64).to_string();
+    }
     if n.is_infinite() {
         return if n > 0.0 { "Infinity" } else { "-Infinity" }.into();
     }
@@ -246,6 +250,8 @@ impl Vm {
         } else if value.is_cell() {
             let primitive = self.to_primitive(value, Hint::String)?;
             return self.append_string(primitive, out);
+        } else if let Some(n) = value.as_i32() {
+            append_integer(n, out);
         } else if let Some(n) = value.as_f64() {
             out.extend(number_to_string(n).encode_utf16());
         } else {
@@ -254,6 +260,25 @@ impl Vm {
         }
         Ok(())
     }
+}
+
+/// Appends the digits without a string in between.
+fn append_integer(n: i32, out: &mut Vec<u16>) {
+    let mut digits = [0; 10];
+    let mut start = digits.len();
+    let mut rest = n.unsigned_abs();
+    loop {
+        start -= 1;
+        digits[start] = u16::from(b'0') + (rest % 10) as u16;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        out.push(u16::from(b'-'));
+    }
+    out.extend_from_slice(&digits[start..]);
 }
 
 #[cfg(test)]

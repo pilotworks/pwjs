@@ -2,7 +2,9 @@
 //!
 //! As in the spec, the methods work on anything with a `length`.
 
+use pwjs_bytecode::{Instruction, Op};
 use pwjs_gc::Gc;
+use pwjs_syntax::ast::Flow;
 
 use crate::builtins::{Builtin, Result, arg};
 use crate::convert::{f64_to_int32, to_boolean};
@@ -779,26 +781,73 @@ fn flat_map(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     Ok(Value::from_cell(array))
 }
 
+/// Returns the positions of `values` in the order of their strings.
+fn sorted_by_string(vm: &mut Vm, values: &RootedVec) -> Result<Vec<usize>> {
+    let mut units = Vec::new();
+    // Where each string ends.
+    let mut ends = vec![0];
+    for i in 0..values.len() {
+        vm.append_string(values.get(i), &mut units)?;
+        ends.push(units.len());
+    }
+    let text = |i: usize| &units[ends[i]..ends[i + 1]];
+    let mut order: Vec<usize> = (0..values.len()).collect();
+    order.sort_by(|a, b| text(*a).cmp(text(*b)));
+    Ok(order)
+}
+
+/// Whether a function is `(a, b) => a - b`, or the same the other way around. Returns `true` for
+/// the latter.
+fn subtracts(function: Value) -> Option<bool> {
+    let object = function.downcast::<Object>()?;
+    let code = object.as_function()?.code;
+    let sub = Instruction::decode(&code.words, 0)?;
+    let end = Instruction::decode(&code.words, sub.end)?;
+    let is_match = code.flow == Flow::Normal
+        && code.params == 2
+        && code.has_simple_params
+        && sub.op == Op::Sub
+        && end.op == Op::Return
+        && sub.narrow[0] == end.narrow[0];
+    match sub.narrow[1..] {
+        [0, 1] if is_match => Some(false),
+        [1, 0] if is_match => Some(true),
+        _ => None,
+    }
+}
+
+/// Sorts without calling a function, which nothing can tell if all values are numbers.
+fn sorted_by_number(values: &RootedVec, is_descending: bool) -> Option<Vec<usize>> {
+    let number = |value: &Value| value.as_f64().filter(|number| !number.is_nan());
+    let numbers: Option<Vec<f64>> = values.values().iter().map(number).collect();
+    let numbers = numbers?;
+    let mut order: Vec<usize> = (0..numbers.len()).collect();
+    // Both zeros are equal, as their difference is zero.
+    let compare = |a: &usize, b: &usize| numbers[*a].partial_cmp(&numbers[*b]);
+    order.sort_by(|a, b| {
+        let order = if is_descending {
+            compare(b, a)
+        } else {
+            compare(a, b)
+        };
+        order.expect("there is no NaN")
+    });
+    Some(order)
+}
+
 /// Returns the positions of `values` in sorted order. This is a stable merge
 /// sort, since the one in the standard library cannot stop when `compare`
 /// throws.
 pub(crate) fn sorted_order(vm: &mut Vm, values: &RootedVec, compare: Value) -> Result<Vec<usize>> {
-    let by_string = compare.is_undefined();
-    let strings = RootedVec::new(vm);
-    if by_string {
-        for i in 0..values.len() {
-            let mut units = Vec::new();
-            vm.append_string(values.get(i), &mut units)?;
-            strings.push(vm.new_string(units));
-        }
+    if compare.is_undefined() {
+        return sorted_by_string(vm, values);
+    }
+    if let Some(is_descending) = subtracts(compare)
+        && let Some(order) = sorted_by_number(values, is_descending)
+    {
+        return Ok(order);
     }
     let is_greater = |vm: &mut Vm, a: usize, b: usize| -> Result<bool> {
-        if by_string {
-            let units = |i| strings.get(i).downcast::<crate::cells::JsString>();
-            let (a, b) = (units(a), units(b));
-            let (a, b) = (a.expect("a string"), b.expect("a string"));
-            return Ok(a.units() > b.units());
-        }
         let args = [values.get(a), values.get(b)];
         let result = vm.call(compare, Value::UNDEFINED, &args)?;
         Ok(vm.to_number(result)? > 0.0)
@@ -811,6 +860,14 @@ pub(crate) fn sorted_order(vm: &mut Vm, values: &RootedVec, compare: Value) -> R
         merged.clear();
         for pair in order.chunks(width * 2) {
             let (mut left, mut right) = pair.split_at(width.min(pair.len()));
+            // Makes sorting what is in order already take one call for each value.
+            if width > 1
+                && let ([.., a], [b, ..]) = (left, right)
+                && !is_greater(vm, *a, *b)?
+            {
+                merged.extend_from_slice(pair);
+                continue;
+            }
             while let ([a, left_rest @ ..], [b, right_rest @ ..]) = (left, right) {
                 if is_greater(vm, *a, *b)? {
                     merged.push(*b);

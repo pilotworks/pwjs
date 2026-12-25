@@ -148,6 +148,7 @@ impl Vm {
         }
 
         let class = self.define_class("RegExp", 2, Box::new(constructor), prototype);
+        self.remember_regexp_methods(prototype);
         self.realm.regexp_class = Value::from_cell(class);
         self.define_methods(class, &[("escape", 1, escape)]);
         self.install_last_match(class);
@@ -155,6 +156,8 @@ impl Vm {
         self.define_getter(class, species, "get [Symbol.species]", |_, this, _| {
             Ok(this)
         });
+        let slot = self.own_property(class, species);
+        self.realm.regexp_species = slot.expect("just defined").value;
 
         let iterator = self.proto(Proto::RegExpStringIterator);
         self.set_prototype(iterator, Some(self.realm.iterator_prototype));
@@ -212,7 +215,97 @@ impl Vm {
         object.realm.set(self.realm.id);
         let (key, zero) = (self.names.last_index, Value::from_i32(0));
         self.define(object, key, zero, Attributes::WRITABLE);
+        let is_own = prototype == self.proto(Proto::RegExp);
+        if is_own && self.realm.regexp_structure.is_none() {
+            self.realm.regexp_structure = Some(object.structure.get());
+        }
         Ok(Value::from_cell(object))
+    }
+
+    /// Keeps what the prototype has at first, see [`Self::unchanged_regexp`].
+    fn remember_regexp_methods(&mut self, prototype: Gc<Object>) {
+        let mut keys = vec![self.names.exec, self.names.flags, self.names.constructor];
+        keys.extend(FLAGS.map(|(name, ..)| self.key_from_str(name)));
+        for key in keys {
+            let slot = self.own_property(prototype, key).expect("just defined");
+            self.realm.regexp_methods.push((key, slot.value));
+        }
+    }
+
+    /// Returns the program of a regular expression if no script can tell that the engine
+    /// takes a shortcut: neither the object nor `RegExp.prototype` has changed.
+    fn unchanged_regexp(&mut self, object: Gc<Object>) -> Option<Rc<RegExp>> {
+        let program = regexp_data(&object)?.program.borrow().clone();
+        if Some(object.structure.get()) != self.realm.regexp_structure || program.flags.sticky {
+            return None;
+        }
+        let prototype = self.proto(Proto::RegExp);
+        for index in 0..self.realm.regexp_methods.len() {
+            let (key, value) = self.realm.regexp_methods[index];
+            if self.own_property(prototype, key)?.value != value {
+                return None;
+            }
+        }
+        Some(program)
+    }
+
+    /// Whether `RegExp[Symbol.species]` is still `RegExp`.
+    fn has_own_species(&mut self) -> bool {
+        let class = self.realm.regexp_class.downcast::<Object>();
+        let class = class.expect("it is a function");
+        let slot = self.own_property(class, self.symbols.species);
+        slot.is_some_and(|slot| slot.value == self.realm.regexp_species)
+    }
+
+    /// Finds all matches, or only the first one without the flag `g`. Returns `None` if there
+    /// are groups with names, for which there is no shortcut.
+    fn all_matches(
+        &mut self,
+        program: &RegExp,
+        string: Gc<JsString>,
+    ) -> Result<Option<Vec<Match>>> {
+        let units = string.units();
+        let mut matches = Vec::new();
+        let mut start = 0;
+        while start <= units.len() {
+            self.check_interrupt()?;
+            let Some(found) = program.find(units, start) else {
+                break;
+            };
+            if found.named_groups().next().is_some() {
+                return Ok(None);
+            }
+            start = found.end();
+            if found.start() == found.end() {
+                start = advance(units, start as f64, program.flags.has_code_points()) as usize;
+            }
+            matches.push(found);
+            if !program.flags.global {
+                break;
+            }
+        }
+        Ok(Some(matches))
+    }
+
+    /// Does what the last call of `exec` would have done.
+    fn finish_matches(
+        &mut self,
+        object: Gc<Object>,
+        string: Gc<JsString>,
+        last: Option<&Match>,
+        is_global: bool,
+    ) -> Result<()> {
+        if is_global {
+            self.set_last_index(Value::from_cell(object), 0.0)?;
+        }
+        if let Some(found) = last {
+            self.realm.last_match = LastMatch::Of {
+                input: string,
+                text: string,
+                groups: found.groups().collect(),
+            };
+        }
+        Ok(())
     }
 
     /// Creates an object for a literal.
@@ -674,8 +767,23 @@ fn escape(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
 
 /// <https://tc39.es/ecma262/#sec-regexp.prototype-%symbol.match%>
 fn match_(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
-    check_object(vm, this)?;
+    let object = check_object(vm, this)?;
     let string = vm.to_js_string(arg(args, 0))?;
+    if let Some(program) = vm.unchanged_regexp(object)
+        && program.flags.global
+        && let Some(matches) = vm.all_matches(&program, string)?
+    {
+        vm.finish_matches(object, string, matches.last(), true)?;
+        if matches.is_empty() {
+            return Ok(Value::NULL);
+        }
+        let array = vm.new_array(0);
+        for found in &matches {
+            let text = vm.new_string(&string.units()[found.start()..found.end()]);
+            vm.append_element(array, Some(text))?;
+        }
+        return Ok(Value::from_cell(array));
+    }
     let flags = vm.flags_of(this)?;
     if !has_flag(flags, b'g') {
         return vm.regexp_exec(this, string);
@@ -748,7 +856,7 @@ fn iterator_next(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
 
 /// <https://tc39.es/ecma262/#sec-regexp.prototype-%symbol.replace%>
 fn replace(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
-    check_object(vm, this)?;
+    let object = check_object(vm, this)?;
     let string = vm.to_js_string(arg(args, 0))?;
     let replacement = arg(args, 1);
     let template = if is_callable(replacement) {
@@ -756,6 +864,12 @@ fn replace(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     } else {
         Some(vm.to_js_string(replacement)?)
     };
+    if let Some(program) = vm.unchanged_regexp(object)
+        && let Some(matches) = vm.all_matches(&program, string)?
+    {
+        vm.finish_matches(object, string, matches.last(), program.flags.global)?;
+        return replace_matches(vm, string, &matches, replacement, template);
+    }
     let flags = vm.flags_of(this)?;
     let is_global = has_flag(flags, b'g');
     if is_global {
@@ -845,6 +959,55 @@ fn replace(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     Ok(vm.new_string(out))
 }
 
+/// The second half of [`replace`], for matches that no script has seen.
+fn replace_matches(
+    vm: &mut Vm,
+    string: Gc<JsString>,
+    matches: &[Match],
+    replacement: Value,
+    template: Option<Gc<JsString>>,
+) -> Result {
+    let units = string.units();
+    let is_simple = |template: &Gc<JsString>| !template.units().contains(&u16::from(b'$'));
+    let mut out = Vec::with_capacity(units.len());
+    let mut end = 0;
+    for found in matches {
+        out.extend_from_slice(&units[end..found.start()]);
+        end = found.end();
+        if let Some(template) = template.filter(is_simple) {
+            out.extend_from_slice(template.units());
+            vm.check_string_length(out.len())?;
+            continue;
+        }
+        // The match, the groups, and the other arguments for a function.
+        let values = RootedVec::new(vm);
+        for range in found.groups() {
+            let value = range.map(|range| vm.new_string(&units[range]));
+            values.push(value.unwrap_or(Value::UNDEFINED));
+        }
+        if let Some(template) = template {
+            let values = values.values();
+            let found = strings::Match {
+                string: units,
+                matched: &units[found.start()..found.end()],
+                start: found.start(),
+                captures: &values[1..],
+                groups: None,
+            };
+            found.substitute(vm, template.units(), &mut out)?;
+        } else {
+            values.push(Value::from_f64(found.start() as f64));
+            values.push(Value::from_cell(string));
+            let value = vm.call(replacement, Value::UNDEFINED, &values.values())?;
+            vm.append_string(value, &mut out)?;
+        }
+        vm.check_string_length(out.len())?;
+    }
+    out.extend_from_slice(&units[end..]);
+    vm.check_string_length(out.len())?;
+    Ok(vm.new_string(out))
+}
+
 /// <https://tc39.es/ecma262/#sec-regexp.prototype-%symbol.search%>
 fn search(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     check_object(vm, this)?;
@@ -868,6 +1031,13 @@ fn search(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
 fn split(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let object = check_object(vm, this)?;
     let string = vm.to_js_string(arg(args, 0))?;
+    if arg(args, 1).is_undefined()
+        && !string.units().is_empty()
+        && let Some(program) = vm.unchanged_regexp(object)
+        && vm.has_own_species()
+    {
+        return split_unchanged(vm, &program, string);
+    }
     let class = vm.species_constructor(object, vm.realm.regexp_class)?;
     let flags = vm.flags_of(this)?;
     let mut new_flags = flags.units().to_vec();
@@ -931,6 +1101,49 @@ fn split(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let rest = vm.new_string(&units[start..]);
     push(vm, rest)?;
     Ok(result)
+}
+
+/// Does the same as [`split`] with a search, instead of a new object that tries one position
+/// after the other.
+fn split_unchanged(vm: &mut Vm, program: &RegExp, string: Gc<JsString>) -> Result {
+    let units = string.units();
+    let array = vm.new_array(0);
+    let (mut start, mut index) = (0, 0);
+    let mut last = None;
+    while index < units.len() {
+        vm.check_interrupt()?;
+        let Some(found) = program.find(units, index) else {
+            break;
+        };
+        if found.start() >= units.len() {
+            // The original does not look there.
+            break;
+        }
+        if found.end() == start {
+            index = advance(units, found.start() as f64, program.flags.has_code_points()) as usize;
+            last = Some(found);
+            continue;
+        }
+        let part = vm.new_string(&units[start..found.start()]);
+        vm.append_element(array, Some(part))?;
+        for range in found.groups().skip(1) {
+            let group = range.map(|range| vm.new_string(&units[range]));
+            vm.append_element(array, Some(group.unwrap_or(Value::UNDEFINED)))?;
+        }
+        start = found.end();
+        index = start;
+        last = Some(found);
+    }
+    let rest = vm.new_string(&units[start..]);
+    vm.append_element(array, Some(rest))?;
+    if let Some(found) = last {
+        vm.realm.last_match = LastMatch::Of {
+            input: string,
+            text: string,
+            groups: found.groups().collect(),
+        };
+    }
+    Ok(Value::from_cell(array))
 }
 
 // The old static properties

@@ -16,6 +16,7 @@ use pwjs_gc::{Gc, Heap, Trace, Tracer};
 use crate::builtins::Result;
 use crate::globals::Globals;
 use crate::object::{NativeFunction, Object, ObjectKind};
+use crate::property::PropertyKey;
 use crate::regexps::LastMatch;
 use crate::structure::Structure;
 use crate::value::Value;
@@ -47,6 +48,12 @@ pub(crate) struct Realm {
     pub promise_class: Value,
     /// `RegExp` itself.
     pub regexp_class: Value,
+    /// What `RegExp.prototype` had at first, as far as other methods use it.
+    pub regexp_methods: Vec<(PropertyKey, Value)>,
+    /// The accessor for `RegExp[Symbol.species]`.
+    pub regexp_species: Value,
+    /// The structure of regular expressions that nothing has changed.
+    pub regexp_structure: Option<Gc<Structure>>,
     /// The original `RegExp.prototype.exec`.
     pub regexp_exec: Value,
     /// `ArrayBuffer` and `SharedArrayBuffer` themselves.
@@ -127,6 +134,9 @@ impl Realm {
             string_iterator_prototype,
             promise_class: Value::UNDEFINED,
             regexp_class: Value::UNDEFINED,
+            regexp_methods: Vec::new(),
+            regexp_species: Value::UNDEFINED,
+            regexp_structure: None,
             regexp_exec: Value::UNDEFINED,
             buffer_classes: [Value::UNDEFINED; 2],
             typed_arrays: Vec::new(),
@@ -184,6 +194,9 @@ unsafe impl Trace for Realm {
             string_iterator_prototype,
             promise_class,
             regexp_class,
+            regexp_methods,
+            regexp_species,
+            regexp_structure,
             regexp_exec,
             buffer_classes,
             typed_arrays,
@@ -212,6 +225,11 @@ unsafe impl Trace for Realm {
             object.trace(tracer);
         }
         array_class.trace(tracer);
+        regexp_structure.trace(tracer);
+        for (key, value) in regexp_methods {
+            key.trace(tracer);
+            value.trace(tracer);
+        }
         legacy_symbol.trace(tracer);
         for value in [
             throw_type_error,
@@ -219,6 +237,7 @@ unsafe impl Trace for Realm {
             array_values,
             promise_class,
             regexp_class,
+            regexp_species,
             regexp_exec,
             self_hosted,
             eval_function,

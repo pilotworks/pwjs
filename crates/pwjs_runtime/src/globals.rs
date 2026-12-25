@@ -4,9 +4,8 @@
 //! Both are in one table. Code refers to a name by its index, so it does not
 //! have to look the name up each time.
 
-use std::collections::HashMap;
-
 use crate::error::ErrorKind;
+use crate::hash::FastMap;
 use crate::property::{Attributes, PropertyKey, Slot};
 use crate::value::Value;
 
@@ -27,7 +26,7 @@ pub(crate) struct Lexical {
 
 #[derive(Default)]
 pub(crate) struct Globals {
-    indices: HashMap<PropertyKey, u32>,
+    indices: FastMap<PropertyKey, u32>,
     globals: Vec<Global>,
     created: u64,
 }

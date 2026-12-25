@@ -122,6 +122,10 @@ fn waiting_without_blocking() {
         eval_later(source),
         "timed-out,not-equal,1timed-out,30timed-out"
     );
+    // Also if both are late already.
+    let busy = format!("{source} const start = Date.now(); while (Date.now() < start + 40) ;");
+    let expected = "timed-out,not-equal,1timed-out,30timed-out";
+    assert_eq!(eval_later(&busy), expected);
 }
 
 #[test]

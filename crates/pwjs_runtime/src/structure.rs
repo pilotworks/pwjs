@@ -9,10 +9,10 @@
 //! dictionary, that changes in place.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 use pwjs_gc::{Gc, Trace, Tracer};
 
+use crate::hash::FastMap;
 use crate::object::Object;
 use crate::property::{Attributes, PropertyKey};
 use crate::vm::Vm;
@@ -30,12 +30,12 @@ pub(crate) struct Structure {
     /// Built when needed. A new structure takes the table of its parent, since
     /// objects usually move on and leave the parent unused.
     table: RefCell<Option<Table>>,
-    transitions: RefCell<HashMap<(PropertyKey, Attributes), Gc<Structure>>>,
+    transitions: RefCell<FastMap<(PropertyKey, Attributes), Gc<Structure>>>,
 }
 
 #[derive(Default, Clone)]
 struct Table {
-    slots: HashMap<PropertyKey, u32>,
+    slots: FastMap<PropertyKey, u32>,
     /// By slot, which is also the order they were added in. `None` for deleted
     /// ones.
     entries: Vec<Option<(PropertyKey, Attributes)>>,
