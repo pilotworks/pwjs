@@ -3,24 +3,31 @@
 //! Machine code runs in the frame that the interpreter created, and keeps nothing anywhere
 //! else between two instructions. Where it cannot go on, it returns the position of the
 //! instruction, and the interpreter runs that one. Afterwards the interpreter enters the
-//! machine code again if it can. So only the interpreter calls functions, throws, allocates
-//! and runs the GC.
+//! machine code again if it can.
 //!
-//! The functions in [`Helpers`] do what is too long for machine code. They must not run JS,
-//! throw, or allocate cells. Most return `empty` or 0 if the interpreter has to do it.
+//! A call puts a frame on the stack like the interpreter does, and then jumps to the code of
+//! the other function. So calls do not use the native stack, and machine code never returns
+//! to code that called it, only to the interpreter.
+//!
+//! The functions in [`Helpers`] do what is too long for machine code. Most of them do not run
+//! JS, throw or allocate, and return `empty` or 0 if the interpreter has to do it.
 
 use std::any::Any;
 use std::mem::offset_of;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use pwjs_gc::Gc;
 
 use crate::cells::Environment;
+use crate::code::{Code, JitState};
 use crate::convert::to_boolean;
+use crate::error::Throw;
 use crate::ic::PropertyIc;
-use crate::object::Object;
+use crate::object::{Object, ObjectKind};
 use crate::operators::strict_equals;
 use crate::property::Attributes;
 use crate::slots::Slots;
+use crate::stack::{Call, Frame, ReturnTo};
 use crate::value::Value;
 use crate::vm::Vm;
 
@@ -38,6 +45,7 @@ pub struct Request<'a> {
     /// one for its position, and leaves the instruction to the interpreter at 0.
     pub loop_counters: usize,
     pub helpers: &'static Helpers,
+    pub strict: bool,
 }
 
 pub struct CompiledCode {
@@ -50,8 +58,12 @@ pub struct CompiledCode {
 }
 
 /// Runs from an address in the machine code on. Returns the position in the bytecode where
-/// the interpreter has to go on.
+/// the interpreter has to go on, in the function that is the top of the stack then. That can
+/// be another one, as machine code calls functions and returns from them by itself.
 pub type Enter = unsafe extern "C" fn(registers: *mut u64, start: usize, vm: *mut Vm) -> u64;
+
+/// Returned instead of a position if there is an exception to handle. The frame knows where.
+pub const THROWN: u32 = u32::MAX;
 
 /// Both functions return `None` if they cannot do it.
 #[derive(Clone, Copy)]
@@ -114,7 +126,52 @@ pub struct OptimizedLoop {
     pub enter: usize,
 }
 
+/// What a call leads to.
+#[repr(C)]
+pub struct CallResult {
+    /// The code to jump to, or one of the constants below.
+    pub address: usize,
+    /// The registers of the new frame, or the result.
+    pub value: u64,
+}
+
+impl CallResult {
+    /// The interpreter has to do it.
+    pub const EXIT: usize = 0;
+    /// The function has returned already.
+    pub const DONE: usize = 1;
+    pub const THROWN: usize = 2;
+
+    const fn new(address: usize) -> Self {
+        Self { address, value: 0 }
+    }
+}
+
+/// How the arguments of a call are laid out, in the upper half of the count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u64)]
+pub enum CallKind {
+    Function = 0,
+    /// `this` comes first.
+    Method = 1,
+    /// For `new`.
+    Construct = 2,
+}
+
 pub struct Helpers {
+    /// Where the VM has the end of its stack and the current frame.
+    pub vm_stack_top: usize,
+    pub vm_top_frame: usize,
+    /// Where a code cell has the address of its entries, or 0.
+    pub code_entries: usize,
+    /// Gets the callee, the first register with arguments, their count and [`CallKind`], the
+    /// positions of this and the next instruction, and the register for the result.
+    pub call: unsafe extern "C" fn(*mut Vm, *mut u64, Value, u64, u64, u64, u64) -> CallResult,
+    /// These allocate, and so can run the GC.
+    pub new_object: unsafe extern "C" fn(*mut Vm) -> Value,
+    pub define_named: unsafe extern "C" fn(*mut Vm, *mut u64, u64, u64, u64),
+    pub new_environment: unsafe extern "C" fn(*mut Vm, Value, u64) -> Value,
+    pub outer_environment: extern "C" fn(Value) -> Value,
     /// The start of the values, in an object and in an environment. Both begin with it.
     pub object_slots: usize,
     /// The write barrier: machine code must only change a slot if this byte is not 0.
@@ -132,7 +189,7 @@ pub struct Helpers {
     pub get_element: extern "C" fn(Value, Value) -> Value,
     pub set_element: extern "C" fn(Value, Value, Value) -> u64,
     pub get_named: unsafe extern "C" fn(Value, *const PropertyIc, *const Vm) -> Value,
-    pub set_named: unsafe extern "C" fn(Value, *const PropertyIc, Value) -> u64,
+    pub set_named: unsafe extern "C" fn(Value, *const PropertyIc, Value, *mut Vm) -> u64,
     pub get_outer: extern "C" fn(Value, u64, u64) -> Value,
     pub set_outer: extern "C" fn(Value, u64, u64, Value),
     pub set_global: unsafe extern "C" fn(*mut Vm, u64, Value) -> u64,
@@ -140,6 +197,14 @@ pub struct Helpers {
 }
 
 pub(crate) static HELPERS: Helpers = Helpers {
+    vm_stack_top: offset_of!(Vm, stack_top),
+    vm_top_frame: offset_of!(Vm, top_frame),
+    code_entries: Gc::<Code>::VALUE_OFFSET + offset_of!(Code, jit) + offset_of!(JitState, entries),
+    call,
+    new_object,
+    define_named,
+    new_environment,
+    outer_environment,
     object_slots: Gc::<Object>::VALUE_OFFSET + offset_of!(Object, slots),
     object_dirty: Gc::<Object>::VALUE_OFFSET + offset_of!(Object, slots) + Slots::DIRTY,
     environment_dirty: Gc::<Environment>::VALUE_OFFSET
@@ -203,14 +268,169 @@ unsafe extern "C" fn get_named(base: Value, ic: *const PropertyIc, vm: *const Vm
 
 /// # Safety
 ///
-/// `ic` must be valid.
-unsafe extern "C" fn set_named(base: Value, ic: *const PropertyIc, value: Value) -> u64 {
-    // SAFETY: as the caller promises.
-    let ic = unsafe { &*ic };
+/// Both pointers must be valid.
+unsafe extern "C" fn set_named(
+    base: Value,
+    ic: *const PropertyIc,
+    value: Value,
+    vm: *mut Vm,
+) -> u64 {
+    // SAFETY: as in `get_named`.
+    let (ic, vm) = unsafe { (&*ic, &mut *vm) };
     let object = base.downcast::<Object>();
     object
-        .is_some_and(|object| ic.store_own(&object, value))
+        .is_some_and(|object| vm.store_quietly(object, value, ic))
         .into()
+}
+
+/// Calls a function. See [`Helpers::call`].
+///
+/// # Safety
+///
+/// `registers` must be the current frame, and the rest must be from a call in its code.
+unsafe extern "C" fn call(
+    vm: *mut Vm,
+    registers: *mut u64,
+    callee: Value,
+    first: u64,
+    count: u64,
+    positions: u64,
+    dst: u64,
+) -> CallResult {
+    // SAFETY: as the caller promises. The interpreter does not use the VM in the meantime.
+    let (vm, frame) = unsafe { (&mut *vm, Frame::from_registers(registers)) };
+    let (first, kind, count) = (first as u32, count >> 32, count as u32);
+    let (position, next) = (positions as u32, (positions >> 32) as u32);
+    let Some(object) = callee.downcast::<Object>() else {
+        return CallResult::new(CallResult::EXIT);
+    };
+    let is_method = kind == CallKind::Method as u64;
+    let constructs = kind == CallKind::Construct as u64;
+    // SAFETY: `CodeBlock::verify` checked the registers. Nothing changes them while the
+    // slice is in use, as other frames come after this one.
+    let args = unsafe { frame.slice(first + u32::from(is_method), count) };
+    let this = if is_method {
+        // SAFETY: as above.
+        unsafe { frame.get(first) }
+    } else {
+        Value::UNDEFINED
+    };
+    match &object.kind {
+        ObjectKind::Function(function) => {
+            let entries = function.code.jit.entries.get();
+            if entries.is_null() {
+                return CallResult::new(CallResult::EXIT);
+            }
+            // SAFETY: there is an entry for each word of the code.
+            let address = unsafe { *entries };
+            if address == 0 || (constructs && !function.code.is_constructor()) {
+                return CallResult::new(CallResult::EXIT);
+            }
+            // SAFETY: the frame is on the stack.
+            unsafe { frame.save_pc(position) };
+            let (this, new_target) = if constructs {
+                match vm.new_instance(object, callee) {
+                    Ok(this) => (this, callee),
+                    Err(Throw) => return CallResult::new(CallResult::THROWN),
+                }
+            } else {
+                (this, Value::UNDEFINED)
+            };
+            let call = Call {
+                function: object,
+                code: function.code,
+                this,
+                args,
+                new_target,
+            };
+            let return_to = Some(ReturnTo {
+                pc: next,
+                dst: dst as u32,
+            });
+            // SAFETY: `frame` is the top of the stack.
+            let pushed = unsafe { vm.stack.push(frame.end(), call, Some(frame), return_to) };
+            let Some(pushed) = pushed else {
+                // The interpreter throws the error.
+                return CallResult::new(CallResult::EXIT);
+            };
+            // SAFETY: just pushed.
+            vm.stack_top = unsafe { pushed.end() };
+            vm.top_frame = Some(pushed);
+            CallResult {
+                address,
+                value: pushed.registers().addr() as u64,
+            }
+        }
+        ObjectKind::Native(native) if !constructs => {
+            // SAFETY: the frame is on the stack.
+            unsafe { frame.save_pc(position) };
+            // A panic must not go through machine code. The interpreter goes on with it.
+            let run = AssertUnwindSafe(|| (native.call)(vm, this, args));
+            match catch_unwind(run) {
+                Ok(Ok(value)) => CallResult {
+                    address: CallResult::DONE,
+                    value: value.to_bits(),
+                },
+                Ok(Err(Throw)) => CallResult::new(CallResult::THROWN),
+                Err(panic) => {
+                    vm.panic = Some(panic);
+                    CallResult::new(CallResult::THROWN)
+                }
+            }
+        }
+        _ => CallResult::new(CallResult::EXIT),
+    }
+}
+
+/// # Safety
+///
+/// `vm` must be valid.
+unsafe extern "C" fn new_object(vm: *mut Vm) -> Value {
+    // SAFETY: as in `call`.
+    let vm = unsafe { &mut *vm };
+    let object = vm.new_object(Some(vm.object_prototype));
+    Value::from_cell(object)
+}
+
+/// # Safety
+///
+/// `registers` must be the current frame, and the rest must be from a `DefineNamed` in its
+/// code.
+unsafe extern "C" fn define_named(
+    vm: *mut Vm,
+    registers: *mut u64,
+    object: u64,
+    value: u64,
+    operands: u64,
+) {
+    // SAFETY: as in `call`.
+    let (vm, frame) = unsafe { (&mut *vm, Frame::from_registers(registers)) };
+    // SAFETY: `CodeBlock::verify` checked the registers.
+    let (code, object, value) = unsafe {
+        (
+            frame.code(),
+            frame.get(object as u32),
+            frame.get(value as u32),
+        )
+    };
+    let (name, ic) = (operands as u32, (operands >> 32) as usize);
+    let object = object.downcast().expect("the register holds an object");
+    let key = code.keys[name as usize].expect("the constant is a name");
+    vm.define_cached(object, key, value, &code.ics[ic]);
+}
+
+/// # Safety
+///
+/// `vm` must be valid.
+unsafe extern "C" fn new_environment(vm: *mut Vm, parent: Value, count: u64) -> Value {
+    // SAFETY: as in `call`.
+    let vm = unsafe { &mut *vm };
+    let env = Environment::new(parent.downcast(), count as usize);
+    Value::from_cell(vm.alloc(env))
+}
+
+extern "C" fn outer_environment(callee: Value) -> Value {
+    environment(callee, 0).map_or(Value::EMPTY, Value::from_cell)
 }
 
 fn environment(callee: Value, hops: u64) -> Option<Gc<Environment>> {

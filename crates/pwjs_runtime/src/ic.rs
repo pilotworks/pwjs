@@ -447,6 +447,29 @@ impl Vm {
         Ok(())
     }
 
+    /// Assigns a property if that takes nothing new, not even a collection. Returns whether
+    /// it did.
+    pub(crate) fn store_quietly(
+        &mut self,
+        object: Gc<Object>,
+        value: Value,
+        ic: &PropertyIc,
+    ) -> bool {
+        if object.is_incomplete.get() {
+            return false;
+        }
+        match ic.find(object.structure.get()) {
+            Some(Found::Own(slot)) => object.slots.set(slot as usize, value),
+            Some(Found::Added { next, epoch })
+                if epoch == self.prototype_epoch && can_grow(&object) =>
+            {
+                self.push_slot(&object, next, value);
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// Defines a property of an object that was just created.
     pub(crate) fn define_cached(
         &mut self,

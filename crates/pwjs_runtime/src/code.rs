@@ -106,8 +106,9 @@ pub(crate) struct Code {
 }
 
 /// How far a function is on its way to machine code.
-#[derive(Default)]
 pub(crate) struct JitState {
+    /// The entries of `code` for machine code, or null.
+    pub entries: Cell<*const usize>,
     /// Grows with each call and each round of a loop.
     pub heat: Cell<u32>,
     /// Set once the compiler had a look at the function, which can be in vain.
@@ -116,6 +117,18 @@ pub(crate) struct JitState {
     pub loop_counters: OnceCell<Box<[Cell<u32>]>>,
     /// By the position of the `Loop` instruction.
     pub loops: RefCell<Vec<(u32, Rc<LoopState>)>>,
+}
+
+impl Default for JitState {
+    fn default() -> Self {
+        Self {
+            entries: Cell::new(std::ptr::null()),
+            heat: Cell::default(),
+            code: OnceCell::default(),
+            loop_counters: OnceCell::default(),
+            loops: RefCell::default(),
+        }
+    }
 }
 
 /// What is known about a busy loop.

@@ -209,6 +209,14 @@ impl Drop for Stack {
 /// The methods read and write the stack, so each needs a frame that is still on
 /// it. Values are bit copies of `u64`, which `Value` is transparent over.
 impl Frame {
+    /// # Safety
+    ///
+    /// The address must be from [`Self::registers`].
+    pub unsafe fn from_registers(registers: *mut u64) -> Self {
+        // SAFETY: as the caller promises.
+        Self(unsafe { NonNull::new_unchecked(registers) })
+    }
+
     /// Returns the address of the first register.
     pub fn registers(self) -> *mut u64 {
         self.0.as_ptr()

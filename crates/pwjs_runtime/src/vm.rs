@@ -97,6 +97,8 @@ pub struct Vm {
     pub(crate) logs_gc: bool,
     /// See `LoopRequest::give_up_at`. Goes up with each loop.
     pub(crate) jit_give_up_at: Option<usize>,
+    /// A panic in a native function that machine code called.
+    pub(crate) panic: Option<Box<dyn std::any::Any + Send>>,
     /// The microtasks to run once the current script or job is done.
     pub(crate) jobs: Jobs,
     /// Promises that nothing had handled when they were rejected.
@@ -305,6 +307,7 @@ impl Vm {
             jit_compiler: None,
             logs_gc: false,
             jit_give_up_at: None,
+            panic: None,
             jobs: Jobs::default(),
             rejections: Vec::new(),
             eval_function: Value::UNDEFINED,

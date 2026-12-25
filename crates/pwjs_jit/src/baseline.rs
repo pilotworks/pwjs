@@ -3,7 +3,7 @@
 
 use pwjs_bytecode::{Instruction, Op};
 use pwjs_runtime::Value;
-use pwjs_runtime::jit::{CompiledCode, Request};
+use pwjs_runtime::jit::{CallKind, CallResult, CompiledCode, Request, THROWN};
 
 use crate::arm64::{Assembler, Cond, Float, Label, Reg, ZERO};
 use crate::memory::CodeMemory;
@@ -25,6 +25,13 @@ const DOUBLE_OFFSET: u64 = 1 << 49;
 const MIN_RUN: usize = 3;
 /// Where the callee is, in words below the registers of a frame.
 pub(crate) const CALLEE: usize = 4;
+const ARGUMENT_COUNT: usize = 1;
+const NEW_TARGET: usize = 2;
+const THIS: usize = 3;
+const CODE: usize = 5;
+const RETURN: usize = 6;
+const CALLER: usize = 7;
+const HEADER_WORDS: u32 = 8;
 
 struct Compiler<'a> {
     asm: Assembler,
@@ -33,6 +40,11 @@ struct Compiler<'a> {
     labels: Vec<Option<Label>>,
     /// Exits to the interpreter, by the position they return.
     exits: Vec<(Label, u32)>,
+    /// Returns the value in register 0 to the caller. Register 10 has the position.
+    return_: Label,
+    /// Leads to the interpreter with the position in register 10.
+    leave: Label,
+    thrown: Label,
 }
 
 /// Returns `None` if there is nothing in the function that machine code would speed up.
@@ -40,8 +52,12 @@ pub fn compile(request: &Request<'_>) -> Option<CompiledCode> {
     let decode = |offset| Instruction::decode(request.words, offset);
     let instructions = std::iter::successors(decode(0), |previous| decode(previous.end));
     let instructions: Vec<_> = instructions.collect();
+    let mut asm = Assembler::default();
     let mut c = Compiler {
-        asm: Assembler::default(),
+        return_: asm.label(),
+        leave: asm.label(),
+        thrown: asm.label(),
+        asm,
         request,
         labels: vec![None; request.words.len() + 1],
         exits: Vec::new(),
@@ -52,16 +68,20 @@ pub fn compile(request: &Request<'_>) -> Option<CompiledCode> {
     }
     let mut starts = vec![None; request.words.len()];
     let mut run = 0;
+    let mut follows_call = false;
     for instruction in &instructions {
         let label = c.labels[instruction.offset as usize].expect("just created");
         c.asm.bind(label);
         let start = c.asm.position();
         if c.instruction(instruction) {
-            run += 1;
+            // Functions return here, so this entry stays.
+            run = if follows_call { MIN_RUN } else { run + 1 };
+            follows_call = is_call(instruction.op);
             starts[instruction.offset as usize] = Some(start);
             continue;
         }
         c.exit_now(instruction.offset);
+        follows_call = false;
         // Entering just before this is not worth it.
         forget_short_run(&instructions, instruction.offset, run, &mut starts);
         run = 0;
@@ -73,6 +93,7 @@ pub fn compile(request: &Request<'_>) -> Option<CompiledCode> {
         c.asm.bind(label);
         c.exit_now(position);
     }
+    c.return_and_leave();
     let memory = CodeMemory::new(&c.asm.finish()?)?;
     let address = |start: Option<usize>| start.map_or(0, |start| memory.address(start).addr());
     let entries = starts.into_iter().map(address).collect();
@@ -81,6 +102,10 @@ pub fn compile(request: &Request<'_>) -> Option<CompiledCode> {
         entries,
         memory: Box::new(memory),
     })
+}
+
+fn is_call(op: Op) -> bool {
+    matches!(op, Op::Call | Op::CallMethod | Op::New)
 }
 
 /// Removes the entries to the last `run` instructions before `end` if those are few.
@@ -389,6 +414,53 @@ impl Compiler<'_> {
                 self.asm.jump_if(Cond::Eq, exit);
             }
             Op::GetNamed | Op::SetNamed => self.named(i),
+            Op::Call => self.call_function(i, CallKind::Function),
+            Op::CallMethod => self.call_function(i, CallKind::Method),
+            Op::New => self.call_function(i, CallKind::Construct),
+            Op::Return | Op::ReturnUndefined => {
+                if i.op == Op::Return {
+                    self.get(Reg(0), a);
+                } else {
+                    self.asm.mov_imm(Reg(0), Value::UNDEFINED.to_bits());
+                }
+                self.asm.mov_imm(Reg(10), i.offset.into());
+                let return_ = self.return_;
+                self.asm.jump(return_);
+            }
+            Op::LoadThis => {
+                self.asm.load_below(Reg(0), FRAME, THIS);
+                if !self.request.strict {
+                    let exit = self.exit(i);
+                    self.unless_object(Reg(0), exit);
+                }
+                self.set(a, Reg(0));
+            }
+            Op::NewObject => {
+                self.asm.mov(Reg(0), VM);
+                self.call(helpers.new_object as usize);
+                self.set(a, Reg(0));
+            }
+            Op::DefineNamed => {
+                self.asm.mov(Reg(0), VM);
+                self.asm.mov(Reg(1), FRAME);
+                self.asm.mov_imm(Reg(2), a.into());
+                self.asm.mov_imm(Reg(3), b.into());
+                let operands = u64::from(word) | u64::from(i.words[1]) << 32;
+                self.asm.mov_imm(Reg(4), operands);
+                self.call(helpers.define_named as usize);
+            }
+            Op::NewEnv => {
+                self.asm.mov(Reg(0), VM);
+                self.get(Reg(1), b);
+                self.asm.mov_imm(Reg(2), word.into());
+                self.call(helpers.new_environment as usize);
+                self.set(a, Reg(0));
+            }
+            Op::LoadOuterEnv => {
+                self.asm.load_below(Reg(0), FRAME, CALLEE);
+                self.call(helpers.outer_environment as usize);
+                self.set(a, Reg(0));
+            }
             _ => return false,
         }
         true
@@ -399,6 +471,102 @@ impl Compiler<'_> {
         self.asm.load8(Reg(12), cell, offset);
         self.asm.cmp(Reg(12), ZERO);
         self.asm.jump_if(Cond::Eq, exit);
+    }
+
+    /// Jumps if the value is not an object.
+    fn unless_object(&mut self, value: Reg, otherwise: Label) {
+        let helpers = self.request.helpers;
+        self.asm.and(Reg(9), value, NOT_CELL);
+        self.asm.cmp(Reg(9), ZERO);
+        self.asm.jump_if(Cond::Ne, otherwise);
+        // Constants such as `empty` and `false` do not all have one of those bits.
+        self.asm.mov_imm(Reg(12), Value::UNDEFINED.to_bits());
+        self.asm.cmp(value, Reg(12));
+        self.asm.jump_if(Cond::Ls, otherwise);
+        self.asm.load8(Reg(9), value, helpers.cell_kind);
+        self.asm.mov_imm(Reg(12), helpers.object_kind.into());
+        self.asm.cmp(Reg(9), Reg(12));
+        self.asm.jump_if(Cond::Ne, otherwise);
+    }
+
+    fn call_function(&mut self, i: &Instruction, kind: CallKind) {
+        let exit = self.exit(i);
+        let thrown = self.thrown;
+        let [a, b, c] = i.narrow;
+        self.asm.mov(Reg(0), VM);
+        self.asm.mov(Reg(1), FRAME);
+        self.get(Reg(2), b);
+        self.asm.mov_imm(Reg(3), c.into());
+        self.asm
+            .mov_imm(Reg(4), u64::from(i.words[0]) | (kind as u64) << 32);
+        self.asm
+            .mov_imm(Reg(5), u64::from(i.offset) | u64::from(i.end) << 32);
+        self.asm.mov_imm(Reg(6), a.into());
+        self.call(self.request.helpers.call as usize);
+        let returned = self.asm.label();
+        for (address, label) in [
+            (CallResult::EXIT, exit),
+            (CallResult::DONE, returned),
+            (CallResult::THROWN, thrown),
+        ] {
+            self.asm.mov_imm(Reg(9), address as u64);
+            self.asm.cmp(Reg(0), Reg(9));
+            self.asm.jump_if(Cond::Eq, label);
+        }
+        self.asm.mov(FRAME, Reg(1));
+        self.asm.jump_to(Reg(0));
+        self.asm.bind(returned);
+        self.set(a, Reg(1));
+    }
+
+    /// The code that all functions end with.
+    fn return_and_leave(&mut self) {
+        let helpers = self.request.helpers;
+        let (value, position) = (Reg(0), Reg(10));
+        let (return_, leave, thrown) = (self.return_, self.leave, self.thrown);
+        self.asm.bind(return_);
+        // Only the interpreter can return to native code.
+        self.asm.load_below(Reg(11), FRAME, ARGUMENT_COUNT);
+        self.asm.shr_imm(Reg(11), Reg(11), 32);
+        self.asm.cmp(Reg(11), ZERO);
+        self.asm.jump_if(Cond::Ne, leave);
+        let (constructs, this, go) = (self.asm.label(), self.asm.label(), self.asm.label());
+        self.asm.load_below(Reg(11), FRAME, NEW_TARGET);
+        self.compare_constant(Reg(11), Value::UNDEFINED);
+        self.asm.jump_if(Cond::Ne, constructs);
+        self.asm.bind(go);
+        self.asm.load_below(Reg(11), FRAME, RETURN);
+        self.asm.load_below(Reg(12), FRAME, CALLER);
+        self.asm.sub_imm(Reg(13), FRAME, HEADER_WORDS * 8);
+        self.asm.store(Reg(13), VM, helpers.vm_stack_top);
+        self.asm.store(Reg(12), VM, helpers.vm_top_frame);
+        self.asm.mov(FRAME, Reg(12));
+        self.asm.shr_imm(Reg(13), Reg(11), 32);
+        self.asm.store_indexed(value, FRAME, Reg(13));
+        self.asm.zero_extend32(position, Reg(11));
+        // Goes on in the machine code of the caller, if there is some.
+        self.asm.load_below(Reg(13), FRAME, CODE);
+        self.asm.load(Reg(13), Reg(13), helpers.code_entries);
+        self.asm.cmp(Reg(13), ZERO);
+        self.asm.jump_if(Cond::Eq, leave);
+        self.asm.load_indexed(Reg(13), Reg(13), position);
+        self.asm.cmp(Reg(13), ZERO);
+        self.asm.jump_if(Cond::Eq, leave);
+        self.asm.jump_to(Reg(13));
+
+        self.asm.bind(constructs);
+        self.unless_object(value, this);
+        self.asm.jump(go);
+        self.asm.bind(this);
+        self.asm.load_below(value, FRAME, THIS);
+        self.asm.jump(go);
+
+        self.asm.bind(thrown);
+        self.asm.mov_imm(position, THROWN.into());
+        self.asm.bind(leave);
+        self.asm.mov(Reg(0), position);
+        self.asm.restore_registers();
+        self.asm.ret();
     }
 
     fn compare_constant(&mut self, a: Reg, value: Value) {
@@ -536,7 +704,12 @@ impl Compiler<'_> {
             self.call(helpers.get_named as usize);
             self.set_unless_empty(a, exit);
         } else {
-            self.asm.jump(exit);
+            // This also adds properties.
+            self.get(Reg(2), b);
+            self.asm.mov(Reg(3), VM);
+            self.call(helpers.set_named as usize);
+            self.asm.cmp(Reg(0), ZERO);
+            self.asm.jump_if(Cond::Eq, exit);
         }
         self.asm.bind(done);
     }

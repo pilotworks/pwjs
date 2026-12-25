@@ -245,6 +245,14 @@ impl Assembler {
             .push(0xF840_0000 | offset << 12 | base | u32::from(dst.0));
     }
 
+    /// Subtracts a small constant.
+    pub fn sub_imm(&mut self, dst: Reg, src: Reg, value: u32) {
+        assert!(value < 4096);
+        let src = u32::from(src.0) << 5;
+        self.code
+            .push(0xD100_0000 | value << 10 | src | u32::from(dst.0));
+    }
+
     pub fn sign_extend32(&mut self, dst: Reg, src: Reg) {
         self.convert(0x9340_7C00, dst.0, src.0);
     }

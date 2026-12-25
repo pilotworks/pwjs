@@ -985,7 +985,11 @@ impl Compiler<'_> {
             self.call(helpers.get_named as usize);
             self.write_unless_empty(a, exit);
         } else {
-            self.asm.jump(exit);
+            self.boxed(Reg(2), b, state[usize::from(b)]);
+            self.asm.mov(Reg(3), VM);
+            self.call(helpers.set_named as usize);
+            self.asm.cmp(Reg(0), ZERO);
+            self.asm.jump_if(Cond::Eq, exit);
         }
         self.asm.bind(done);
     }

@@ -13,7 +13,7 @@ use crate::code::LoopState;
 use crate::convert::{number_to_string, to_boolean};
 use crate::error::{ErrorKind, Pending, Throw};
 use crate::iterators::Iterator;
-use crate::jit::{Compiler, Enter, HELPERS, Kind, LoopRequest, Request};
+use crate::jit::{Compiler, Enter, HELPERS, Kind, LoopRequest, Request, THROWN};
 use crate::object::{Function, MappedArguments, Object, ObjectKind, accessor};
 use crate::operators::{is_nullish, strict_equals};
 use crate::property::{Attributes, PropertyKey, Slot};
@@ -77,10 +77,7 @@ impl Vm {
         if !JIT {
             return std::ptr::null();
         }
-        match code.jit.code.get() {
-            Some(Some(compiled)) => compiled.entries.as_ptr(),
-            _ => std::ptr::null(),
-        }
+        code.jit.entries.get()
     }
 
     /// Counts a call or a round of a loop, and compiles the function if that makes enough.
@@ -163,13 +160,32 @@ impl Vm {
             }};
         }
 
+        // Machine code can leave another frame at the top of the stack. It can even be at the
+        // same address, if the function returned and its caller called another one.
+        macro_rules! follow_machine_code {
+            () => {{
+                frame = self.top_frame.expect("a function is running");
+                // SAFETY: the frame is on the stack.
+                code = unsafe { frame.code() };
+                words = code.words.as_ptr();
+                machine_code = self.machine_code::<JIT>(&code);
+            }};
+        }
+
         loop {
+            let mut thrown = false;
             if JIT && !machine_code.is_null() {
                 // SAFETY: there is an entry for each word of the code.
                 let entry = unsafe { *machine_code.add(pc as usize) };
                 if entry != 0 {
                     // SAFETY: the entry is from this code, and `frame` belongs to it.
                     pc = unsafe { self.run_machine_code(&code, frame, entry) };
+                    follow_machine_code!();
+                    if pc == THROWN {
+                        thrown = true;
+                        // SAFETY: the frame is on the stack.
+                        pc = unsafe { frame.saved_pc() };
+                    }
                 }
             }
             let start = pc;
@@ -318,6 +334,13 @@ impl Vm {
                         _ => set!(a, check!(self.call(callee, this, args))),
                     }
                 }};
+            }
+
+            if JIT && thrown {
+                if let Some(panic) = self.panic.take() {
+                    std::panic::resume_unwind(panic);
+                }
+                check!(Err::<(), _>(Throw));
             }
 
             match op {
@@ -810,6 +833,7 @@ impl Vm {
                         } else {
                             // SAFETY: `frame` is the top of the stack and belongs to `code`.
                             pc = unsafe { self.run_loop(&code, frame, start, pc) };
+                            follow_machine_code!();
                         }
                     }
                 }
@@ -1375,6 +1399,7 @@ fn jit_request<'a>(code: &'a Code, ics: &'a [usize], is_test: bool) -> Request<'
         globals: &code.globals,
         loop_counters: counters.as_ptr().expose_provenance(),
         helpers: &HELPERS,
+        strict: code.strict,
     }
 }
 
@@ -1389,6 +1414,9 @@ fn compile_machine_code(code: &Code, compiler: Compiler, is_test: bool) {
     let compiled = (compiler.compile)(&jit_request(code, &ic_addresses(code), is_test));
     // Only this function sets it.
     let _ = code.jit.code.set(compiled);
+    if let Some(Some(compiled)) = code.jit.code.get() {
+        code.jit.entries.set(compiled.entries.as_ptr());
+    }
 }
 
 impl Vm {

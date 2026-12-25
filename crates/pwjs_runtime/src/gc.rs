@@ -101,6 +101,7 @@ impl Vm {
             logs_gc,
             jit_compiler: _,
             jit_give_up_at: _,
+            panic: _,
             jobs,
             rejections,
             pending: exception,
