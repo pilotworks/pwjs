@@ -134,6 +134,9 @@ impl Node {
     pub fn reverse_cats(&mut self, w: &mut Walk) {
         match self {
             Node::Cat(nodes) if w.in_lookbehind => nodes.reverse(),
+            Node::StringSet { alternatives, .. } if w.in_lookbehind => {
+                alternatives.iter_mut().for_each(|string| string.reverse());
+            }
             Node::ByteSequence(..) => panic!("Should not be reversing literal bytes"),
             _ => {}
         }

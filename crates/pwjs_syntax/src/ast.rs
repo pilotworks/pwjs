@@ -629,7 +629,7 @@ pub enum ExprKind<'a> {
     ImportMeta,
     /// Both are valid.
     RegExp {
-        pattern: &'a str,
+        pattern: &'a [u16],
         flags: &'a str,
     },
     String(&'a [u16]),

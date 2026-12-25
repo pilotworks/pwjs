@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use crate::source::SourceText;
 use crate::token::{Span, Token, TokenKind, TokenValue};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +61,8 @@ impl std::error::Error for LexError {}
 #[derive(Debug, Clone)]
 pub struct Lexer<'a> {
     source: &'a str,
+    /// The same text, with its surrogates.
+    original: SourceText<'a>,
     pos: usize,
     /// Whether comments like in HTML are errors.
     is_module: bool,
@@ -68,7 +71,9 @@ pub struct Lexer<'a> {
 type Lexed<'a> = Result<(TokenKind, TokenValue<'a>), LexErrorKind>;
 
 impl<'a> Lexer<'a> {
-    pub fn new(source: &'a str) -> Result<Self, LexError> {
+    pub fn new(source: impl Into<SourceText<'a>>) -> Result<Self, LexError> {
+        let original = source.into();
+        let source = original.text;
         if u32::try_from(source.len()).is_err() {
             return Err(LexError {
                 kind: LexErrorKind::SourceTooLong,
@@ -77,6 +82,7 @@ impl<'a> Lexer<'a> {
         }
         Ok(Self {
             source,
+            original,
             pos: 0,
             is_module: false,
         })
@@ -568,7 +574,7 @@ impl<'a> Lexer<'a> {
                 Some(c) if c == quote => {
                     return Ok((TokenKind::String, TokenValue::String { value, legacy }));
                 }
-                Some(c) => push_char(&mut value, c),
+                Some(c) => self.push_last(&mut value, c),
             }
         }
     }
@@ -594,16 +600,31 @@ impl<'a> Lexer<'a> {
                     self.eat(b'\n');
                     cooked.push(u16::from(b'\n'));
                 }
-                Some(c) => push_char(&mut cooked, c),
+                Some(c) => self.push_last(&mut cooked, c),
             }
         };
-        let raw = self.source[start..end]
-            .replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .encode_utf16()
-            .collect();
+        let mut raw = self.original.units(start, end);
+        let (cr, lf) = (u16::from(b'\r'), u16::from(b'\n'));
+        if raw.contains(&cr) {
+            let mut after_cr = false;
+            raw.retain(|unit| !(std::mem::replace(&mut after_cr, *unit == cr) && *unit == lf));
+            raw.iter_mut()
+                .filter(|unit| **unit == cr)
+                .for_each(|unit| *unit = lf);
+        }
         let cooked = valid.then_some(cooked);
         Ok((kind, TokenValue::Template { cooked, raw }))
+    }
+
+    /// Adds `c`, which was just read, as it is in the original source.
+    fn push_last(&self, out: &mut Vec<u16>, c: char) {
+        if c == char::REPLACEMENT_CHARACTER
+            && let Some(unit) = self.original.surrogate_at(self.pos - c.len_utf8())
+        {
+            out.push(unit);
+        } else {
+            push_char(out, c);
+        }
     }
 
     /// Reads an escape whose backslash is already consumed.
@@ -660,7 +681,7 @@ impl<'a> Lexer<'a> {
                 return Escape::Legacy;
             }
             _ => {
-                push_char(out, c);
+                self.push_last(out, c);
                 return Escape::Valid;
             }
         };
@@ -714,7 +735,7 @@ impl<'a> Lexer<'a> {
                 Some(_) => {}
             }
         }
-        let pattern = &self.source[start..self.pos - 1];
+        let pattern = self.original.units(start, self.pos - 1);
 
         let flags_start = self.pos;
         while self.peek().is_some_and(is_id_continue) {

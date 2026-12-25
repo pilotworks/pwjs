@@ -8,6 +8,7 @@ mod parser;
 mod printer;
 pub mod regexp;
 pub mod scope;
+mod source;
 pub mod stack;
 mod token;
 
@@ -18,4 +19,5 @@ pub use lexer::{
 pub use parser::{
     ParseError, ParseErrorKind, parse_eval, parse_function_expression, parse_module, parse_script,
 };
+pub use source::{SourceString, SourceText};
 pub use token::{Span, Token, TokenKind, TokenValue};

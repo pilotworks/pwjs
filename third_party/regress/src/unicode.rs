@@ -185,7 +185,15 @@ fn uppercase(cu: u32) -> u32 {
         } else {
             TO_UPPERCASE.get(index).expect("Invalid index")
         };
-        fr.apply(cu)
+        // Characters with a longer uppercase form have no variants.
+        if char::from_u32(cu).is_some_and(|c| c.to_uppercase().len() != 1) {
+            return cu;
+        }
+        // A character outside of ASCII is not a variant of one in it.
+        match fr.apply(cu) {
+            upper if upper < 0x80 && cu >= 0x80 => cu,
+            upper => upper,
+        }
     } else {
         cu
     }
@@ -311,7 +319,7 @@ pub(crate) fn unfold_uppercase_char(c: u32) -> Vec<u32> {
             continue;
         }
         for cp in tr.transformed_from().codepoints() {
-            let tcp = tr.apply(cp);
+            let tcp = uppercase(cp);
             if tcp == fcp {
                 res.push(cp);
             }
@@ -346,6 +354,46 @@ pub fn add_icase_code_points(mut input: CodePointSet) -> CodePointSet {
     for iv in folded.intervals() {
         unfold_interval(*iv, &mut input);
     }
+    input
+}
+
+/// The characters that [`uppercase`] changes, each after its uppercase form, in order.
+static UPPERCASE_PAIRS: std::sync::LazyLock<Vec<(u32, u32)>> = std::sync::LazyLock::new(|| {
+    let mut pairs: Vec<_> = TO_UPPERCASE
+        .iter()
+        .flat_map(|range| range.transformed_from().codepoints())
+        .map(|c| (uppercase(c), c))
+        .filter(|(upper, c)| upper != c)
+        .collect();
+    pairs.sort_unstable();
+    pairs
+});
+
+/// Adds every character that has the same uppercase form as one in `input`, which is how
+/// patterns without `u` or `v` ignore case.
+pub(crate) fn add_uppercase_code_points(mut input: CodePointSet) -> CodePointSet {
+    let mut uppers = CodePointSet::new();
+    for iv in input.intervals() {
+        for range in TO_UPPERCASE {
+            if range.transformed_from().overlaps(*iv) {
+                let first = iv.first.max(range.first());
+                for c in first..=iv.last.min(range.last()) {
+                    uppers.add_one(uppercase(c));
+                }
+            }
+        }
+    }
+    let mut variants = uppers.clone();
+    for iv in uppers.intervals().iter().chain(input.intervals()) {
+        let first = UPPERCASE_PAIRS.partition_point(|(upper, _)| *upper < iv.first);
+        for (_, c) in UPPERCASE_PAIRS[first..]
+            .iter()
+            .take_while(|(upper, _)| *upper <= iv.last)
+        {
+            variants.add_one(*c);
+        }
+    }
+    input.add_set(variants);
     input
 }
 

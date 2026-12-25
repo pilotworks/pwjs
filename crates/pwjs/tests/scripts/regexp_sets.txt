@@ -1,0 +1,54 @@
+[\q{|a|abc|ab}] v "abc" "ab" "a" ""
+[\q{a|}--\q{a}] v ""
+[\q{abc|ab|a}--\q{AB}] iv "abc" "a"
+\p{RGI_Emoji} v "👍🏽" "1️⃣" no
+[\p{RGI_Emoji}--\q{👍🏽}] v "👍" "👍"
+(?<=^[\q{ab|xyz}])c v "c" "c" no
+[^\q{ab}] v SyntaxError
+[^\p{RGI_Emoji}] v SyntaxError
+[^[\q{ab}]] v SyntaxError
+[^\q{ab}&&a] v "a" "c"
+[^a--\q{ab}] v no "c"
+[^\q{a|b}] v no "c"
+{ v SyntaxError
+\- v SyntaxError
+[a-z--[aeiou]] v SyntaxError
+[[a-z]&&\p{Lu}] v no no
+\P{Lu} v "a" no "1"
+[^\P{Lu}] v no "A" no
+[a-z--[aeiou]] iv SyntaxError
+[[a-z]&&\p{Lu}] iv "a" "A"
+\P{Lu} iv no no "1"
+[^\P{Lu}] iv "a" "A" no
+[^\q{a|b}] iv no "C"
+[\q{ab|a}] iv "A"
+ſ i no no "ſ" no no
+ſ iu "s" "S" "ſ" no no
+ſ iv "s" "S" "ſ" no no
+[ſ] i no no "ſ" no no
+[ſ] iu "s" "S" "ſ" no no
+[ſ] iv "s" "S" "ſ" no no
+ß i no no no no no
+ß iu no no no "ẞ" no
+ß iv no no no "ẞ" no
+ᾳ i no no no no no
+ᾳ iu no no no no "ᾼ"
+ᾳ iv no no no no "ᾼ"
+\w i "s" "S" no no no
+\w iu "s" "S" "ſ" no no
+\w iv "s" "S" "ſ" no no
+\W i no no "ſ" "ẞ" "ᾼ"
+\W iu no no no "ẞ" "ᾼ"
+\W iv no no no "ẞ" "ᾼ"
+[\W] i no no "ſ" "ẞ" "ᾼ"
+[\W] iu no no no "ẞ" "ᾼ"
+[\W] iv no no no "ẞ" "ᾼ"
+[^\w] i no no "ſ" "ẞ" "ᾼ"
+[^\w] iu no no no "ẞ" "ᾼ"
+[^\w] iv no no no "ẞ" "ᾼ"
+[^\W] i "s" "S" no no no
+[^\W] iu "s" "S" "ſ" no no
+[^\W] iv "s" "S" "ſ" no no
+(?:(?:(?<x>a)|(?<x>b))\k<x>){2}  "aabb" no
+^(?:(?<a>x)|(?<a>y)|z){2}\k<a>$  "xz" no "xyy"
+(?<=\k<a>(?:(?<a>x)|(?<a>y)))z  "z" "z" no

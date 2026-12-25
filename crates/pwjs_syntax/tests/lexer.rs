@@ -401,6 +401,7 @@ fn regular_expressions() {
     ] {
         let token = regexp(source).unwrap();
         assert_eq!(token.kind, T::RegExp);
+        let pattern = pattern.encode_utf16().collect();
         assert_eq!(token.value, TokenValue::RegExp { pattern, flags });
     }
     for source in ["/a", "/a\n/", "/[/", "/a\\\n/", "/a\u{2028}/", "/a\\"] {

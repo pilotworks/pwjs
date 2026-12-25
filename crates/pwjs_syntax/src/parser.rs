@@ -5,6 +5,7 @@ use std::fmt;
 use crate::ast::*;
 use crate::lexer::{LexError, LexErrorKind, Lexer};
 use crate::regexp::{RegExp, RegExpFlags};
+use crate::source::SourceText;
 use crate::stack;
 use crate::token::{Span, Token, TokenKind, TokenValue};
 
@@ -191,17 +192,21 @@ type Result<T, E = ParseError> = std::result::Result<T, E>;
 ///
 /// Conflicting declarations such as `let a; let a;` are accepted here.
 /// [`analyze_scopes`](crate::scope::analyze_scopes) reports them.
-pub fn parse_script<'a>(arena: &'a Arena, source: &'a str) -> Result<Program<'a>> {
+pub fn parse_script<'a>(
+    arena: &'a Arena,
+    source: impl Into<SourceText<'a>>,
+) -> Result<Program<'a>> {
     parse_eval(arena, source, Rules::default(), false)
 }
 
 /// Parses `source` for `eval`. `rules` and `strict` are those of the code around the call.
 pub fn parse_eval<'a>(
     arena: &'a Arena,
-    source: &'a str,
+    source: impl Into<SourceText<'a>>,
     rules: Rules,
     strict: bool,
 ) -> Result<Program<'a>> {
+    let source = source.into();
     stack::enter(|| {
         let mut parser = Parser::new(arena, source)?;
         parser.context.rules = rules;
@@ -216,7 +221,11 @@ pub fn parse_eval<'a>(
 
 /// Parses `source` as a function expression, for functions created from strings. Nothing
 /// may follow it.
-pub fn parse_function_expression<'a>(arena: &'a Arena, source: &'a str) -> Result<Program<'a>> {
+pub fn parse_function_expression<'a>(
+    arena: &'a Arena,
+    source: impl Into<SourceText<'a>>,
+) -> Result<Program<'a>> {
+    let source = source.into();
     stack::enter(|| {
         let mut parser = Parser::new(arena, source)?;
         let start = parser.current.span.start;
@@ -318,8 +327,8 @@ fn is_word(token: &Token<'_>, word: &str) -> bool {
 }
 
 impl<'a> Parser<'a> {
-    fn new(arena: &'a Arena, source: &'a str) -> Result<Self> {
-        Self::with_lexer(arena, Lexer::new(source)?, source)
+    fn new(arena: &'a Arena, source: SourceText<'a>) -> Result<Self> {
+        Self::with_lexer(arena, Lexer::new(source)?, source.text)
     }
 
     fn with_lexer(arena: &'a Arena, lexer: Lexer<'a>, source: &'a str) -> Result<Self> {
@@ -2847,8 +2856,8 @@ impl<'a> Parser<'a> {
         let invalid = |kind| error_at(token.span, kind);
         let parsed = RegExpFlags::parse(flags.encode_utf16())
             .ok_or_else(|| invalid(ParseErrorKind::Lex(LexErrorKind::InvalidRegExpFlags)))?;
-        let units: Vec<_> = pattern.encode_utf16().collect();
-        RegExp::new(&units, parsed).map_err(|_| invalid(ParseErrorKind::InvalidRegExp))?;
+        RegExp::new(&pattern, parsed).map_err(|_| invalid(ParseErrorKind::InvalidRegExp))?;
+        let pattern = self.arena.alloc_slice(&pattern);
         Ok(ExprKind::RegExp { pattern, flags })
     }
 

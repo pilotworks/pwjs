@@ -9,7 +9,7 @@ use pwjs_bytecode::{
 };
 use pwjs_gc::{AnyGc, Gc};
 use pwjs_syntax::ast::{Flow, FunctionKind};
-use pwjs_syntax::is_line_terminator;
+use pwjs_syntax::{SourceString, SourceText, is_line_terminator};
 
 use crate::bigints::parse_literal;
 use crate::cells::JsBigInt;
@@ -25,7 +25,7 @@ pub(crate) struct Source {
     name: String,
     /// The script or module that an `import()` in here is relative to.
     referrer: Rc<str>,
-    text: String,
+    text: SourceString,
     /// Where each line starts. Built when a position is needed.
     lines: OnceCell<Vec<usize>>,
 }
@@ -35,16 +35,21 @@ impl Source {
         Self {
             name: name.to_owned(),
             referrer: name.into(),
-            text: text.to_owned(),
+            text: text.into(),
             lines: OnceCell::new(),
         }
     }
 
+    fn text(&self) -> &str {
+        SourceText::from(&self.text).text
+    }
+
     /// Creates the source for code in a string, which belongs to `referrer`.
-    pub fn from_string(text: &str, referrer: Rc<str>) -> Self {
+    pub fn from_string(text: SourceString, referrer: Rc<str>) -> Self {
         Self {
             referrer,
-            ..Self::new("<eval>", text)
+            text,
+            ..Self::new("<eval>", "")
         }
     }
 
@@ -52,10 +57,10 @@ impl Source {
     fn position(&self, offset: usize) -> (usize, usize) {
         let lines = self.lines.get_or_init(|| {
             let mut lines = vec![0];
-            for (i, c) in self.text.char_indices() {
+            for (i, c) in self.text().char_indices() {
                 let next = i + c.len_utf8();
                 // A CRLF pair ends the line once, at the LF.
-                let is_pair = c == '\r' && self.text[next..].starts_with('\n');
+                let is_pair = c == '\r' && self.text()[next..].starts_with('\n');
                 if is_line_terminator(c) && !is_pair {
                     lines.push(next);
                 }
@@ -63,7 +68,7 @@ impl Source {
             lines
         });
         let line = lines.partition_point(|start| *start <= offset);
-        let column = self.text[lines[line - 1]..offset].chars().count() + 1;
+        let column = self.text()[lines[line - 1]..offset].chars().count() + 1;
         (line, column)
     }
 }
@@ -191,8 +196,9 @@ impl Code {
         )
     }
 
-    pub fn source_text(&self) -> &str {
-        &self.source.text[self.range.start as usize..self.range.end as usize]
+    pub fn source_text(&self) -> Vec<u16> {
+        let text = SourceText::from(&self.source.text);
+        text.units(self.range.start as usize, self.range.end as usize)
     }
 
     /// Returns the line and column that the instruction at `pc` comes from.
@@ -250,6 +256,8 @@ impl Vm {
                     | Op::SetGlobal
                     | Op::InitGlobal
                     | Op::DeleteGlobal
+                    | Op::HasGlobal
+                    | Op::CheckGlobal
             );
             if let (true, Some(key)) = (is_global, keys[index]) {
                 globals[index] = self.realm.globals.index_of(key);

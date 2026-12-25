@@ -7,7 +7,8 @@ use pwjs_gc::Gc;
 use pwjs_syntax::ast::{Flow, Rules};
 use pwjs_syntax::scope::{OuterScope, ScopeKind, analyze_eval, analyze_scopes};
 use pwjs_syntax::{
-    Arena, ParseError, ParseErrorKind, parse_eval, parse_function_expression, parse_script,
+    Arena, ParseError, ParseErrorKind, SourceString, parse_eval, parse_function_expression,
+    parse_script,
 };
 
 use crate::builtins::{Builtin, Result, arg};
@@ -81,7 +82,7 @@ impl Vm {
         self.throw(kind, message)
     }
 
-    fn load_string(&mut self, code: CodeBlock, text: &str) -> Gc<crate::code::Code> {
+    fn load_string(&mut self, code: CodeBlock, text: SourceString) -> Gc<crate::code::Code> {
         debug_assert_eq!(code.verify(), Ok(()));
         // SAFETY: the top frame is on the stack.
         let referrer = self
@@ -100,7 +101,7 @@ impl Vm {
         site: &EvalSite,
         env: Option<Gc<Environment>>,
     ) -> Result<Gc<Object>> {
-        let text = text.to_string_lossy();
+        let text = SourceString::from_units(text.units());
         let arena = Arena::new();
         let compile = || -> std::result::Result<CodeBlock, Failure> {
             let program = parse_eval(&arena, &text, site.rules, site.strict)?;
@@ -109,7 +110,7 @@ impl Vm {
         };
         let code = compile().map_err(|failure| self.throw_failure(failure))?;
         self.declare_globals(&code)?;
-        let code = self.load_string(code, &text);
+        let code = self.load_string(code, text);
         let structure = self.root_structure(Some(self.realm.function_prototype));
         let function = ObjectKind::Function(Function::new(code, env));
         Ok(self.alloc(Object::new(structure, function)))
@@ -146,7 +147,7 @@ impl Vm {
                 })
             }),
             ("evalScript", 1, |vm, _, args| {
-                let text = vm.to_js_string(arg(args, 0))?.to_string_lossy();
+                let text = SourceString::from_units(vm.to_js_string(arg(args, 0))?.units());
                 let arena = Arena::new();
                 let compile = || -> std::result::Result<CodeBlock, Failure> {
                     let program = parse_script(&arena, &text)?;
@@ -155,7 +156,7 @@ impl Vm {
                 };
                 let code = compile().map_err(|failure| vm.throw_failure(failure))?;
                 vm.declare_globals(&code)?;
-                let code = vm.load_string(code, &text);
+                let code = vm.load_string(code, text);
                 let structure = vm.null_structure;
                 let script = ObjectKind::Function(Function::new(code, None));
                 let script = vm.alloc(Object::new(structure, script));
@@ -299,24 +300,30 @@ fn create_function(vm: &mut Vm, this: Value, args: &[Value], flow: Flow) -> Resu
     };
     let default = proto.map_or(vm.realm.function_prototype, |proto| vm.proto(proto));
     let new_target = vm.take_new_target(this);
-    let mut params = String::new();
+    let mut params = Vec::new();
     let (body, param_args) = args.split_last().unzip();
     for (i, param) in param_args.unwrap_or(&[]).iter().enumerate() {
         if i > 0 {
-            params.push(',');
+            params.push(u16::from(b','));
         }
-        params.push_str(&vm.to_js_string(*param)?.to_string_lossy());
+        params.extend_from_slice(vm.to_js_string(*param)?.units());
     }
     let body = match body {
-        Some(body) => vm.to_js_string(*body)?.to_string_lossy(),
-        None => String::new(),
+        Some(body) => vm.to_js_string(*body)?.units().to_vec(),
+        None => Vec::new(),
     };
-    let text = format!("{start} anonymous({params}\n) {{\n{body}\n}}");
+    let source = |params: &[u16], body: &[u16], end: &str| {
+        let mut units: Vec<u16> = start.encode_utf16().collect();
+        units.extend(" anonymous(".encode_utf16());
+        units.extend_from_slice(params);
+        units.extend("\n) {\n".encode_utf16());
+        units.extend_from_slice(body);
+        units.extend(end.encode_utf16());
+        SourceString::from_units(&units)
+    };
+    let text = source(&params, &body, "\n}");
     // Each part has to be valid by itself, so that neither can end the other.
-    let parts = [
-        format!("{start} anonymous({params}\n) {{\n}}"),
-        format!("{start} anonymous(\n) {{\n{body}\n}}"),
-    ];
+    let parts = [source(&params, &[], "}"), source(&[], &body, "\n}")];
     let compile = || -> std::result::Result<CodeBlock, Failure> {
         for part in &parts {
             parse_function_expression(&Arena::new(), part)?;
@@ -327,7 +334,7 @@ fn create_function(vm: &mut Vm, this: Value, args: &[Value], flow: Flow) -> Resu
         Ok(compile_script(&program, &scopes)?)
     };
     let code = compile().map_err(|failure| vm.throw_failure(failure))?;
-    let code = vm.load_string(code, &text);
+    let code = vm.load_string(code, text);
     let structure = vm.null_structure;
     let script = ObjectKind::Function(Function::new(code, None));
     let script = vm.alloc(Object::new(structure, script));

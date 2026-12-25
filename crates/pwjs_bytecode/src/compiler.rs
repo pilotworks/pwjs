@@ -758,6 +758,28 @@ impl<'a, 't> Compiler<'a, 't> {
         !self.scopes.dynamic(name.span).is_empty()
     }
 
+    /// Whether assigning the variable throws if it does not exist yet at this point, even if
+    /// evaluating the value creates it.
+    /// <https://tc39.es/ecma262/#sec-putvalue>
+    fn may_be_missing(&self, name: Ident<'a>) -> bool {
+        let place = self.place(name);
+        self.strict && place.location == Location::Global && place.kind.is_none()
+    }
+
+    /// Like [`Self::variable`], for when other code runs before the assignment.
+    fn assigned_variable(&mut self, name: Ident<'a>) -> Reference<'a> {
+        if self.is_dynamic(name) || !self.may_be_missing(name) {
+            return self.variable(name);
+        }
+        let exists = self.builder.alloc();
+        let constant = self.builder.name(name.name);
+        let source = name.span.start;
+        self.builder
+            .emit_at(source, Op::HasGlobal, &[exists, constant]);
+        let place = self.place(name);
+        Reference::Unresolved { exists, place }
+    }
+
     fn variable(&mut self, name: Ident<'a>) -> Reference<'a> {
         let place = self.place(name);
         if self.is_dynamic(name) {
@@ -1853,8 +1875,8 @@ impl<'a, 't> Compiler<'a, 't> {
                 load_with_default(self, value)?;
                 self.write_reference(reference, value);
             }
-            Pattern::Ident(name) if self.is_dynamic(*name) => {
-                let reference = self.variable(*name);
+            Pattern::Ident(name) if self.is_dynamic(*name) || self.may_be_missing(*name) => {
+                let reference = self.assigned_variable(*name);
                 let value = self.builder.alloc();
                 load_with_default(self, value)?;
                 self.write_reference(reference, value);
@@ -2950,11 +2972,8 @@ impl<'a, 't> Compiler<'a, 't> {
             ExprKind::Number(value) => self.number(value, dst),
             ExprKind::BigInt(text) => self.bigint(text, dst),
             ExprKind::RegExp { pattern, flags } => {
-                let mut units = |text: &str| {
-                    let units: Vec<_> = text.encode_utf16().collect();
-                    self.builder.string(&units)
-                };
-                let (pattern, flags) = (units(pattern), units(flags));
+                let flags: Vec<_> = flags.encode_utf16().collect();
+                let (pattern, flags) = (self.builder.string(pattern), self.builder.string(&flags));
                 self.builder.emit(Op::NewRegExp, &[dst, pattern, flags]);
             }
             ExprKind::String(value) => {
@@ -3278,6 +3297,7 @@ impl<'a, 't> Compiler<'a, 't> {
                         return Ok(());
                     }
                     Reference::Variable(_)
+                    | Reference::Unresolved { .. }
                     | Reference::Dynamic { .. }
                     | Reference::Private { .. } => {
                         unreachable!("the parser rejects this")
@@ -3589,7 +3609,9 @@ impl<'a, 't> Compiler<'a, 't> {
     fn read_member(&mut self, reference: Reference<'a>, dst: Reg) {
         let source = reference.source();
         match reference {
-            Reference::Variable(place) => self.read(place, dst),
+            Reference::Variable(place) | Reference::Unresolved { place, .. } => {
+                self.read(place, dst);
+            }
             Reference::Dynamic { base, place } => self.read_dynamic(base, place, dst),
             Reference::Named { object, name } => {
                 let name = self.builder.name(name.name);
@@ -3615,6 +3637,12 @@ impl<'a, 't> Compiler<'a, 't> {
         let source = reference.source();
         match reference {
             Reference::Variable(place) => self.write(place, value),
+            Reference::Unresolved { exists, place } => {
+                let name = self.builder.name(place.name.name);
+                self.builder
+                    .emit_at(source, Op::CheckGlobal, &[exists, name]);
+                self.write(place, value);
+            }
             Reference::Dynamic { base, place } => self.write_dynamic(base, place, value),
             Reference::Named { object, name } => {
                 let name = self.builder.name(name.name);
@@ -3669,7 +3697,8 @@ impl<'a, 't> Compiler<'a, 't> {
             PropertyKey::String(units) => Some(self.builder.string(units)),
             PropertyKey::Number(_) | PropertyKey::BigInt(_) | PropertyKey::Computed(_) => None,
         };
-        let by_name = property.kind == PropertyKind::Value && constant.is_some();
+        // Without a known name, the value may need the key to get one.
+        let by_name = property.kind == PropertyKind::Value && constant.is_some() && name.is_some();
         let key = if by_name { 0 } else { self.builder.alloc() };
         match property.key {
             PropertyKey::Number(value) => self.number(value, key),
@@ -3715,8 +3744,16 @@ impl<'a, 't> Compiler<'a, 't> {
     /// Assigns to a variable and returns a register with the value.
     fn assign(&mut self, target: Ident<'a>, value: &Expr<'a>, name_function: bool) -> Result<Reg> {
         let name = if name_function { target.name } else { "" };
-        if self.is_dynamic(target) {
-            let reference = self.variable(target);
+        let is_constant = matches!(
+            value.without_parens().kind,
+            ExprKind::Null
+                | ExprKind::Bool(_)
+                | ExprKind::Number(_)
+                | ExprKind::String(_)
+                | ExprKind::Function(_)
+        );
+        if self.is_dynamic(target) || !is_constant && self.may_be_missing(target) {
+            let reference = self.assigned_variable(target);
             let result = self.builder.alloc();
             self.named_expr(value, name, result)?;
             self.write_reference(reference, result);
@@ -4214,6 +4251,12 @@ impl JumpTarget<'_> {
 #[derive(Clone, Copy)]
 enum Reference<'a> {
     Variable(Place<'a>),
+    /// A global variable in strict code. `exists` tells whether there was one before the value
+    /// was evaluated.
+    Unresolved {
+        exists: Reg,
+        place: Place<'a>,
+    },
     /// `base` is the object that has the variable, or empty.
     Dynamic {
         base: Reg,
@@ -4253,7 +4296,9 @@ impl Reference<'_> {
     /// The source offset to report for errors.
     fn source(&self) -> u32 {
         match self {
-            Self::Variable(place) | Self::Dynamic { place, .. } => place.name.span.start,
+            Self::Variable(place)
+            | Self::Unresolved { place, .. }
+            | Self::Dynamic { place, .. } => place.name.span.start,
             Self::Named { name, .. } => name.span.start,
             Self::Keyed { source, .. }
             | Self::Private { source, .. }
@@ -4383,11 +4428,11 @@ fn is_anonymous_function(expr: &Expr<'_>) -> bool {
 }
 
 /// Returns the name for a function with this key, unless it is only known at run
-/// time.
+/// time. That is also so if it has a surrogate without a partner.
 fn known_name(key: &PropertyKey<'_>) -> Option<String> {
     match key {
         PropertyKey::Name(name) => Some((*name).to_owned()),
-        PropertyKey::String(units) => Some(String::from_utf16_lossy(units)),
+        PropertyKey::String(units) => String::from_utf16(units).ok(),
         PropertyKey::Number(_) | PropertyKey::BigInt(_) | PropertyKey::Computed(_) => None,
     }
 }

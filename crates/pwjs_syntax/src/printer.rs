@@ -393,7 +393,9 @@ fn fmt_unchained(expr: &Expr<'_>, f: &mut Formatter<'_>) -> fmt::Result {
             f.write_str(text.strip_suffix(".0").unwrap_or(&text))
         }
         ExprKind::BigInt(text) => write!(f, "{text}n"),
-        ExprKind::RegExp { pattern, flags } => write!(f, "/{pattern}/{flags}"),
+        ExprKind::RegExp { pattern, flags } => {
+            write!(f, "/{}/{flags}", String::from_utf16_lossy(pattern))
+        }
         ExprKind::String(value) => fmt_string(value, f),
         ExprKind::Ident(name) => f.write_str(name),
         ExprKind::Paren(inner) => inner.fmt(f),

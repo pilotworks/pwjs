@@ -69,7 +69,7 @@ pub enum TokenValue<'a> {
     },
     /// The pattern and flags are not validated here.
     RegExp {
-        pattern: &'a str,
+        pattern: Vec<u16>,
         flags: &'a str,
     },
 }

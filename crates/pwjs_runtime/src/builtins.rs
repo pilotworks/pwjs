@@ -983,7 +983,9 @@ fn function_bind(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
 fn function_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
     let object = this.downcast::<Object>();
     let text = match object.as_ref().map(|object| &object.kind) {
-        Some(ObjectKind::Function(function)) => function.code.source_text().to_owned(),
+        Some(ObjectKind::Function(function)) => {
+            return Ok(vm.new_string(function.code.source_text()));
+        }
         Some(ObjectKind::Native(native)) => {
             // Names such as `get $&` would not be valid syntax there.
             let name = &native.name;

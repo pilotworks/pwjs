@@ -71,7 +71,7 @@ A **Structure** records the shape of an object: property key → offset and attr
 
 **Elements** come in the kinds `Int32`, `Double`, `Value` and `Sparse`. They only ever move to a more general kind. A hole in an array has to be looked up on the prototype chain. So far there are `Value` (called dense) and `Sparse`, which is for large gaps and for elements with special attributes. The JIT needs the other two.
 
-**Strings** are Latin-1, UTF-16, ropes (deferred concatenation) or slices. Property keys are interned, so comparing them is a pointer comparison. A JS string is a UTF-16 sequence that may contain lone surrogates, so Rust's `str` is not used as the internal representation.
+**Strings** are Latin-1, UTF-16, ropes (deferred concatenation) or slices. Property keys are interned, so comparing them is a pointer comparison. A JS string is a UTF-16 sequence that may contain lone surrogates, so Rust's `str` is not used as the internal representation. Source text is a `str` with such surrogates on the side, see `source.rs` in `pwjs_syntax`.
 
 ### Private members
 

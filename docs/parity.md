@@ -58,7 +58,7 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | Iterator helpers | M4 | 🟡 | complete, with `Iterator.concat`; test262 passes, apart from tests that need later features |
 | `Set` operations | M4 | 🟡 | complete; test262 passes, apart from tests that need later features |
 | `Promise` | M5 | 🟡 | complete, including `withResolvers`, `try` and `AggregateError`; test262 passes, apart from tests that need later features |
-| `RegExp` | M6 | 🟡 | complete, with the `v` flag, named groups and lookbehind. Known failures of the engine, see D-08. |
+| `RegExp` | M6 | 🟡 | complete, with the `v` flag, named groups and lookbehind. test262 passes, apart from tests that need later features. The engine is a changed copy of `regress`, see D-08 |
 | `RegExp.escape`, pattern modifiers | M6 | ✅ | |
 | `Proxy`, `Reflect` | M6 | 🟡 | complete; test262 passes, apart from tests that need later features |
 | `ArrayBuffer`, `TypedArray`, `DataView` | M6 | 🟡 | complete, with resizable buffers and `Float16Array`; test262 passes, apart from tests that need later features. A buffer has less than 4 GiB |

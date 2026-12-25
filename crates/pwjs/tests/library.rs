@@ -49,7 +49,10 @@ scripts! {
     temporal,
     proxy,
     regexp,
+    regexp_sets,
     regexp_shortcuts,
+    source_text,
+    strict_globals,
     typed_arrays,
     using,
 }

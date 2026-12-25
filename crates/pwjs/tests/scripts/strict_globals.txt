@@ -1,0 +1,12 @@
+ReferenceError: `a1` is not defined
+5
+ReferenceError: `a3` is not defined
+ReferenceError: `a4` is not defined
+2
+ReferenceError: `a6` is not defined
+7
+ReferenceError: `a8` is not defined
+ReferenceError: `a9` is not defined
+number
+3000
+5

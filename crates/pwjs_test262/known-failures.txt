@@ -2,14 +2,6 @@
 # --update` adds new failures as `unclassified` and removes tests that pass by now.
 #
 # A test that fails in one mode only has `(strict)` or `(sloppy)` after its path.
-test/annexB/built-ins/RegExp/RegExp-leading-escape-BMP.js: the source text of `eval` cannot have unpaired surrogates
-test/annexB/built-ins/RegExp/RegExp-trailing-escape-BMP.js: the source text of `eval` cannot have unpaired surrogates
-test/built-ins/RegExp/named-groups/duplicate-names-exec.js: a limit of the RegExp engine, see D-08
-test/built-ins/RegExp/named-groups/duplicate-names-match.js: a limit of the RegExp engine, see D-08
-test/built-ins/RegExp/named-groups/duplicate-names-test.js: a limit of the RegExp engine, see D-08
-test/built-ins/RegExp/unicodeSets/class-string-disjunction-ignorecase.js: a limit of the RegExp engine, see D-08
-test/built-ins/RegExp/unicodeSets/property-escape-complement-ignorecase.js: a limit of the RegExp engine, see D-08
-test/built-ins/RegExp/unicodeSets/property-escape-ignorecase-simple-case-folding.js: a limit of the RegExp engine, see D-08
 test/intl402/Collator/usage-de.js: ICU4X has no collation for searching, see D-09
 test/intl402/DisplayNames/prototype/of/type-language-valid.js: ICU4X has no languages with more than three letters, see D-09
 test/intl402/Intl/getCanonicalLocales/non-iana-canon.js: ICU4X has no languages with more than three letters, see D-09
@@ -19,8 +11,3 @@ test/intl402/Locale/prototype/getNumberingSystems/language-subtag-with-more-than
 test/intl402/Locale/prototype/getTextInfo/language-subtag-with-more-than-three-letters.js: ICU4X has no languages with more than three letters, see D-09
 test/intl402/Locale/prototype/maximize/language-subtag-with-more-than-three-letters.js: ICU4X has no languages with more than three letters, see D-09
 test/intl402/PluralRules/prototype/resolvedOptions/plural-categories-order.js: ICU4X has no data for Manx, see D-09
-test/language/identifier-resolution/assign-to-global-undefined.js: finds out that the variable does not exist only after evaluating the value
-test/language/literals/regexp/S7.8.5_A1.1_T2.js: the source text of `eval` cannot have unpaired surrogates
-test/language/literals/regexp/S7.8.5_A1.4_T2.js: the source text of `eval` cannot have unpaired surrogates
-test/language/literals/regexp/S7.8.5_A2.1_T2.js: the source text of `eval` cannot have unpaired surrogates
-test/language/literals/regexp/S7.8.5_A2.4_T2.js: the source text of `eval` cannot have unpaired surrogates

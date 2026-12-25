@@ -124,6 +124,10 @@ ops! {
     /// Initializes a variable that this script declares.
     InitGlobal [Src] [Const],
     DeleteGlobal [Dst] [Const],
+    /// Whether the variable exists.
+    HasGlobal [Dst] [Const],
+    /// Throws that the variable is missing if the register has `false`.
+    CheckGlobal [Src] [Const],
 
     // Objects
     GetNamed [Dst Src] [Const Ic],

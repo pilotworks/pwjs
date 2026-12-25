@@ -66,7 +66,13 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 ## D-08: RegExp engine
 
 **Why:** JS RegExp has lookaround and backreferences and works on UTF-16, so the `regex` crate does not fit. `regress` is a backtracking engine for exactly the JS syntax, including named groups, lookbehind, the `v` flag and modifiers, and it matches both UTF-16 and single units. The parser uses it too, for early errors.
-**Cost:** it only searches, so the `y` flag needs a second program that also matches any single character, see `RegExp::match_at`. A pattern that backtracks a lot cannot be interrupted. A few cases are wrong: backreferences to a name that several groups share, and complements with `v` and `i` together. They are in the list of known failures.
+**Cost:** it only searches, so the `y` flag needs a second program that also matches any single character, see `RegExp::match_at`. A pattern that backtracks a lot cannot be interrupted. The latest version, 0.12.0, had a few cases wrong, deep in how it computes classes, so `third_party/regress` has a copy with changes. Updating means to apply them to the new version, or to drop the copy once they are not needed anymore. `git log third_party/regress` shows them:
+- a reference to a name that several groups share matches all of them in a row, as at most one has a value;
+- with `v` and `i`, set operations and complements work on sets with all case variants;
+- with `v`, the longest string of a class matches first also for `\p{…}` alone, the empty string counts, a negated class that may contain strings is an error, and strings work in a lookbehind;
+- without `u` and `v`, a character outside of ASCII is no variant of one in it, and one whose uppercase form is longer has no variants.
+
+The copy is outside of the workspace, so its code does not follow the rules for the other crates.
 **Revisit when:** RegExp shows up in benchmarks, or needs a JIT.
 
 ## D-09: `Intl`

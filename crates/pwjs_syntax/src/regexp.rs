@@ -167,7 +167,8 @@ fn compile(pattern: &[u32], flags: RegExpFlags) -> Result<Regex, regress::Error>
         multiline: flags.multiline,
         dot_all: flags.dot_all,
         no_opt: false,
-        unicode: flags.unicode,
+        // The `v` flag has all the rules of `u`, apart from those for classes.
+        unicode: flags.has_code_points(),
         unicode_sets: flags.unicode_sets,
     };
     Regex::from_unicode(pattern.iter().copied(), flags)

@@ -448,6 +448,19 @@ impl Vm {
                     let deleted = self.delete(self.realm.global_object, key_of(&code, name));
                     set!(a, Value::from_bool(deleted));
                 }
+                Op::HasGlobal => {
+                    let name = word!();
+                    let index = code.globals[name as usize];
+                    let exists = self.realm.globals.get(index).lexical.is_some()
+                        || check!(self.has_property(self.realm.global_object, key_of(&code, name)));
+                    set!(a, Value::from_bool(exists));
+                }
+                Op::CheckGlobal => {
+                    let name = word!();
+                    if get!(a) == Value::FALSE {
+                        check!(Err(self.throw_undefined_global(&code, name)));
+                    }
+                }
 
                 Op::GetNamed => {
                     let name = word!();

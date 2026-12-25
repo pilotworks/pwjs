@@ -10,5 +10,5 @@ workspace = true
 
 [dependencies]
 bumpalo = "3.20.4"
-regress = { version = "0.12.0", default-features = false, features = ["std", "utf16"] }
+regress = { path = "../../third_party/regress", default-features = false, features = ["std", "utf16"] }
 unicode-id-start = "1.5.0"
