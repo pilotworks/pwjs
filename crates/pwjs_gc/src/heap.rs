@@ -1,6 +1,7 @@
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::mem::{MaybeUninit, offset_of};
 use std::ptr::NonNull;
 
 use crate::cell::{Age, AnyGc, Cell, CellInfo, FREE, Gc, GcBox, Header};
@@ -9,7 +10,7 @@ use crate::cell::{Age, AnyGc, Cell, CellInfo, FREE, Gc, GcBox, Header};
 const BLOCK_SIZE: usize = 16 * 1024;
 /// Space for [`BlockHeader`], which keeps the cells aligned.
 const FIRST_CELL: usize = 16;
-const CELL_SIZES: [usize; 10] = [32, 48, 64, 96, 128, 192, 256, 384, 512, 1024];
+const CELL_SIZES: [usize; 11] = [32, 48, 64, 96, 128, 160, 192, 256, 384, 512, 1024];
 
 /// How much gets allocated at least between two collections.
 const MIN_BUDGET: usize = 8 * 1024 * 1024;
@@ -77,6 +78,9 @@ pub struct Heap {
     allocated: usize,
     /// How many bytes to allocate until the next one.
     budget: usize,
+    /// The same for machine code, which leaves allocations to [`Self::alloc`] from there on.
+    /// 0 while testing with [`Self::set_stress`].
+    limit: usize,
     /// Bytes in use after the last collection.
     live: usize,
     /// Bytes allocated since the last major collection, up to the last collection.
@@ -95,6 +99,41 @@ pub struct Heap {
     allocations: u32,
 }
 
+/// What machine code needs to know to allocate cells like [`Heap::alloc`]: take the first
+/// cell from the list, copy an image from [`cell_image`] into it, and add its size to the
+/// allocated bytes, unless those have reached the limit.
+impl Heap {
+    pub const ALLOCATED: usize = offset_of!(Self, allocated);
+    pub const LIMIT: usize = offset_of!(Self, limit);
+    /// Where a free cell has the address of the next one, or 0.
+    pub const NEXT_FREE: usize = offset_of!(FreeCell, next);
+
+    /// Where the address of the first free cell for a type is, or 0.
+    pub const fn first_free<T: Cell>() -> usize {
+        let class = size_class(size_of::<GcBox<T>>());
+        offset_of!(Self, free) + class * size_of::<Option<NonNull<FreeCell>>>()
+    }
+
+    pub const fn cell_size<T: Cell>() -> usize {
+        CELL_SIZES[size_class(size_of::<GcBox<T>>())]
+    }
+}
+
+/// Returns the contents of a new cell with `value`, which `WORDS` must be the size of. The
+/// value never gets dropped.
+pub fn cell_image<T: Cell, const WORDS: usize>(value: T) -> Box<[MaybeUninit<u64>; WORDS]> {
+    const { assert!(size_of::<GcBox<T>>() == WORDS * size_of::<u64>()) };
+    let mut image = Box::new([MaybeUninit::uninit(); WORDS]);
+    // SAFETY: the size is right, and cells need no more alignment than a word.
+    unsafe {
+        image
+            .as_mut_ptr()
+            .cast::<GcBox<T>>()
+            .write_unaligned(GcBox::new(value));
+    }
+    image
+}
+
 impl Default for Heap {
     fn default() -> Self {
         Self::new()
@@ -109,6 +148,7 @@ impl Heap {
             free: [None; CELL_SIZES.len()],
             allocated: 0,
             budget: MIN_BUDGET,
+            limit: MIN_BUDGET,
             live: 0,
             since_major: 0,
             major_budget: MIN_BUDGET * MAJOR_FACTOR,
@@ -125,6 +165,15 @@ impl Heap {
     /// allocation. Slow, but it finds missing roots.
     pub fn set_stress(&mut self, interval: Option<u32>) {
         self.stress = interval;
+        self.set_limit();
+    }
+
+    fn set_limit(&mut self) {
+        self.limit = if self.stress.is_some() {
+            0
+        } else {
+            self.budget
+        };
     }
 
     /// Makes every minor collection check that no old cell leads to one it did not reach.
@@ -344,6 +393,7 @@ impl Heap {
         self.allocations = 0;
         // Minor collections are cheap, but not free if the heap is big.
         self.budget = (self.live / 4).max(MIN_BUDGET);
+        self.set_limit();
     }
 
     /// Returns the addresses that [`remember`] got for this heap.

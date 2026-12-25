@@ -117,7 +117,7 @@ impl Vm {
             header,
             trace,
         };
-        let error = self.alloc(Object::new(structure, ObjectKind::Error(data)));
+        let error = self.alloc(Object::new(structure, ObjectKind::Error(Box::new(data))));
         if !message.is_undefined() {
             // `stack` comes later, when it is needed.
             error.is_incomplete.set(false);

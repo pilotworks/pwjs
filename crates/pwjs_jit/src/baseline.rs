@@ -7,6 +7,7 @@ use pwjs_runtime::jit::{CallKind, CallResult, CompiledCode, Request, THROWN};
 
 use crate::arm64::{Assembler, Cond, Float, Label, Reg, ZERO};
 use crate::memory::CodeMemory;
+use crate::objects;
 
 /// The registers of the frame.
 const FRAME: Reg = Reg(19);
@@ -15,8 +16,8 @@ const INT32: Reg = Reg(20);
 /// What gets added to the bits of a double.
 const DOUBLE: Reg = Reg(21);
 /// The bits that no pointer to a cell has.
-const NOT_CELL: Reg = Reg(22);
-const VM: Reg = Reg(23);
+pub(crate) const NOT_CELL: Reg = Reg(22);
+pub(crate) const VM: Reg = Reg(23);
 
 const INT32_TAG: u64 = 0xFFFE << 48;
 const DOUBLE_OFFSET: u64 = 1 << 49;
@@ -440,18 +441,38 @@ impl Compiler<'_> {
                 self.set(a, Reg(0));
             }
             Op::NewObject => {
+                let (slow, done) = (self.asm.label(), self.asm.label());
+                objects::new_object(&mut self.asm, helpers, slow);
+                self.asm.jump(done);
+                self.asm.bind(slow);
                 self.asm.mov(Reg(0), VM);
                 self.call(helpers.new_object as usize);
+                self.asm.bind(done);
                 self.set(a, Reg(0));
             }
             Op::DefineNamed => {
+                let (slow, done) = (self.asm.label(), self.asm.label());
+                let ic = self.request.ics[i.words[1] as usize];
+                let key = self.request.keys + word as usize * helpers.key_size;
+                self.get(Reg(0), a);
+                self.asm.mov_imm(Reg(1), ic as u64);
+                self.get(Reg(15), b);
+                objects::add_property(&mut self.asm, helpers, false, slow);
+                self.asm.jump(done);
+                self.asm.bind(slow);
                 self.asm.mov(Reg(0), VM);
-                self.asm.mov(Reg(1), FRAME);
-                self.asm.mov_imm(Reg(2), a.into());
-                self.asm.mov_imm(Reg(3), b.into());
-                let operands = u64::from(word) | u64::from(i.words[1]) << 32;
-                self.asm.mov_imm(Reg(4), operands);
+                self.get(Reg(1), a);
+                self.asm.mov(Reg(2), Reg(15));
+                self.asm.mov_imm(Reg(3), ic as u64);
+                self.asm.mov_imm(Reg(4), key as u64);
                 self.call(helpers.define_named as usize);
+                self.asm.bind(done);
+            }
+            Op::CheckConstructs => {
+                let exit = self.exit(i);
+                self.asm.load_below(Reg(9), FRAME, NEW_TARGET);
+                self.compare_constant(Reg(9), Value::UNDEFINED);
+                self.asm.jump_if(Cond::Eq, exit);
             }
             Op::NewEnv => {
                 self.asm.mov(Reg(0), VM);
@@ -477,20 +498,8 @@ impl Compiler<'_> {
         self.asm.jump_if(Cond::Eq, exit);
     }
 
-    /// Jumps if the value is not an object.
     fn unless_object(&mut self, value: Reg, otherwise: Label) {
-        let helpers = self.request.helpers;
-        self.asm.and(Reg(9), value, NOT_CELL);
-        self.asm.cmp(Reg(9), ZERO);
-        self.asm.jump_if(Cond::Ne, otherwise);
-        // Constants such as `empty` and `false` do not all have one of those bits.
-        self.asm.mov_imm(Reg(12), Value::UNDEFINED.to_bits());
-        self.asm.cmp(value, Reg(12));
-        self.asm.jump_if(Cond::Ls, otherwise);
-        self.asm.load8(Reg(9), value, helpers.cell_kind);
-        self.asm.mov_imm(Reg(12), helpers.object_kind.into());
-        self.asm.cmp(Reg(9), Reg(12));
-        self.asm.jump_if(Cond::Ne, otherwise);
+        objects::unless_object(&mut self.asm, self.request.helpers, value, otherwise);
     }
 
     fn call_function(&mut self, i: &Instruction, kind: CallKind) {
@@ -709,8 +718,13 @@ impl Compiler<'_> {
             self.asm.jump(done);
         }
         self.asm.bind(float);
-        self.unbox_float(Float(0), x, exit);
-        self.unbox_float(Float(1), y, exit);
+        let otherwise = if i.op == Op::Add {
+            self.asm.label()
+        } else {
+            exit
+        };
+        self.unbox_float(Float(0), x, otherwise);
+        self.unbox_float(Float(1), y, otherwise);
         match i.op {
             Op::Add => self.asm.fadd(Float(0), Float(0), Float(1)),
             Op::Sub => self.asm.fsub(Float(0), Float(0), Float(1)),
@@ -718,6 +732,15 @@ impl Compiler<'_> {
             _ => self.asm.fdiv(Float(0), Float(0), Float(1)),
         }
         self.set_float(a, Float(0));
+        if i.op == Op::Add {
+            self.asm.jump(done);
+            self.asm.bind(otherwise);
+            self.asm.mov(Reg(0), VM);
+            self.asm.mov(Reg(1), x);
+            self.asm.mov(Reg(2), y);
+            self.call(self.request.helpers.add_strings as usize);
+            self.set_unless_empty(a, exit);
+        }
         self.asm.bind(done);
     }
 
@@ -774,7 +797,8 @@ impl Compiler<'_> {
         self.asm.load(Reg(9), ic, helpers.ic_fast_structure);
         self.asm.load(Reg(12), base, helpers.object_structure);
         self.asm.cmp(Reg(9), Reg(12));
-        self.asm.jump_if(Cond::Ne, slow);
+        let other = if is_get { slow } else { self.asm.label() };
+        self.asm.jump_if(Cond::Ne, other);
         self.asm.load(slot, ic, helpers.ic_fast_slot);
         self.asm.load(slots, base, helpers.object_slots);
         if is_get {
@@ -786,6 +810,12 @@ impl Compiler<'_> {
             self.asm.store_indexed(Reg(9), slots, slot);
         }
         self.asm.jump(done);
+        if !is_get {
+            self.asm.bind(other);
+            self.get(Reg(15), b);
+            objects::add_property(&mut self.asm, helpers, true, slow);
+            self.asm.jump(done);
+        }
         self.asm.bind(slow);
         if is_get {
             self.asm.mov(Reg(2), VM);

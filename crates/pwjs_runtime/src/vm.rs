@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
+use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 use std::rc::Rc;
 
 use pwjs_bytecode::{CodeBlock, GlobalKind};
-use pwjs_gc::{Cell, Gc, Heap, StackBase};
+use pwjs_gc::{Cell, Gc, Heap, StackBase, cell_image};
 use pwjs_syntax::stack;
 
 use crate::cells::{Environment, JsString, Symbol};
@@ -97,6 +98,9 @@ pub struct Vm {
     pub(crate) logs_gc: bool,
     /// See `LoopRequest::give_up_at`. Goes up with each loop.
     pub(crate) jit_give_up_at: Option<usize>,
+    /// The cell of an object without properties, for machine code. The structure and the
+    /// address of the slots have to be replaced.
+    pub(crate) object_image: Box<[MaybeUninit<u64>; OBJECT_WORDS]>,
     /// A panic in a native function that machine code called.
     pub(crate) panic: Option<Box<dyn std::any::Any + Send>>,
     /// The microtasks to run once the current script or job is done.
@@ -225,7 +229,7 @@ impl Vm {
         });
 
         let null_structure = alloc(&mut heap, Structure::root(None));
-        let object_prototype = Object::new(null_structure, ObjectKind::Ordinary);
+        let object_prototype = Object::new(null_structure, ObjectKind::ordinary());
         let object_prototype = alloc(&mut heap, object_prototype);
         let structure = alloc(&mut heap, Structure::root(Some(object_prototype)));
         object_prototype.set_structure_for_children(structure);
@@ -241,23 +245,23 @@ impl Vm {
         let number_prototype = object(ObjectKind::Primitive(Value::from_i32(0)));
         let string_prototype = object(ObjectKind::Primitive(empty));
         let boolean_prototype = object(ObjectKind::Primitive(Value::FALSE));
-        let symbol_prototype = object(ObjectKind::Ordinary);
+        let symbol_prototype = object(ObjectKind::ordinary());
         let global_object = object(ObjectKind::Global);
-        let protos = [(); Proto::COUNT].map(|()| object(ObjectKind::Ordinary));
-        let iterator_prototype = object(ObjectKind::Ordinary);
+        let protos = [(); Proto::COUNT].map(|()| object(ObjectKind::ordinary()));
+        let iterator_prototype = object(ObjectKind::ordinary());
         // All others inherit from the first one.
-        let error_prototype = object(ObjectKind::Ordinary);
+        let error_prototype = object(ObjectKind::ordinary());
         let structure = alloc(&mut heap, Structure::root(Some(error_prototype)));
         error_prototype.set_structure_for_children(structure);
         let mut error_prototypes = [error_prototype; 7];
         for prototype in &mut error_prototypes[1..] {
-            *prototype = alloc(&mut heap, Object::new(structure, ObjectKind::Ordinary));
+            *prototype = alloc(&mut heap, Object::new(structure, ObjectKind::ordinary()));
         }
 
         let structure = alloc(&mut heap, Structure::root(Some(iterator_prototype)));
         iterator_prototype.set_structure_for_children(structure);
         let [array_iterator_prototype, string_iterator_prototype] =
-            [(); 2].map(|()| alloc(&mut heap, Object::new(structure, ObjectKind::Ordinary)));
+            [(); 2].map(|()| alloc(&mut heap, Object::new(structure, ObjectKind::ordinary())));
 
         let stack = Stack::new();
         let mut vm = Self {
@@ -307,6 +311,7 @@ impl Vm {
             jit_compiler: None,
             logs_gc: false,
             jit_give_up_at: None,
+            object_image: object_image(null_structure),
             panic: None,
             jobs: Jobs::default(),
             rejections: Vec::new(),
@@ -462,6 +467,18 @@ impl Vm {
 }
 
 /// Allocates while the VM does not exist yet, so without collecting.
+/// The size of the cell of an object.
+pub(crate) const OBJECT_WORDS: usize = Heap::cell_size::<Object>() / size_of::<u64>();
+
+fn object_image(structure: Gc<Structure>) -> Box<[MaybeUninit<u64>; OBJECT_WORDS]> {
+    let object = Object::new(structure, ObjectKind::ordinary());
+    if let ObjectKind::Ordinary(room) = &object.kind {
+        // SAFETY: nothing uses the slots of the image. Each copy gets the address of its own.
+        unsafe { object.slots.use_inline(room) };
+    }
+    cell_image(object)
+}
+
 fn alloc<T: Cell>(heap: &mut Heap, value: T) -> Gc<T> {
     // SAFETY: all of these become roots of the VM, which owns the heap.
     unsafe { heap.alloc(value) }

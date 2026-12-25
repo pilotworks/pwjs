@@ -15,7 +15,7 @@ use crate::value::Value;
 use crate::vm::Vm;
 
 /// The longest string allowed, the same as in V8.
-const MAX_STRING_LENGTH: usize = (1 << 29) - 24;
+pub(crate) const MAX_STRING_LENGTH: usize = (1 << 29) - 24;
 
 /// <https://tc39.es/ecma262/#sec-isstrictlyequal>
 pub(crate) fn strict_equals(a: Value, b: Value) -> bool {
@@ -124,7 +124,7 @@ impl Vm {
     }
 
     /// <https://tc39.es/ecma262/#sec-applystringornumericbinaryoperator>
-    fn add(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
+    pub(crate) fn add(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
         let a = self.to_primitive(a, Hint::Default)?;
         let b = self.to_primitive(b, Hint::Default)?;
         if a.downcast::<JsString>().is_none() && b.downcast::<JsString>().is_none() {

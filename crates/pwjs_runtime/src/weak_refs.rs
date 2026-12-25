@@ -175,11 +175,11 @@ fn registry_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     }
     let prototype = vm.prototype_for(new_target, vm.proto(Proto::FinalizationRegistry))?;
     let structure = vm.root_structure(Some(prototype));
-    let registry = ObjectKind::FinalizationRegistry(Registry {
+    let registry = ObjectKind::FinalizationRegistry(Box::new(Registry {
         cleanup,
         entries: RefCell::default(),
         ready: RefCell::default(),
-    });
+    }));
     let object = vm.alloc(Object::new(structure, registry));
     vm.registries.push(object);
     Ok(Value::from_cell(object))

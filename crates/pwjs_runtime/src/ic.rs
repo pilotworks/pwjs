@@ -13,10 +13,12 @@ use std::mem::offset_of;
 
 use pwjs_gc::{AnyGc, Gc, Tracer};
 
+use pwjs_syntax::ast::FunctionKind;
+
 use crate::cells::JsString;
 use crate::code::Code;
 use crate::error::Throw;
-use crate::object::{Object, ObjectKind, accessor};
+use crate::object::{Object, ObjectKind, accessor, push_slot};
 use crate::property::{Attributes, PropertyKey};
 use crate::structure::Structure;
 use crate::typed_arrays::numeric_index;
@@ -68,7 +70,7 @@ enum Found {
 
 #[derive(Default)]
 pub struct PropertyIc {
-    /// The first entry in a form for machine code, if it is [`Found::Own`].
+    /// The first entry in a form for machine code, if it is about an own property.
     fast: Fast,
     first: Cell<Entry>,
     rest: OnceCell<Box<[Cell<Entry>; MORE]>>,
@@ -82,6 +84,11 @@ struct Fast {
     /// The address of the structure, or 0.
     structure: Cell<usize>,
     slot: Cell<usize>,
+    /// For [`Found::Added`] and [`Found::Defined`]: the address of the structure before, or 0,
+    /// and of the one after.
+    before: Cell<usize>,
+    after: Cell<usize>,
+    epoch: Cell<u32>,
 }
 
 /// Marks an epoch that no entry can rely on.
@@ -90,6 +97,9 @@ const NO_EPOCH: u32 = u32::MAX;
 impl PropertyIc {
     pub(crate) const FAST_STRUCTURE: usize = offset_of!(Self, fast) + offset_of!(Fast, structure);
     pub(crate) const FAST_SLOT: usize = offset_of!(Self, fast) + offset_of!(Fast, slot);
+    pub(crate) const FAST_BEFORE: usize = offset_of!(Self, fast) + offset_of!(Fast, before);
+    pub(crate) const FAST_AFTER: usize = offset_of!(Self, fast) + offset_of!(Fast, after);
+    pub(crate) const FAST_EPOCH: usize = offset_of!(Self, fast) + offset_of!(Fast, epoch);
 
     fn set_first(&self, entry: Entry) {
         self.first.set(entry);
@@ -99,6 +109,18 @@ impl PropertyIc {
         };
         self.fast.structure.set(structure);
         self.fast.slot.set(slot);
+        let (after, epoch) = match entry.found {
+            Found::Added { next, epoch } => (Some(next), epoch),
+            Found::Defined(next) => (Some(next), 0),
+            _ => (None, 0),
+        };
+        let before = entry.structure.filter(|_| after.is_some());
+        let address = |structure: Option<Gc<Structure>>| {
+            structure.map_or(0, |structure| AnyGc::from(structure).addr())
+        };
+        self.fast.before.set(address(before));
+        self.fast.after.set(address(after));
+        self.fast.epoch.set(epoch);
     }
 
     /// Reads a property if that takes neither a getter nor anything new.
@@ -233,10 +255,16 @@ pub struct CallIc {
     /// Whether there was a call, for machine code.
     is_known: Cell<bool>,
     callee: Cell<Callee>,
+    /// For `new`: the structure of a class that has its `prototype` in this slot. `None` is 0.
+    class: Cell<Option<Gc<Structure>>>,
+    prototype_slot: Cell<usize>,
 }
 
 impl CallIc {
     pub(crate) const IS_KNOWN: usize = offset_of!(Self, is_known);
+
+    pub(crate) const CLASS: usize = offset_of!(Self, class);
+    pub(crate) const PROTOTYPE_SLOT: usize = offset_of!(Self, prototype_slot);
 
     pub(crate) fn callee(&self) -> Callee {
         self.callee.get()
@@ -267,6 +295,9 @@ impl CallIc {
             self.callee.set(Callee::Unknown);
             self.is_known.set(false);
         }
+        let class = self.class.get();
+        self.class
+            .set(class.filter(|class| tracer.is_marked((*class).into())));
     }
 }
 
@@ -281,6 +312,37 @@ fn has_plain_names(object: &Object, is_length: bool, is_numeric: bool) -> bool {
 }
 
 impl Vm {
+    /// Like `new_instance`, for a function that `new` calls. Remembers where the function has
+    /// its `prototype`.
+    pub(crate) fn new_instance_cached(
+        &mut self,
+        class: Gc<Object>,
+        ic: &CallIc,
+    ) -> Result<Value, Throw> {
+        let code = class.as_function().map(|function| function.code);
+        let is_base = code.is_some_and(|code| code.kind != Some(FunctionKind::DerivedConstructor));
+        let structure = class.structure.get();
+        if is_base && ic.class.get() == Some(structure) {
+            let prototype = class.slots.get(ic.prototype_slot.get());
+            let prototype = prototype.downcast::<Object>();
+            if let Some(structure) = prototype.and_then(|p| p.structure_for_children.get()) {
+                let object = Object::new(structure, ObjectKind::ordinary());
+                return Ok(Value::from_cell(self.alloc(object)));
+            }
+        }
+        let instance = self.new_instance(class, Value::from_cell(class))?;
+        let structure = class.structure.get();
+        if is_base
+            && !structure.is_dictionary
+            && let Some((slot, attributes)) = structure.lookup(self.names.prototype)
+            && !attributes.has(Attributes::ACCESSOR)
+        {
+            ic.class.set(Some(structure));
+            ic.prototype_slot.set(slot);
+        }
+        Ok(instance)
+    }
+
     /// Must be called when anything but the value of a property changes in an object that
     /// may be a prototype.
     #[inline]
@@ -464,7 +526,7 @@ impl Vm {
             Some(Found::Added { next, epoch })
                 if epoch == self.prototype_epoch && can_grow(&object) =>
             {
-                self.push_slot(&object, next, value);
+                self.push_slot(object, next, value);
                 return Ok(());
             }
             _ => {}
@@ -520,7 +582,7 @@ impl Vm {
             Some(Found::Added { next, epoch })
                 if epoch == self.prototype_epoch && can_grow(&object) =>
             {
-                self.push_slot(&object, next, value);
+                self.push_slot(object, next, value);
             }
             _ => return false,
         }
@@ -541,7 +603,7 @@ impl Vm {
             && let Found::Defined(next) = entry.found
             && can_grow(&object)
         {
-            self.push_slot(&object, next, value);
+            self.push_slot(object, next, value);
             return;
         }
         self.define(object, key, value, Attributes::DEFAULT);
@@ -556,10 +618,10 @@ impl Vm {
 
     /// Adds the property that leads to the structure `next`.
     #[inline]
-    fn push_slot(&mut self, object: &Object, next: Gc<Structure>, value: Value) {
+    fn push_slot(&mut self, object: Gc<Object>, next: Gc<Structure>, value: Value) {
         object.set_structure(next);
-        object.slots.push(value);
-        self.heap.add_bytes(size_of::<Value>());
+        let bytes = push_slot(object, value);
+        self.heap.add_bytes(bytes);
     }
 }
 

@@ -846,7 +846,7 @@ pub(crate) fn object_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result 
             ObjectKind::Primitive(value) if value.as_bool().is_some() => "Boolean",
             ObjectKind::Primitive(value) if value.downcast::<JsString>().is_some() => "String",
             ObjectKind::Primitive(_)
-            | ObjectKind::Ordinary
+            | ObjectKind::Ordinary(_)
             | ObjectKind::ArrayIterator(_)
             | ObjectKind::StringIterator(_)
             | ObjectKind::Map(_)

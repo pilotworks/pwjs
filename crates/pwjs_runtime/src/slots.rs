@@ -1,7 +1,8 @@
 //! The values of the properties of an object.
 
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error, realloc};
-use std::cell::Cell;
+use std::cell::{Cell, UnsafeCell};
+use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 
 use pwjs_gc::{Trace, Tracer, remember};
@@ -18,11 +19,33 @@ pub(crate) struct Slots {
     /// The write barrier of the cell with these slots: whether the GC has not traced it
     /// yet, or knows already that it changed since.
     dirty: Cell<bool>,
+    /// Whether the values are in an [`InlineSlots`] instead of memory of their own.
+    is_inline: Cell<bool>,
+}
+
+/// Room for a few values in the cell itself.
+#[repr(transparent)]
+pub(crate) struct InlineSlots(UnsafeCell<[MaybeUninit<Value>; InlineSlots::COUNT]>);
+
+impl InlineSlots {
+    /// As many as fit without making objects bigger.
+    pub const COUNT: usize = 6;
+
+    pub const fn new() -> Self {
+        Self(UnsafeCell::new(
+            [const { MaybeUninit::uninit() }; Self::COUNT],
+        ))
+    }
 }
 
 impl Slots {
     /// Where the flag is, for machine code.
     pub const DIRTY: usize = std::mem::offset_of!(Self, dirty);
+
+    pub const VALUES: usize = std::mem::offset_of!(Self, values);
+    pub const LENGTH: usize = std::mem::offset_of!(Self, length);
+    pub const CAPACITY: usize = std::mem::offset_of!(Self, capacity);
+    pub const IS_INLINE: usize = std::mem::offset_of!(Self, is_inline);
 
     const FIRST_CAPACITY: u32 = 4;
 
@@ -32,6 +55,36 @@ impl Slots {
             length: Cell::new(0),
             capacity: Cell::new(0),
             dirty: Cell::new(true),
+            is_inline: Cell::new(false),
+        }
+    }
+
+    /// Makes an empty list keep its first values in `room`.
+    ///
+    /// # Safety
+    ///
+    /// `room` must be in the same cell, which means that both never move and go away
+    /// together. Nothing else may use it.
+    #[inline]
+    pub unsafe fn use_inline(&self, room: &InlineSlots) {
+        debug_assert!(self.capacity.get() == 0);
+        // SAFETY: a reference is not null.
+        self.values
+            .set(unsafe { NonNull::new_unchecked(room.0.get().cast()) });
+        self.capacity.set(InlineSlots::COUNT as u32);
+        self.is_inline.set(true);
+    }
+
+    pub fn capacity(&self) -> u32 {
+        self.capacity.get()
+    }
+
+    /// Returns how much memory the values take up outside of the cell.
+    pub fn bytes(&self) -> usize {
+        if self.is_inline.get() {
+            0
+        } else {
+            self.len() * size_of::<Value>()
         }
     }
 
@@ -100,9 +153,18 @@ impl Slots {
             .max(Self::FIRST_CAPACITY);
         let layout = Self::layout(new);
         // SAFETY: the layout is not empty, and `values` was allocated here with the layout
-        // of the old capacity if that is not 0.
+        // of the old capacity if that is not 0 and they are not inline.
         let values = unsafe {
-            if old == 0 {
+            if self.is_inline.get() {
+                let values = alloc(layout);
+                if !values.is_null() {
+                    let old_values = self.values.get().as_ptr();
+                    values
+                        .cast::<Cell<Value>>()
+                        .copy_from_nonoverlapping(old_values, self.len());
+                }
+                values
+            } else if old == 0 {
                 alloc(layout)
             } else {
                 realloc(
@@ -117,6 +179,7 @@ impl Slots {
         };
         self.values.set(values.cast());
         self.capacity.set(new);
+        self.is_inline.set(false);
     }
 
     /// Keeps only the values in these slots, in this order.
@@ -136,7 +199,7 @@ impl Slots {
 impl Drop for Slots {
     fn drop(&mut self) {
         let capacity = self.capacity.get();
-        if capacity > 0 {
+        if capacity > 0 && !self.is_inline.get() {
             // SAFETY: allocated in `grow` with this layout. Values need no drop.
             unsafe { dealloc(self.values.get().as_ptr().cast(), Self::layout(capacity)) };
         }
@@ -165,5 +228,18 @@ mod tests {
             Value::NULL,
         ];
         assert!(slots.iter().eq(expected));
+    }
+
+    #[test]
+    fn leaves_the_room_in_the_cell() {
+        let (slots, room) = (Slots::new(), InlineSlots::new());
+        // SAFETY: neither of the two moves, and nothing else uses `room`.
+        unsafe { slots.use_inline(&room) };
+        let count = InlineSlots::COUNT as i32;
+        (0..count).for_each(|i| slots.push(Value::from_i32(i)));
+        assert_eq!((slots.bytes(), slots.capacity()), (0, count as u32));
+        (count..20).for_each(|i| slots.push(Value::from_i32(i)));
+        assert!(slots.iter().eq((0..20).map(Value::from_i32)));
+        assert_eq!(slots.bytes(), 20 * size_of::<Value>());
     }
 }

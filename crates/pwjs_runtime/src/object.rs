@@ -26,7 +26,7 @@ use crate::property::{Attributes, Descriptor, PropertyKey, Slot};
 use crate::proxies::ProxyData;
 use crate::regexps::{RegExpData, RegExpStringIterator};
 use crate::rooted::RootedVec;
-use crate::slots::Slots;
+use crate::slots::{InlineSlots, Slots};
 use crate::structure::Structure;
 use crate::typed_arrays::{TypedArray, numeric_index};
 use crate::value::Value;
@@ -52,7 +52,8 @@ pub struct Object {
 /// belongs to the variant.
 #[repr(C, u8)]
 pub(crate) enum ObjectKind {
-    Ordinary = 0,
+    /// Has room for its first properties, where the other kinds keep what belongs to them.
+    Ordinary(InlineSlots) = 0,
     Function(Function) = ObjectKind::FUNCTION,
     Native(NativeFunction),
     Bound(BoundFunction),
@@ -60,13 +61,13 @@ pub(crate) enum ObjectKind {
     Closure(NativeClosure),
     Array(ArrayLength),
     Arguments(MappedArguments),
-    Error(ErrorData),
+    Error(Box<ErrorData>),
     /// The object form of a string, number, boolean or symbol.
     Primitive(Value),
     ArrayIterator(ArrayIterator),
     StringIterator(StringIterator),
-    Map(Table),
-    Set(Table),
+    Map(Box<Table>),
+    Set(Box<Table>),
     MapIterator(MapIterator),
     WeakMap(Gc<WeakTable>),
     WeakSet(Gc<WeakTable>),
@@ -80,11 +81,11 @@ pub(crate) enum ObjectKind {
     /// Never visible to scripts.
     Module(Box<Module>),
     Namespace(Box<Namespace>),
-    ArrayBuffer(ArrayBuffer),
+    ArrayBuffer(Box<ArrayBuffer>),
     TypedArray(TypedArray),
     DataView(View),
     WeakRef(Gc<WeakCell>),
-    FinalizationRegistry(Registry),
+    FinalizationRegistry(Box<Registry>),
     Promise(PromiseData),
     RegExp(RegExpData),
     RegExpStringIterator(RegExpStringIterator),
@@ -98,6 +99,10 @@ pub(crate) enum ObjectKind {
 impl ObjectKind {
     /// The tag of functions.
     pub const FUNCTION: u8 = 1;
+    pub const fn ordinary() -> Self {
+        Self::Ordinary(InlineSlots::new())
+    }
+
     /// Where the contents of a variant start.
     pub const CONTENTS: usize = align_of::<Self>();
 }
@@ -208,7 +213,7 @@ impl ObjectKind {
     /// dirty. The GC always traces such objects, which are not that many.
     pub fn can_change(&self) -> bool {
         match self {
-            Self::Ordinary
+            Self::Ordinary(_)
             | Self::Native(_)
             | Self::Bound(_)
             | Self::Array(_)
@@ -223,6 +228,22 @@ impl ObjectKind {
             _ => true,
         }
     }
+}
+
+/// Adds a value to an object, for a property that its structure covers. Returns how much memory
+/// that takes outside of the cell.
+#[inline]
+pub(crate) fn push_slot(object: Gc<Object>, value: Value) -> usize {
+    let slots = &object.slots;
+    if slots.capacity() == 0
+        && let ObjectKind::Ordinary(room) = &object.kind
+    {
+        // SAFETY: both are in this cell, and only its slots use the room.
+        unsafe { slots.use_inline(room) };
+    }
+    let before = slots.bytes();
+    slots.push(value);
+    slots.bytes() - before
 }
 
 impl Object {
@@ -278,7 +299,7 @@ impl Object {
             ObjectKind::FinalizationRegistry(registry) => registry.bytes(),
             _ => 0,
         };
-        own + self.slots.len() * size_of::<Value>() + self.elements.borrow().bytes()
+        own + self.slots.bytes() + self.elements.borrow().bytes()
     }
 
     pub(crate) fn as_function(&self) -> Option<&Function> {
@@ -344,7 +365,7 @@ pub(crate) fn is_callable(value: Value) -> bool {
 impl Vm {
     pub(crate) fn new_object(&mut self, prototype: Option<Gc<Object>>) -> Gc<Object> {
         let structure = self.root_structure(prototype);
-        self.alloc(Object::new(structure, ObjectKind::Ordinary))
+        self.alloc(Object::new(structure, ObjectKind::ordinary()))
     }
 
     /// Creates the properties that were put off, see `Object::is_incomplete`.
@@ -530,8 +551,8 @@ impl Vm {
             self.note_prototype_change(&object);
             let next = self.extend_structure(structure, key, attributes);
             object.set_structure(next);
-            object.slots.push(value);
-            self.heap.add_bytes(size_of::<Value>());
+            let bytes = push_slot(object, value);
+            self.heap.add_bytes(bytes);
             return;
         };
         if attributes != old_attributes {
@@ -1488,4 +1509,20 @@ fn set_array_length(object: Gc<Object>, new: u32) -> bool {
         Err(index) => index + 1,
     });
     result.is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn objects_stay_small() {
+        // With the header, this is one of the sizes of cells. A bigger variant of
+        // `ObjectKind` belongs into a box.
+        assert_eq!(size_of::<Object>(), 144);
+        assert_eq!(
+            size_of::<ObjectKind>(),
+            ObjectKind::CONTENTS + size_of::<InlineSlots>()
+        );
+    }
 }

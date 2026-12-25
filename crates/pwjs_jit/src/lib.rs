@@ -10,6 +10,8 @@ mod baseline;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub mod memory;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+mod objects;
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 mod optimizing;
 
 /// The compiler for this platform, if there is one.

@@ -252,7 +252,10 @@ impl Vm {
         };
         // The bytes count, see `Object::storage_bytes`.
         let structure = self.root_structure(Some(prototype));
-        Ok(self.alloc(Object::new(structure, ObjectKind::ArrayBuffer(buffer))))
+        Ok(self.alloc(Object::new(
+            structure,
+            ObjectKind::ArrayBuffer(Box::new(buffer)),
+        )))
     }
 
     #[cold]

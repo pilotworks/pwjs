@@ -339,7 +339,7 @@ impl Vm {
         }
         let prototype = self.proto(Proto::Set);
         let structure = self.root_structure(Some(prototype));
-        Value::from_cell(self.alloc(Object::new(structure, ObjectKind::Set(table))))
+        Value::from_cell(self.alloc(Object::new(structure, ObjectKind::Set(Box::new(table)))))
     }
 
     /// Creates the object for a call by `new` of one of these classes.
@@ -418,7 +418,7 @@ fn this_table(vm: &mut Vm, this: Value, is_set: bool) -> Result<Gc<Object>> {
 // Map
 
 fn map_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
-    let kind = ObjectKind::Map(Table::default());
+    let kind = ObjectKind::Map(Box::default());
     let map = vm.new_collection(this, "Map", Proto::Map, kind)?;
     vm.fill_collection(map, arg(args, 0), "set", true)
 }
@@ -477,7 +477,7 @@ fn map_get_or_insert_computed(vm: &mut Vm, this: Value, args: &[Value]) -> Resul
 
 /// <https://tc39.es/ecma262/#sec-map.groupby>
 fn map_group_by(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
-    let kind = ObjectKind::Map(Table::default());
+    let kind = ObjectKind::Map(Box::default());
     let map = vm.new_collection(Value::EMPTY, "Map", Proto::Map, kind)?;
     group_by(vm, arg(args, 0), arg(args, 1), |vm, key, value| {
         let group = match table(&map).get(key) {
@@ -577,7 +577,7 @@ impl Vm {
 // Set
 
 fn set_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
-    let kind = ObjectKind::Set(Table::default());
+    let kind = ObjectKind::Set(Box::default());
     let set = vm.new_collection(this, "Set", Proto::Set, kind)?;
     vm.fill_collection(set, arg(args, 0), "add", false)
 }

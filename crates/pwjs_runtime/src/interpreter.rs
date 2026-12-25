@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use pwjs_bytecode::{Handler, Instruction, Op};
 use pwjs_gc::Gc;
-use pwjs_syntax::ast::Flow;
+use pwjs_syntax::ast::{Flow, FunctionKind};
 
 use crate::cells::{Accessor, Environment, JsBigInt, JsString, Symbol};
 use crate::code::{CallPath, Code, LoopState};
@@ -1420,6 +1420,7 @@ fn jit_request<'a>(code: &'a Code, ics: &'a [usize], is_test: bool) -> Request<'
         helpers: &HELPERS,
         strict: code.strict,
         call_ics: code.call_ics.as_ptr().expose_provenance(),
+        keys: code.keys.as_ptr().expose_provenance(),
     }
 }
 
@@ -1483,7 +1484,7 @@ fn functions_in_loop(code: Gc<Code>, start: u32, end: u32) -> Vec<FunctionInLoop
                 Callee::Unknown => LoopCallee::Unknown,
                 Callee::Native if i.op != Op::New => LoopCallee::Native,
                 Callee::Function(callee)
-                    if i.op != Op::New
+                    if (i.op != Op::New || creates_this(&callee))
                         && !code.uses_arguments
                         && functions[index].path.len() < MAX_INLINED_DEPTH
                         && functions.len() <= MAX_INLINED
@@ -1501,6 +1502,11 @@ fn functions_in_loop(code: Gc<Code>, start: u32, end: u32) -> Vec<FunctionInLoop
         index += 1;
     }
     functions
+}
+
+/// Whether `new` accepts the function and gives it a new object.
+fn creates_this(code: &Code) -> bool {
+    code.is_constructor() && code.kind != Some(FunctionKind::DerivedConstructor)
 }
 
 fn can_be_inlined(code: &Code) -> bool {

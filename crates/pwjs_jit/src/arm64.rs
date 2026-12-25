@@ -269,6 +269,16 @@ impl Assembler {
             .push(0x8B00_0C00 | index | base | u32::from(dst.0));
     }
 
+    /// Copies 32 bytes at an offset. Uses the float registers 16 and 17.
+    pub fn copy_32(&mut self, dst: Reg, src: Reg, offset: usize) {
+        assert!(offset.is_multiple_of(16) && offset < 1024);
+        let operands = (offset as u32 / 16) << 15 | 17 << 10 | 16;
+        self.code
+            .push(0xAD40_0000 | operands | u32::from(src.0) << 5);
+        self.code
+            .push(0xAD00_0000 | operands | u32::from(dst.0) << 5);
+    }
+
     /// Subtracts a small constant.
     pub fn sub_imm(&mut self, dst: Reg, src: Reg, value: u32) {
         assert!(value < 4096);

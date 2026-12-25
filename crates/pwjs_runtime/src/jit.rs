@@ -16,16 +16,16 @@ use std::any::Any;
 use std::mem::offset_of;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use pwjs_gc::Gc;
+use pwjs_gc::{Gc, Heap};
 
-use crate::cells::Environment;
+use crate::cells::{Environment, JsString};
 use crate::code::{Code, JitState};
 use crate::convert::to_boolean;
 use crate::error::Throw;
 use crate::ic::{CallIc, PropertyIc};
 use crate::object::{Function, Object, ObjectKind};
-use crate::operators::strict_equals;
-use crate::property::Attributes;
+use crate::operators::{MAX_STRING_LENGTH, strict_equals};
+use crate::property::{Attributes, PropertyKey};
 use crate::slots::Slots;
 use crate::stack::{Call, Frame, ReturnTo, Stack};
 use crate::value::Value;
@@ -48,6 +48,8 @@ pub struct Request<'a> {
     pub strict: bool,
     /// The address of the first cache for a call. See `Helpers::call_ic_size`.
     pub call_ics: usize,
+    /// The address of the property key for the first constant. See `Helpers::key_size`.
+    pub keys: usize,
 }
 
 pub struct CompiledCode {
@@ -218,7 +220,41 @@ pub struct Helpers {
     pub call_native: CallHelper,
     /// These allocate, and so can run the GC.
     pub new_object: unsafe extern "C" fn(*mut Vm) -> Value,
-    pub define_named: unsafe extern "C" fn(*mut Vm, *mut u64, u64, u64, u64),
+    /// Gets the object, the value, the cache and the key.
+    pub define_named:
+        unsafe extern "C" fn(*mut Vm, Value, Value, *const PropertyIc, *const Option<PropertyKey>),
+    pub key_size: usize,
+    /// Creates `this` for a function that `new` calls. Can throw.
+    pub new_instance: unsafe extern "C" fn(*mut Vm, Value, *const CallIc) -> CallResult,
+    /// Adds two values if one is a string and the other one too, or a number.
+    pub add_strings: unsafe extern "C" fn(*mut Vm, Value, Value) -> Value,
+    /// For allocating objects, see `Heap::ALLOCATED`.
+    pub vm_allocated: usize,
+    pub vm_limit: usize,
+    pub vm_free_object: usize,
+    pub next_free: usize,
+    /// In bytes, as a multiple of 32.
+    pub object_size: usize,
+    /// Where the VM has the address of a cell to copy.
+    pub vm_object_image: usize,
+    pub vm_object_prototype: usize,
+    pub vm_prototype_epoch: usize,
+    /// Where an object has its first slots.
+    pub object_inline_slots: usize,
+    pub object_slot_count: usize,
+    pub object_slot_capacity: usize,
+    pub object_slots_are_inline: usize,
+    pub object_is_extensible: usize,
+    pub object_is_incomplete: usize,
+    /// Where a prototype has the structure for new objects, or 0.
+    pub object_children: usize,
+    /// For adding a property: the structures before and after, and the epoch of the VM.
+    pub ic_before: usize,
+    pub ic_after: usize,
+    pub ic_epoch: usize,
+    /// For `new`: the structure of the function, and the slot with its `prototype`.
+    pub call_ic_class: usize,
+    pub call_ic_prototype_slot: usize,
     pub new_environment: unsafe extern "C" fn(*mut Vm, Value, u64) -> Value,
     pub outer_environment: extern "C" fn(Value) -> Value,
     /// The start of the values, in an object and in an environment. Both begin with it.
@@ -265,9 +301,39 @@ pub(crate) static HELPERS: Helpers = Helpers {
     call_native,
     new_object,
     define_named,
+    key_size: size_of::<Option<PropertyKey>>(),
+    new_instance,
+    add_strings,
+    vm_allocated: offset_of!(Vm, heap) + Heap::ALLOCATED,
+    vm_limit: offset_of!(Vm, heap) + Heap::LIMIT,
+    vm_free_object: offset_of!(Vm, heap) + Heap::first_free::<Object>(),
+    next_free: Heap::NEXT_FREE,
+    object_size: {
+        assert!(Heap::cell_size::<Object>().is_multiple_of(32));
+        Heap::cell_size::<Object>()
+    },
+    vm_object_image: offset_of!(Vm, object_image),
+    vm_object_prototype: offset_of!(Vm, object_prototype),
+    vm_prototype_epoch: offset_of!(Vm, prototype_epoch),
+    object_inline_slots: Gc::<Object>::VALUE_OFFSET
+        + offset_of!(Object, kind)
+        + ObjectKind::CONTENTS,
+    object_slot_count: Gc::<Object>::VALUE_OFFSET + offset_of!(Object, slots) + Slots::LENGTH,
+    object_slot_capacity: Gc::<Object>::VALUE_OFFSET + offset_of!(Object, slots) + Slots::CAPACITY,
+    object_slots_are_inline: Gc::<Object>::VALUE_OFFSET
+        + offset_of!(Object, slots)
+        + Slots::IS_INLINE,
+    object_is_extensible: Gc::<Object>::VALUE_OFFSET + offset_of!(Object, is_extensible),
+    object_is_incomplete: Gc::<Object>::VALUE_OFFSET + offset_of!(Object, is_incomplete),
+    object_children: Gc::<Object>::VALUE_OFFSET + offset_of!(Object, structure_for_children),
+    ic_before: PropertyIc::FAST_BEFORE,
+    ic_after: PropertyIc::FAST_AFTER,
+    ic_epoch: PropertyIc::FAST_EPOCH,
+    call_ic_class: CallIc::CLASS,
+    call_ic_prototype_slot: CallIc::PROTOTYPE_SLOT,
     new_environment,
     outer_environment,
-    object_slots: Gc::<Object>::VALUE_OFFSET + offset_of!(Object, slots),
+    object_slots: Gc::<Object>::VALUE_OFFSET + offset_of!(Object, slots) + Slots::VALUES,
     object_dirty: Gc::<Object>::VALUE_OFFSET + offset_of!(Object, slots) + Slots::DIRTY,
     environment_dirty: Gc::<Environment>::VALUE_OFFSET
         + offset_of!(Environment, slots)
@@ -393,7 +459,7 @@ unsafe extern "C" fn call(
             // SAFETY: the frame is on the stack.
             unsafe { frame.save_pc(position) };
             let (this, new_target) = if constructs {
-                match vm.new_instance(object, callee) {
+                match vm.new_instance_cached(object, ic) {
                     Ok(this) => (this, callee),
                     Err(Throw) => return CallResult::new(CallResult::THROWN),
                 }
@@ -481,30 +547,59 @@ unsafe extern "C" fn new_object(vm: *mut Vm) -> Value {
 
 /// # Safety
 ///
-/// `registers` must be the current frame, and the rest must be from a `DefineNamed` in its
-/// code.
+/// `vm` must be valid, and the rest must be from a `DefineNamed`.
 unsafe extern "C" fn define_named(
     vm: *mut Vm,
-    registers: *mut u64,
-    object: u64,
-    value: u64,
-    operands: u64,
+    object: Value,
+    value: Value,
+    ic: *const PropertyIc,
+    key: *const Option<PropertyKey>,
 ) {
     // SAFETY: as in `call`.
-    let (vm, frame) = unsafe { (&mut *vm, Frame::from_registers(registers)) };
-    // SAFETY: `CodeBlock::verify` checked the registers.
-    let (code, object, value) = unsafe {
-        (
-            frame.code(),
-            frame.get(object as u32),
-            frame.get(value as u32),
-        )
-    };
-    let (name, ic) = (operands as u32, (operands >> 32) as usize);
+    let (vm, ic, key) = unsafe { (&mut *vm, &*ic, *key) };
     let object = object.downcast().expect("the register holds an object");
-    let key = code.keys[name as usize].expect("the constant is a name");
-    vm.define_cached(object, key, value, &code.ics[ic]);
+    let key = key.expect("the constant is a name");
+    vm.define_cached(object, key, value, ic);
 }
+
+/// # Safety
+///
+/// `vm` and `ic` must be valid, and `callee` a function that `new` accepts.
+unsafe extern "C" fn new_instance(vm: *mut Vm, callee: Value, ic: *const CallIc) -> CallResult {
+    // SAFETY: as in `call`.
+    let (vm, ic) = unsafe { (&mut *vm, &*ic) };
+    let class = callee.downcast().expect("the callee was checked");
+    match vm.new_instance_cached(class, ic) {
+        Ok(this) => CallResult {
+            address: CallResult::DONE,
+            value: this.to_bits(),
+        },
+        Err(Throw) => CallResult::new(CallResult::THROWN),
+    }
+}
+
+/// # Safety
+///
+/// `vm` must be valid.
+unsafe extern "C" fn add_strings(vm: *mut Vm, a: Value, b: Value) -> Value {
+    // SAFETY: as in `call`.
+    let vm = unsafe { &mut *vm };
+    let length = |value: Value| {
+        let string = value.downcast::<JsString>().map(|string| string.len());
+        string.or(value.is_number().then_some(MAX_NUMBER_LENGTH))
+    };
+    let (Some(a_length), Some(b_length)) = (length(a), length(b)) else {
+        return Value::EMPTY;
+    };
+    // The interpreter throws the error if the result is too long.
+    if (a.is_number() && b.is_number()) || a_length + b_length > MAX_STRING_LENGTH {
+        return Value::EMPTY;
+    }
+    vm.add(a, b).unwrap_or(Value::EMPTY)
+}
+
+/// No number takes more characters.
+const MAX_NUMBER_LENGTH: usize = 32;
 
 /// # Safety
 ///

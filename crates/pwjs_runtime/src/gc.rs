@@ -102,6 +102,7 @@ impl Vm {
             jit_compiler: _,
             jit_give_up_at: _,
             panic: _,
+            object_image: _,
             jobs,
             rejections,
             pending: exception,
@@ -326,7 +327,7 @@ unsafe impl Trace for Object {
         self.slots.trace(tracer);
         self.elements.borrow().trace(tracer);
         match &self.kind {
-            ObjectKind::Ordinary
+            ObjectKind::Ordinary(_)
             | ObjectKind::Array(_)
             | ObjectKind::Date(_)
             | ObjectKind::RawJson
