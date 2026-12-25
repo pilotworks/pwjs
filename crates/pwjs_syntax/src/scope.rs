@@ -1273,11 +1273,11 @@ impl<'a> Analyzer<'a> {
             }
         }
         for is_static in [false, true] {
-            let Some(first) = class.initializers(is_static).next() else {
+            let Some(span) = class.initializer_span(is_static) else {
                 continue;
             };
             let kind = ScopeKind::Function(FunctionKind::Method);
-            self.in_scope(kind, first.span, |a| {
+            self.in_scope(kind, span, |a| {
                 a.add_binding(a.current, "this", BindingKind::This);
                 class
                     .initializers(is_static)

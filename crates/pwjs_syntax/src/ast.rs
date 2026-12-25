@@ -572,6 +572,20 @@ impl<'a> Class<'a> {
         })
     }
 
+    /// Returns where the function for [`Self::initializers`] is in the source, if there are any.
+    /// No other function starts there.
+    pub fn initializer_span(&self, is_static: bool) -> Option<Span> {
+        let first = self.initializers(is_static).next()?;
+        let mut span = first.span;
+        if let (ClassMemberKind::Method { .. }, Some(decorator)) =
+            (first.kind, first.decorators.first())
+        {
+            // The method can start at the same position as the member. This is an `@` or `(`.
+            span.start = decorator.span.start - 1;
+        }
+        Some(span)
+    }
+
     /// Whether each new instance gets fields or private methods.
     pub fn has_instance_elements(&self) -> bool {
         self.members.iter().any(|member| {

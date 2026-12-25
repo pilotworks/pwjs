@@ -96,3 +96,9 @@ for (const source of ['@a constructor() {}', '@a static {}', 'accessor construct
     try { new Function('class A { ' + source + ' }'); print(JSON.stringify(source), 'valid') } catch (e) { print(JSON.stringify(source), e.name) }
 }
 print((@lib.dec class Text { }).toString());
+
+// The function that runs the initializers starts where the first method does.
+const none = () => {};
+class First { @none m(a, b = () => a) { return [a, b(), this instanceof First].join() } @none static s() {} f = 1 }
+class Second { @none static s(a) { let b = a; return () => b } @(none) m() { return super.toString === Object.prototype.toString } }
+print(new First().m(1), new First().f, Second.s(5)(), new Second().m());

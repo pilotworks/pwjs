@@ -2193,10 +2193,10 @@ impl<'a, 't> Compiler<'a, 't> {
             self.builder.release(mark);
         }
 
-        if let Some(first) = class.initializers(false).next() {
+        if let Some(span) = class.initializer_span(false) {
             let mark = self.builder.mark();
             let function = self.builder.alloc();
-            self.initializer(class, first.span, prototype, function)?;
+            self.initializer(class, false, span, prototype, function)?;
             self.builder
                 .emit(Op::SetFieldInitializer, &[constructor, function]);
             self.builder.release(mark);
@@ -2233,15 +2233,14 @@ impl<'a, 't> Compiler<'a, 't> {
             })?;
             self.initialized.insert(id);
         }
-        if let Some(first) = class.initializers(true).next() {
+        if let Some(span) = class.initializer_span(true) {
             let mark = self.builder.mark();
             let function = self.builder.alloc();
-            self.initializer(class, first.span, home, function)?;
+            self.initializer(class, true, span, home, function)?;
             let this = self.builder.alloc();
             self.copy(this, constructor);
             let operands = [function, function, this, 0];
-            self.builder
-                .emit_at(first.span.start, Op::CallMethod, &operands);
+            self.builder.emit_at(span.start, Op::CallMethod, &operands);
             self.builder.release(mark);
         }
         if !class.decorators.is_empty() {
@@ -2435,8 +2434,14 @@ impl<'a, 't> Compiler<'a, 't> {
     /// Creates the function that runs the fields and static blocks, which starts at
     /// `span`. `home` is the constructor for the static ones, otherwise the prototype.
     #[inline(never)]
-    fn initializer(&mut self, class: &Class<'a>, span: Span, home: Reg, dst: Reg) -> Result<()> {
-        let is_static = class.initializers(true).any(|member| member.span == span);
+    fn initializer(
+        &mut self,
+        class: &Class<'a>,
+        is_static: bool,
+        span: Span,
+        home: Reg,
+        dst: Reg,
+    ) -> Result<()> {
         let scope = self.scopes.scope_at(span);
         let scope = scope.expect("initializers have a scope");
         let mut c = Compiler::new(self.scopes, self.slots, scope, true);
