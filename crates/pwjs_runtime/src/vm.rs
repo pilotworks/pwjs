@@ -13,6 +13,7 @@ use crate::code::Source;
 use crate::error::{Error, Pending, Throw};
 use crate::globals::Globals;
 use crate::jit::Compiler;
+use crate::limits::Interrupt;
 use crate::modules::ModuleLoader;
 use crate::object::{Function, NativeFunction, Object, ObjectKind};
 use crate::promises::Jobs;
@@ -98,6 +99,10 @@ pub struct Vm {
     pub(crate) logs_gc: bool,
     /// See `LoopRequest::give_up_at`. Goes up with each loop.
     pub(crate) jit_give_up_at: Option<usize>,
+    /// Tells scripts to stop.
+    pub(crate) interrupt: Interrupt,
+    /// Where the byte for that is. For machine code.
+    pub(crate) interrupt_address: *const u8,
     /// The cell of an object without properties, for machine code. The structure and the
     /// address of the slots have to be replaced.
     pub(crate) object_image: Box<[MaybeUninit<u64>; OBJECT_WORDS]>,
@@ -265,6 +270,7 @@ impl Vm {
             [(); 2].map(|()| alloc(&mut heap, Object::new(structure, ObjectKind::ordinary())));
 
         let stack = Stack::new();
+        let interrupt = Interrupt::new();
         let mut vm = Self {
             heap,
             stack_top: stack.bottom(),
@@ -312,6 +318,8 @@ impl Vm {
             jit_compiler: None,
             logs_gc: false,
             jit_give_up_at: None,
+            interrupt_address: interrupt.address(),
+            interrupt,
             object_image: object_image(null_structure),
             panic: None,
             jobs: Jobs::default(),
@@ -468,7 +476,6 @@ impl Vm {
     }
 }
 
-/// Allocates while the VM does not exist yet, so without collecting.
 /// The size of the cell of an object.
 pub(crate) const OBJECT_WORDS: usize = Heap::cell_size::<Object>() / size_of::<u64>();
 
@@ -481,6 +488,7 @@ fn object_image(structure: Gc<Structure>) -> Box<[MaybeUninit<u64>; OBJECT_WORDS
     cell_image(object)
 }
 
+/// Allocates while the VM does not exist yet, so without collecting.
 fn alloc<T: Cell>(heap: &mut Heap, value: T) -> Gc<T> {
     // SAFETY: all of these become roots of the VM, which owns the heap.
     unsafe { heap.alloc(value) }

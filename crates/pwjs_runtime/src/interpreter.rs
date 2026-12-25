@@ -300,6 +300,7 @@ impl Vm {
             macro_rules! enter {
                 ($call:expr) => {{
                     let call: Call<'_> = $call;
+                    check!(self.check_interrupt());
                     let return_to = Some(ReturnTo { pc, dst: a });
                     // SAFETY: `frame` is the top of the stack.
                     let pushed = unsafe {
@@ -829,6 +830,9 @@ impl Vm {
                 Op::Typeof => set!(a, self.type_of(get!(b))),
 
                 Op::Jump | Op::Loop => {
+                    if op == Op::Loop {
+                        check!(self.check_interrupt());
+                    }
                     // SAFETY: as for `word!`, which would also advance `pc`.
                     pc = unsafe { *words.add(pc as usize) };
                     if op == Op::Loop && JIT {

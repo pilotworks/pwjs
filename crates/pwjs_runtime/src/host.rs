@@ -336,6 +336,7 @@ impl Vm {
             let result = stack::enter(|| f(self));
             let result = result.map_err(|Throw| self.take_error());
             self.stack_base = None;
+            self.finish_interrupt(result.as_ref().err());
             result
         })
     }

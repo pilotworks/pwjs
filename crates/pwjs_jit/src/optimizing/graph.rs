@@ -146,6 +146,8 @@ pub enum Op {
     AddStrings,
     /// Calls the function of the engine at this index in the program.
     CallNative(usize),
+    /// Leaves the loop if the script has to stop.
+    CheckInterrupt,
     /// For testing: leaves the loop when it runs for the last time.
     CountDown,
 }
@@ -162,6 +164,7 @@ impl Op {
             | Self::SetElement
             | Self::StoreEnv(_)
             | Self::StoreGlobal(_)
+            | Self::CheckInterrupt
             | Self::CountDown => Repr::None,
             Self::Int(_)
             | Self::IntOf
@@ -242,6 +245,7 @@ impl Op {
                 | Self::StoreGlobal(_)
                 | Self::AddStrings
                 | Self::CallNative(_)
+                | Self::CheckInterrupt
                 | Self::CountDown
         )
     }

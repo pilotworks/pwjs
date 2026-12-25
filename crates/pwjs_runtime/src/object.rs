@@ -1179,6 +1179,7 @@ impl Vm {
         if stack::is_exhausted() {
             return Err(self.throw_stack_overflow());
         }
+        self.check_interrupt()?;
         f(self)
     }
 

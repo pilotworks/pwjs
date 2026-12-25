@@ -120,6 +120,10 @@ impl Vm {
         if length > MAX_STRING_LENGTH {
             return Err(self.throw(ErrorKind::RangeError, "string is too long"));
         }
+        // Short ones do not matter before the next collection.
+        if length > 1 << 16 {
+            return self.check_memory(length * size_of::<u16>());
+        }
         Ok(())
     }
 

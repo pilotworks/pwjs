@@ -45,6 +45,10 @@ pub enum ErrorKind {
     /// The script threw a value that is not an error object. `message` is the
     /// value as a string.
     Exception,
+    /// Not a JS error: the host stopped the script.
+    Interrupted,
+    /// Not a JS error: the script uses more memory than the host allows.
+    OutOfMemory,
     /// Not a JS error: the script needs something that pwjs does not have yet.
     Unsupported,
 }
@@ -72,6 +76,8 @@ impl ErrorKind {
             Self::URIError => "URIError",
             Self::AggregateError => "AggregateError",
             Self::Exception => "uncaught exception",
+            Self::Interrupted => "interrupted",
+            Self::OutOfMemory => "out of memory",
             Self::Unsupported => "not supported yet",
         }
     }

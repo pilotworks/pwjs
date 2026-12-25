@@ -934,6 +934,10 @@ impl Emitter<'_> {
             }
             Op::AddStrings => self.add_strings(id, &args),
             Op::CallNative(node) => self.call_native(id, &args, node),
+            Op::CheckInterrupt => {
+                let exit = self.exit(id);
+                objects::check_interrupt(&mut self.asm, helpers, exit);
+            }
             Op::CountDown => {
                 let exit = self.exit(id);
                 self.asm.mov_imm(Reg(10), self.counter as u64);

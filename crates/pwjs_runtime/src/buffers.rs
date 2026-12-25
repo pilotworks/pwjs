@@ -245,6 +245,7 @@ impl Vm {
         if length.max(max_length.unwrap_or(0)) > MAX_BYTES {
             return Err(self.throw(ErrorKind::RangeError, "the buffer is too big"));
         }
+        self.check_memory(length as usize)?;
         let buffer = ArrayBuffer {
             bytes: RefCell::new(Some(vec![0; length as usize])),
             max_length: max_length.map(|max| max as usize),

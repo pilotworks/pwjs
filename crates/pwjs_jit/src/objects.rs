@@ -117,3 +117,11 @@ pub fn check_grows(asm: &mut Assembler, helpers: &Helpers, object: Reg, otherwis
     asm.cmp(Reg(9), ZERO);
     asm.jump_if(Cond::Ne, otherwise);
 }
+
+/// Jumps if the script has to stop. Uses register 9.
+pub fn check_interrupt(asm: &mut Assembler, helpers: &Helpers, exit: Label) {
+    asm.load(Reg(9), VM, helpers.vm_interrupt);
+    asm.load8(Reg(9), Reg(9), 0);
+    asm.cmp(Reg(9), ZERO);
+    asm.jump_if(Cond::Ne, exit);
+}

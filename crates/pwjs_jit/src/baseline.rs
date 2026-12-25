@@ -298,6 +298,7 @@ impl Compiler<'_> {
                 // At 0, the interpreter looks for better code.
                 let exit = self.exit(i);
                 let target = self.target(word);
+                self.check_interrupt(exit);
                 let counter = self.request.loop_counters + i.offset as usize * 4;
                 self.asm.mov_imm(Reg(9), counter as u64);
                 self.asm.load32(Reg(10), Reg(9), 0);
@@ -541,6 +542,11 @@ impl Compiler<'_> {
         self.set(a, Reg(1));
     }
 
+    /// Jumps if the script has to stop. Uses register 9.
+    fn check_interrupt(&mut self, exit: Label) {
+        objects::check_interrupt(&mut self.asm, self.request.helpers, exit);
+    }
+
     /// Creates the frame like `Stack::push`, if the callee is a function with machine code and
     /// has at least as many parameters as there are arguments.
     fn call_directly(&mut self, i: &Instruction, kind: CallKind, ic: usize, slow: Label) {
@@ -549,6 +555,7 @@ impl Compiler<'_> {
         let count = i.words[0];
         let (callee, code, address, registers) = (Reg(2), Reg(3), Reg(4), Reg(5));
         let (header, frame, end, scratch) = (Reg(7), Reg(8), Reg(13), Reg(9));
+        self.check_interrupt(slow);
         // The optimizing compiler needs to know what the call leads to.
         self.asm.mov_imm(scratch, ic as u64);
         self.asm.load8(scratch, scratch, helpers.call_ic_is_known);

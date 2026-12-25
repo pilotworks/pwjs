@@ -632,6 +632,11 @@ impl Builder<'_> {
             _ => {}
         }
         if matches!(i.op, Code::Jump | Code::Loop) {
+            if i.op == Code::Loop {
+                let check = self.push_guard(Op::CheckInterrupt, vec![]);
+                let exit = self.graph.insts[check.index()].exit.expect("it can leave");
+                self.graph.exits[exit].failure = None;
+            }
             return Some(End::Jump(successors[0]));
         }
         let value = self.get(a)?;

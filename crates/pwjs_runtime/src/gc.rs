@@ -23,6 +23,15 @@ impl Vm {
         if self.heap.should_collect() && self.gc_pauses == 0 && self.stack_base.is_some() {
             let collection = self.heap.next_collection();
             self.collect(collection, &value);
+            if self.heap.is_over_max() {
+                // Maybe that was only garbage among the old cells.
+                if collection == Collection::Minor {
+                    self.collect(Collection::Major, &value);
+                }
+                if self.heap.is_over_max() {
+                    self.interrupt.run_out_of_memory();
+                }
+            }
         }
         // SAFETY: the documentation of `Vm` passes the condition about dropping
         // it on. `collect` finds all cells that this crate still uses, as long
@@ -103,6 +112,8 @@ impl Vm {
             jit_give_up_at: _,
             panic: _,
             object_image: _,
+            interrupt: _,
+            interrupt_address: _,
             jobs,
             rejections,
             pending: exception,

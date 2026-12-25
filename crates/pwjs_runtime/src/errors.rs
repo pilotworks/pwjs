@@ -37,7 +37,7 @@ pub(crate) struct TraceEntry {
 }
 
 impl TraceEntry {
-    fn position(&self) -> Option<(usize, usize)> {
+    pub(crate) fn position(&self) -> Option<(usize, usize)> {
         self.code.position(self.pc)
     }
 
@@ -87,7 +87,7 @@ impl Vm {
     }
 
     /// Returns where the innermost JS function is.
-    fn position(&self) -> Option<(usize, usize)> {
+    pub(crate) fn position(&self) -> Option<(usize, usize)> {
         // SAFETY: `top_frame` is on the stack.
         self.top_frame
             .and_then(|frame| unsafe { frame.code().position(frame.saved_pc()) })

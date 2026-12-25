@@ -92,6 +92,8 @@ pub struct Heap {
     grown: HashMap<usize, usize>,
     /// The old cells that every collection has to look at.
     watched: Vec<NonNull<Header>>,
+    /// How many bytes the host allows.
+    max_bytes: Option<usize>,
     /// Whether to look for cells that lack a write barrier, for testing.
     verifies: bool,
     /// Collect after this many allocations, for testing.
@@ -155,6 +157,7 @@ impl Heap {
             collections: 0,
             grown: HashMap::new(),
             watched: Vec::new(),
+            max_bytes: None,
             verifies: false,
             stress: None,
             allocations: 0,
@@ -165,6 +168,32 @@ impl Heap {
     /// allocation. Slow, but it finds missing roots.
     pub fn set_stress(&mut self, interval: Option<u32>) {
         self.stress = interval;
+        self.set_limit();
+    }
+
+    /// Sets how many bytes may be in use. The heap only tells when there are more, with
+    /// [`Self::is_over_max`].
+    pub fn set_max_bytes(&mut self, max_bytes: Option<usize>) {
+        self.max_bytes = max_bytes;
+        self.set_budget();
+    }
+
+    pub fn max_bytes(&self) -> Option<usize> {
+        self.max_bytes
+    }
+
+    pub fn is_over_max(&self) -> bool {
+        self.max_bytes.is_some_and(|max| self.bytes() > max)
+    }
+
+    fn set_budget(&mut self) {
+        self.budget = (self.live / 4).max(MIN_BUDGET);
+        if let Some(max) = self.max_bytes {
+            // The next collection is due when the limit is reached, but not all the time if
+            // there is little room left.
+            let room = max.saturating_sub(self.live);
+            self.budget = self.budget.min(room.max(MIN_BUDGET / 16));
+        }
         self.set_limit();
     }
 
@@ -392,8 +421,7 @@ impl Heap {
         self.allocated = 0;
         self.allocations = 0;
         // Minor collections are cheap, but not free if the heap is big.
-        self.budget = (self.live / 4).max(MIN_BUDGET);
-        self.set_limit();
+        self.set_budget();
     }
 
     /// Returns the addresses that [`remember`] got for this heap.

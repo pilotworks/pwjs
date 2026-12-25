@@ -43,7 +43,7 @@ use pwjs_syntax::{Arena, ParseErrorKind, Span, parse_script};
 pub use loader::FileLoader;
 pub use pwjs_runtime::{
     Context, Error, ErrorKind, Exception, HostObject as Object, HostSymbol as Symbol,
-    HostValue as Value, ModuleLoader,
+    HostValue as Value, Interrupt, ModuleLoader,
 };
 
 /// Owns the engine state. Belongs to a single thread.
@@ -132,6 +132,36 @@ impl Runtime {
     /// Returns roughly how many bytes objects take up, garbage included.
     pub fn heap_bytes(&self) -> usize {
         self.vm.heap_bytes()
+    }
+
+    /// Returns something that stops the scripts of this runtime, from any thread:
+    ///
+    /// ```
+    /// use std::{thread, time::Duration};
+    ///
+    /// let mut runtime = pwjs::Runtime::new();
+    /// let interrupt = runtime.interrupt_handle();
+    /// thread::spawn(move || {
+    ///     thread::sleep(Duration::from_millis(50));
+    ///     interrupt.interrupt();
+    /// });
+    /// let error = runtime.eval("while (true) {}").unwrap_err();
+    /// assert_eq!(error.kind, pwjs::ErrorKind::Interrupted);
+    /// ```
+    ///
+    /// Scripts check for that at each round of a loop and at each call. A function of the
+    /// engine that takes long, such as a regular expression with much backtracking, finishes
+    /// first.
+    pub fn interrupt_handle(&self) -> Interrupt {
+        self.vm.interrupt_handle()
+    }
+
+    /// Sets how many bytes objects may take up, see [`Self::heap_bytes`]. A script that needs
+    /// more ends with [`ErrorKind::OutOfMemory`], which it cannot catch. This is not exact: a
+    /// script can go over the limit until the next collection, and the memory of the engine
+    /// itself does not count.
+    pub fn set_memory_limit(&mut self, limit: Option<usize>) {
+        self.vm.set_memory_limit(limit);
     }
 
     /// Collects garbage before every `interval`th allocation. This is for testing

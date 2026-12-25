@@ -282,6 +282,9 @@ pub struct Helpers {
     pub vm_stack_top: usize,
     pub vm_top_frame: usize,
     pub vm_stack_end: usize,
+    /// Where the VM has the address of a byte that is not 0 if the script has to stop. Loops
+    /// and calls leave that to the interpreter.
+    pub vm_interrupt: usize,
     /// Where the tag of an object is that tells its kind, and the one for functions.
     pub object_tag: usize,
     pub function_tag: u8,
@@ -376,6 +379,7 @@ pub(crate) static HELPERS: Helpers = Helpers {
     vm_stack_top: offset_of!(Vm, stack_top),
     vm_top_frame: offset_of!(Vm, top_frame),
     vm_stack_end: offset_of!(Vm, stack) + offset_of!(Stack, end),
+    vm_interrupt: offset_of!(Vm, interrupt_address),
     object_tag: Gc::<Object>::VALUE_OFFSET + offset_of!(Object, kind),
     function_tag: ObjectKind::FUNCTION,
     function_code: Gc::<Object>::VALUE_OFFSET
@@ -565,6 +569,9 @@ unsafe extern "C" fn call(
     // SAFETY: as the caller promises. The interpreter does not use the VM in the meantime.
     let (vm, frame, ic) = unsafe { (&mut *vm, Frame::from_registers(registers), &*ic) };
     ic.record(callee);
+    if vm.interrupt.is_set() {
+        return CallResult::new(CallResult::EXIT);
+    }
     let (first, kind, count) = (first as u32, count >> 32, count as u32);
     let (position, next) = (positions as u32, (positions >> 32) as u32);
     let Some(object) = callee.downcast::<Object>() else {
