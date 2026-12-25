@@ -508,6 +508,7 @@ impl Vm {
             name: "Proxy".to_owned(),
             length: 2,
             is_constructor: true,
+            intrinsic: Default::default(),
             call: Box::new(|vm, this, args| {
                 vm.take_new_target(this);
                 if !this.is_empty() {

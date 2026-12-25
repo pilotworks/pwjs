@@ -86,6 +86,11 @@ impl Structure {
         })
     }
 
+    /// Returns how many slots objects with this structure use.
+    pub fn count(&self) -> u32 {
+        self.with_table(|table| table.entries.len()) as u32
+    }
+
     /// Whether this is `parent` with one more property.
     pub fn extends(&self, parent: Gc<Structure>, key: PropertyKey, attributes: Attributes) -> bool {
         self.parent == Some((parent, key, attributes))

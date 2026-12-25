@@ -4,18 +4,18 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use pwjs_bytecode::{Handler, Instruction, Op};
-use pwjs_gc::Gc;
+use pwjs_gc::{AnyGc, Gc};
 use pwjs_syntax::ast::{Flow, FunctionKind};
 
 use crate::cells::{Accessor, Environment, JsBigInt, JsString, Symbol};
 use crate::code::{CallPath, Code, LoopState};
 use crate::convert::{number_to_string, to_boolean};
 use crate::error::{ErrorKind, Pending, Throw};
-use crate::ic::Callee;
+use crate::ic::{CallIc, Callee};
 use crate::iterators::Iterator;
 use crate::jit::{
-    Compiler, EXPECTED, Enter, HELPERS, Kind, LoopCallee, LoopFunction, LoopRequest, Request,
-    THROWN,
+    Class, Compiler, Enter, HELPERS, Kind, LoopCallee, LoopFunction, LoopRequest, Property,
+    Request, THROWN,
 };
 use crate::object::{Function, MappedArguments, Object, ObjectKind, accessor};
 use crate::operators::{is_nullish, strict_equals};
@@ -1421,6 +1421,8 @@ fn jit_request<'a>(code: &'a Code, ics: &'a [usize], is_test: bool) -> Request<'
         strict: code.strict,
         call_ics: code.call_ics.as_ptr().expose_provenance(),
         keys: code.keys.as_ptr().expose_provenance(),
+        handlers: &code.handlers,
+        used_params: if code.uses_arguments { code.params } else { 0 },
     }
 }
 
@@ -1454,15 +1456,23 @@ struct FunctionInLoop {
     code: Gc<Code>,
     ics: Vec<usize>,
     calls: Vec<(u32, LoopCallee)>,
+    properties: Vec<(u32, Property)>,
     path: CallPath,
 }
 
-/// Collects a loop's function, and those that it calls and that are small enough.
-fn functions_in_loop(code: Gc<Code>, start: u32, end: u32) -> Vec<FunctionInLoop> {
+/// Collects a loop's function, and those that it calls and that are small enough. Adds the
+/// cells that the results refer to.
+fn functions_in_loop(
+    code: Gc<Code>,
+    (start, end): (u32, u32),
+    prototype_epoch: u32,
+    cells: &mut Vec<AnyGc>,
+) -> Vec<FunctionInLoop> {
     let new = |code: Gc<Code>, path| FunctionInLoop {
         code,
         ics: ic_addresses(&code),
         calls: Vec::new(),
+        properties: Vec::new(),
         path,
     };
     let mut functions = vec![new(code, Vec::new())];
@@ -1477,12 +1487,29 @@ fn functions_in_loop(code: Gc<Code>, start: u32, end: u32) -> Vec<FunctionInLoop
         };
         let instructions = std::iter::successors(decode(start), |previous| decode(previous.end));
         for i in instructions.take_while(|i| i.offset <= end) {
+            if matches!(i.op, Op::GetNamed | Op::SetNamed | Op::DefineNamed) {
+                let guess = caller.ics[i.words[1] as usize].guess(prototype_epoch, cells);
+                functions[index].properties.push((i.offset, guess));
+            }
             if !matches!(i.op, Op::Call | Op::CallMethod | Op::New) {
                 continue;
             }
-            let callee = match caller.call_ics[i.words[1] as usize].callee() {
+            let ic = &caller.call_ics[i.words[1] as usize];
+            let callee = match ic.callee() {
                 Callee::Unknown => LoopCallee::Unknown,
-                Callee::Native if i.op != Op::New => LoopCallee::Native,
+                Callee::Native(function) if i.op != Op::New => {
+                    let intrinsic = function.and_then(|function| match &function.kind {
+                        ObjectKind::Native(native) => Some((function, native.intrinsic.get()?)),
+                        _ => None,
+                    });
+                    intrinsic.map_or(LoopCallee::Native, |(function, intrinsic)| {
+                        cells.push(function.into());
+                        LoopCallee::Intrinsic {
+                            function: Value::from_cell(function).to_bits(),
+                            intrinsic,
+                        }
+                    })
+                }
                 Callee::Function(callee)
                     if (i.op != Op::New || creates_this(&callee))
                         && !code.uses_arguments
@@ -1490,10 +1517,19 @@ fn functions_in_loop(code: Gc<Code>, start: u32, end: u32) -> Vec<FunctionInLoop
                         && functions.len() <= MAX_INLINED
                         && can_be_inlined(&callee) =>
                 {
+                    let class = (i.op == Op::New).then(|| guess_class(ic, cells));
+                    if class == Some(None) {
+                        continue;
+                    }
                     let mut path = functions[index].path.clone();
                     path.push(i.offset);
                     functions.push(new(callee, path));
-                    LoopCallee::Function(functions.len() - 1)
+                    cells.push(callee.into());
+                    let index = functions.len() - 1;
+                    match class.flatten() {
+                        Some(class) => LoopCallee::Class { index, class },
+                        None => LoopCallee::Function(index),
+                    }
                 }
                 _ => continue,
             };
@@ -1502,6 +1538,18 @@ fn functions_in_loop(code: Gc<Code>, start: u32, end: u32) -> Vec<FunctionInLoop
         index += 1;
     }
     functions
+}
+
+fn guess_class(ic: &CallIc, cells: &mut Vec<AnyGc>) -> Option<Class> {
+    let (structure, slot, prototype) = ic.class()?;
+    let instances = prototype.structure_for_children.get()?;
+    cells.extend::<[AnyGc; 3]>([structure.into(), prototype.into(), instances.into()]);
+    Some(Class {
+        structure: AnyGc::from(structure).addr() as u64,
+        slot: slot as u32,
+        prototype: Value::from_cell(prototype).to_bits(),
+        instances: AnyGc::from(instances).addr() as u64,
+    })
 }
 
 /// Whether `new` accepts the function and gives it a new object.
@@ -1575,10 +1623,13 @@ impl Vm {
                 let Some((compiler, _)) = self.jit_compiler else {
                     return give_up();
                 };
-                let functions = functions_in_loop(code, start, end);
-                let failed = failed.iter().filter_map(|(path, position)| {
+                let object_structure = self.root_structure(Some(self.object_prototype));
+                let mut cells = vec![object_structure.into()];
+                let epoch = self.prototype_epoch;
+                let functions = functions_in_loop(code, (start, end), epoch, &mut cells);
+                let failed = failed.iter().filter_map(|(path, failure)| {
                     let index = functions.iter().position(|f| f.path == *path)?;
-                    Some((index, *position))
+                    Some((index, *failure))
                 });
                 let failed: Vec<_> = failed.collect();
                 let parts = functions.iter().map(|function| LoopFunction {
@@ -1587,6 +1638,7 @@ impl Vm {
                     params: function.code.params,
                     registers: function.code.registers,
                     calls: &function.calls,
+                    properties: &function.properties,
                 });
                 let compiled = (compiler.compile_loop)(&LoopRequest {
                     functions: &parts.collect::<Vec<_>>(),
@@ -1594,6 +1646,7 @@ impl Vm {
                     end,
                     kinds: &kinds,
                     failed: &failed,
+                    object_structure: AnyGc::from(object_structure).addr() as u64,
                     give_up_at: self.jit_give_up_at,
                 });
                 if let Some(at) = &mut self.jit_give_up_at {
@@ -1605,7 +1658,7 @@ impl Vm {
                 let state = Rc::new(LoopState {
                     kinds,
                     code: compiled,
-                    inlined: functions[1..].iter().map(|f| f.code).collect(),
+                    cells: cells.into(),
                     paths: functions.into_iter().map(|f| f.path).collect(),
                     failures: Cell::new(0),
                     failed: RefCell::default(),
@@ -1624,17 +1677,16 @@ impl Vm {
             let enter = std::mem::transmute::<usize, Enter>(state.code.enter);
             enter(frame.registers(), 0, &raw mut *self)
         };
-        let (position, index) = (result as u32, (result >> 32) as u32);
-        let is_inside = index != 0 || (start..=end).contains(&position);
-        if position != THROWN && index & EXPECTED == 0 && is_inside {
+        let exit = state.code.exits[result as usize];
+        if let Some((function, failure)) = exit.failure {
             state.failures.set(state.failures.get() + 1);
-            let place = (state.paths[index as usize].clone(), position);
+            let failure = (state.paths[function].clone(), failure);
             let mut failed = state.failed.borrow_mut();
-            if !failed.contains(&place) {
-                failed.push(place);
+            if !failed.contains(&failure) {
+                failed.push(failure);
             }
         }
-        position
+        exit.position
     }
 }
 

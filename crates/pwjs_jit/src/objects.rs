@@ -27,10 +27,17 @@ pub fn unless_object(asm: &mut Assembler, helpers: &Helpers, value: Reg, otherwi
 /// Creates an object with the structure for children of the object in register 13. The result
 /// is in register 0. Uses registers 9 to 14.
 pub fn allocate(asm: &mut Assembler, helpers: &Helpers, slow: Label) {
-    let (object, structure) = (Reg(0), Reg(14));
+    let structure = Reg(14);
     asm.load(structure, Reg(13), helpers.object_children);
     asm.cmp(structure, ZERO);
     asm.jump_if(Cond::Eq, slow);
+    allocate_with(asm, helpers, slow);
+}
+
+/// Creates an object with the structure in register 14. The result is in register 0. Uses
+/// registers 9 to 11, and the float registers 16 and 17.
+pub fn allocate_with(asm: &mut Assembler, helpers: &Helpers, slow: Label) {
+    let (object, structure) = (Reg(0), Reg(14));
     asm.load(Reg(9), VM, helpers.vm_allocated);
     asm.load(Reg(10), VM, helpers.vm_limit);
     asm.cmp(Reg(9), Reg(10));
@@ -57,21 +64,6 @@ pub fn new_object(asm: &mut Assembler, helpers: &Helpers, slow: Label) {
     allocate(asm, helpers, slow);
 }
 
-/// Creates the object for `new` with the function in register 10, whose code creates `this`,
-/// and the cache in register 11.
-pub fn new_instance(asm: &mut Assembler, helpers: &Helpers, slow: Label) {
-    let (class, cache, prototype) = (Reg(10), Reg(11), Reg(13));
-    asm.load(Reg(9), class, helpers.object_structure);
-    asm.load(Reg(12), cache, helpers.call_ic_class);
-    asm.cmp(Reg(9), Reg(12));
-    asm.jump_if(Cond::Ne, slow);
-    asm.load(Reg(9), cache, helpers.call_ic_prototype_slot);
-    asm.load(Reg(12), class, helpers.object_slots);
-    asm.load_indexed(prototype, Reg(12), Reg(9));
-    unless_object(asm, helpers, prototype, slow);
-    allocate(asm, helpers, slow);
-}
-
 /// Adds a property with the value in register 15 to the object in register 0, if the cache in
 /// register 1 knows its structure. Uses registers 9 to 13. `depends_on_prototypes` is for
 /// assignments, where a prototype could have a setter.
@@ -93,25 +85,10 @@ pub fn add_property(
         asm.cmp(Reg(9), Reg(12));
         asm.jump_if(Cond::Ne, slow);
     }
-    // The structure does not tell whether the object can change.
-    for (offset, wanted) in [
-        (helpers.object_is_extensible, Cond::Ne),
-        (helpers.object_is_incomplete, Cond::Eq),
-        (helpers.object_dirty, Cond::Ne),
-        (helpers.object_slots_are_inline, Cond::Ne),
-    ] {
-        asm.load8(Reg(9), object, offset);
-        asm.cmp(Reg(9), ZERO);
-        let unwanted = if wanted == Cond::Ne {
-            Cond::Eq
-        } else {
-            Cond::Ne
-        };
-        asm.jump_if(unwanted, slow);
-    }
-    asm.load(Reg(9), object, helpers.object_children);
+    asm.load8(Reg(9), object, helpers.object_dirty);
     asm.cmp(Reg(9), ZERO);
-    asm.jump_if(Cond::Ne, slow);
+    asm.jump_if(Cond::Eq, slow);
+    check_grows(asm, helpers, object, slow);
     asm.load32(count, object, helpers.object_slot_count);
     asm.load32(Reg(12), object, helpers.object_slot_capacity);
     asm.cmp(count, Reg(12));
@@ -122,4 +99,21 @@ pub fn add_property(
     asm.store32(count, object, helpers.object_slot_count);
     asm.load(Reg(9), cache, helpers.ic_after);
     asm.store(Reg(9), object, helpers.object_structure);
+}
+
+/// Jumps unless the object can get properties and has the first ones in its cell. The
+/// structure does not tell that. Uses register 9.
+pub fn check_grows(asm: &mut Assembler, helpers: &Helpers, object: Reg, otherwise: Label) {
+    asm.load8(Reg(9), object, helpers.object_is_extensible);
+    asm.cmp(Reg(9), ZERO);
+    asm.jump_if(Cond::Eq, otherwise);
+    asm.load8(Reg(9), object, helpers.object_is_incomplete);
+    asm.cmp(Reg(9), ZERO);
+    asm.jump_if(Cond::Ne, otherwise);
+    asm.load8(Reg(9), object, helpers.object_slots_are_inline);
+    asm.cmp(Reg(9), ZERO);
+    asm.jump_if(Cond::Eq, otherwise);
+    asm.load(Reg(9), object, helpers.object_children);
+    asm.cmp(Reg(9), ZERO);
+    asm.jump_if(Cond::Ne, otherwise);
 }

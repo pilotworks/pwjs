@@ -195,6 +195,35 @@ impl Instruction {
         })
     }
 
+    /// Returns the registers that the instruction uses in addition to its operands, or together
+    /// with them. The compiler puts these after one of the operands.
+    pub fn more_registers(&self) -> [Range<u32>; 3] {
+        let [a, b, c] = self.narrow.map(u32::from);
+        let count = self.words[0];
+        let (first, count) = match self.op {
+            Op::Call | Op::New | Op::CopyRest => (c, count),
+            Op::CallMethod | Op::SuperCall => (c, count.saturating_add(1)),
+            Op::CallSpread | Op::SuperCallSpread => (c, 2),
+            Op::NewClass | Op::SetSuper => (a, 2),
+            Op::GetSuper => (b, 2),
+            Op::Yield | Op::YieldDelegate | Op::AwaitCatch | Op::DelegateResult => (a, 2),
+            Op::GetAsyncIterator => (a, 3),
+            Op::AsyncIteratorNext
+            | Op::AsyncIteratorValue
+            | Op::AsyncIteratorClose
+            | Op::AsyncIteratorAbandon => (b, 3),
+            Op::Concat => (b, count),
+            Op::CallEval if count == u32::MAX => (b, 3),
+            Op::CallEval => (b, count.saturating_add(2)),
+            Op::GetIterator | Op::IteratorClose | Op::IteratorAbandon => (a, 3),
+            Op::IteratorNext | Op::IteratorStep | Op::IteratorRest => (b, 3),
+            // This one has pairs in all places.
+            Op::DelegateCall => return [a..a + 2, b..b + 3, c..c + 2],
+            _ => (0, 0),
+        };
+        [first..first.saturating_add(count), 0..0, 0..0]
+    }
+
     /// The operands in the order of [`Op`]'s documentation.
     pub fn operands(&self) -> impl Iterator<Item = (Operand, u32)> {
         let narrow = self.op.narrow_operands().iter().copied();
@@ -256,36 +285,11 @@ impl CodeBlock {
                 }
                 Operand::Slot | Operand::Hops | Operand::Int | Operand::Count => true,
             });
-            // Some instructions use more registers after one of their operands.
-            let [a, b, c] = instruction.narrow.map(u32::from);
-            let count = instruction.words[0];
-            let (first, count) = match instruction.op {
-                Op::Call | Op::New | Op::CopyRest => (c, count),
-                Op::CallMethod | Op::SuperCall => (c, count.saturating_add(1)),
-                Op::CallSpread | Op::SuperCallSpread => (c, 2),
-                Op::NewClass | Op::SetSuper => (a, 2),
-                Op::GetSuper => (b, 2),
-                Op::Yield | Op::YieldDelegate | Op::AwaitCatch | Op::DelegateResult => (a, 2),
-                Op::GetAsyncIterator => (a, 3),
-                Op::AsyncIteratorNext
-                | Op::AsyncIteratorValue
-                | Op::AsyncIteratorClose
-                | Op::AsyncIteratorAbandon => (b, 3),
-                Op::Concat => (b, count),
-                Op::CallEval if count == u32::MAX => (b, 3),
-                Op::CallEval => (b, count.saturating_add(2)),
-                Op::GetIterator | Op::IteratorClose | Op::IteratorAbandon => (a, 3),
-                Op::IteratorNext | Op::IteratorStep | Op::IteratorRest => (b, 3),
-                _ => (0, 0),
-            };
-            // This one has pairs in all places.
-            let pairs_in_bounds = instruction.op != Op::DelegateCall
-                || (a.max(c) + 1 < self.registers && b.saturating_add(2) < self.registers);
-            let args_in_bounds = count == 0
-                || first
-                    .checked_add(count)
-                    .is_some_and(|end| end <= self.registers);
-            if !in_bounds || !args_in_bounds || !pairs_in_bounds || instruction.op == Op::Wide {
+            let more_in_bounds = instruction
+                .more_registers()
+                .iter()
+                .all(|registers| registers.is_empty() || registers.end <= self.registers);
+            if !in_bounds || !more_in_bounds || instruction.op == Op::Wide {
                 return Err(format!(
                     "invalid operand at {} in `{}`: {:?}",
                     instruction.offset, self.name, instruction.op

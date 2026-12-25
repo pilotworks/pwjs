@@ -239,6 +239,7 @@ impl Vm {
             name: String::new(),
             length: 0,
             is_constructor: false,
+            intrinsic: Default::default(),
             call: Box::new(|_, _, _| Ok(Value::UNDEFINED)),
         }));
         let array_prototype = object(ObjectKind::Array(Default::default()));
@@ -384,6 +385,7 @@ impl Vm {
             name: name.to_owned(),
             length: 0,
             is_constructor: false,
+            intrinsic: Default::default(),
             call: Box::new(call),
         });
         let key = self.key_from_str(name);

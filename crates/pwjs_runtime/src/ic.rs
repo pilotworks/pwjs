@@ -18,8 +18,10 @@ use pwjs_syntax::ast::FunctionKind;
 use crate::cells::JsString;
 use crate::code::Code;
 use crate::error::Throw;
+use crate::jit::Property;
 use crate::object::{Object, ObjectKind, accessor, push_slot};
 use crate::property::{Attributes, PropertyKey};
+use crate::slots::InlineSlots;
 use crate::structure::Structure;
 use crate::typed_arrays::numeric_index;
 use crate::value::Value;
@@ -188,6 +190,70 @@ impl PropertyIc {
         std::iter::once(&self.first).chain(rest).map(Cell::get)
     }
 
+    /// Returns what the JIT can assume about the property. Adds the cells that this refers to.
+    pub(crate) fn guess(&self, prototype_epoch: u32, cells: &mut Vec<AnyGc>) -> Property {
+        let mut entries = self.entries();
+        let mut used = entries
+            .by_ref()
+            .filter(|entry| !matches!(entry.found, Found::Unused));
+        let (Some(entry), None) = (used.next(), used.next()) else {
+            return Property::Unknown;
+        };
+        let Some(structure) = entry.structure else {
+            return Property::Unknown;
+        };
+        let address = |cell: AnyGc| cell.addr() as u64;
+        let before = address(structure.into());
+        let guess = match entry.found {
+            Found::Own(slot) | Found::OwnReadOnly(slot) => Property::Own {
+                structure: before,
+                slot,
+            },
+            Found::Prototype {
+                holder,
+                slot,
+                epoch,
+                is_accessor: false,
+            } if epoch == prototype_epoch => {
+                cells.extend::<[AnyGc; 2]>([holder.into(), holder.structure.get().into()]);
+                Property::Prototype {
+                    structure: before,
+                    epoch,
+                    holder: Value::from_cell(holder).to_bits(),
+                    holder_structure: address(holder.structure.get().into()),
+                    slot,
+                }
+            }
+            Found::Added { next, epoch } if epoch == prototype_epoch => {
+                cells.push(next.into());
+                Property::Added {
+                    before,
+                    after: address(next.into()),
+                    slot: structure.count(),
+                    epoch: Some(epoch),
+                }
+            }
+            Found::Defined(next) => {
+                cells.push(next.into());
+                Property::Added {
+                    before,
+                    after: address(next.into()),
+                    slot: structure.count(),
+                    epoch: None,
+                }
+            }
+            _ => return Property::Unknown,
+        };
+        cells.push(structure.into());
+        match guess {
+            // The others are not in the cell of the object.
+            Property::Added { slot, .. } if slot as usize >= InlineSlots::COUNT => {
+                Property::Unknown
+            }
+            guess => guess,
+        }
+    }
+
     /// Returns what is known about objects with this structure.
     #[inline]
     fn find(&self, structure: Gc<Structure>) -> Option<Found> {
@@ -244,8 +310,8 @@ pub(crate) enum Callee {
     Unknown,
     /// Always functions with this code. Refers to it weakly.
     Function(Gc<Code>),
-    /// Always functions of the engine.
-    Native,
+    /// Always functions of the engine. If it was always the same one, refers to that weakly.
+    Native(Option<Gc<Object>>),
     Many,
 }
 
@@ -258,6 +324,9 @@ pub struct CallIc {
     /// For `new`: the structure of a class that has its `prototype` in this slot. `None` is 0.
     class: Cell<Option<Gc<Structure>>>,
     prototype_slot: Cell<usize>,
+    /// The `prototype`, if it was always the same.
+    prototype: Cell<Option<Gc<Object>>>,
+    has_many_prototypes: Cell<bool>,
 }
 
 impl CallIc {
@@ -275,25 +344,49 @@ impl CallIc {
         let callee = callee.downcast::<Object>();
         let new = match callee.as_ref().map(|callee| &callee.kind) {
             Some(ObjectKind::Function(function)) => Callee::Function(function.code),
-            Some(ObjectKind::Native(_)) => Callee::Native,
+            Some(ObjectKind::Native(_)) => Callee::Native(callee),
             _ => Callee::Many,
         };
         let joined = match (self.callee.get(), new) {
             (Callee::Unknown, new) => new,
             (Callee::Function(old), Callee::Function(new)) if old == new => return,
-            (Callee::Native, Callee::Native) | (Callee::Many, _) => return,
+            (Callee::Many, _) => return,
+            (Callee::Native(old), Callee::Native(new)) if old == new || old.is_none() => return,
+            (Callee::Native(_), Callee::Native(_)) => Callee::Native(None),
             _ => Callee::Many,
         };
         self.callee.set(joined);
         self.is_known.set(true);
     }
 
+    fn record_prototype(&self, prototype: Gc<Object>) {
+        let old = self.prototype.replace(Some(prototype));
+        if old.is_some_and(|old| old != prototype) {
+            self.has_many_prototypes.set(true);
+        }
+    }
+
+    /// Returns the structure of the functions that `new` calls, the slot with their
+    /// `prototype`, and what it is, if all of that was always the same.
+    pub(crate) fn class(&self) -> Option<(Gc<Structure>, usize, Gc<Object>)> {
+        let is_known = !self.has_many_prototypes.get();
+        let prototype = self.prototype.get().filter(|_| is_known)?;
+        Some((self.class.get()?, self.prototype_slot.get(), prototype))
+    }
+
     pub fn clear_dead(&self, tracer: &Tracer<'_>) {
-        if let Callee::Function(code) = self.callee.get()
-            && !tracer.is_marked(code.into())
-        {
-            self.callee.set(Callee::Unknown);
-            self.is_known.set(false);
+        let prototype = self.prototype.get();
+        self.prototype
+            .set(prototype.filter(|prototype| tracer.is_marked((*prototype).into())));
+        match self.callee.get() {
+            Callee::Function(code) if !tracer.is_marked(code.into()) => {
+                self.callee.set(Callee::Unknown);
+                self.is_known.set(false);
+            }
+            Callee::Native(Some(native)) if !tracer.is_marked(native.into()) => {
+                self.callee.set(Callee::Native(None));
+            }
+            _ => {}
         }
         let class = self.class.get();
         self.class
@@ -325,6 +418,9 @@ impl Vm {
         if is_base && ic.class.get() == Some(structure) {
             let prototype = class.slots.get(ic.prototype_slot.get());
             let prototype = prototype.downcast::<Object>();
+            if let Some(prototype) = prototype {
+                ic.record_prototype(prototype);
+            }
             if let Some(structure) = prototype.and_then(|p| p.structure_for_children.get()) {
                 let object = Object::new(structure, ObjectKind::ordinary());
                 return Ok(Value::from_cell(self.alloc(object)));
@@ -339,6 +435,9 @@ impl Vm {
         {
             ic.class.set(Some(structure));
             ic.prototype_slot.set(slot);
+            if let Some(prototype) = class.slots.get(slot).downcast() {
+                ic.record_prototype(prototype);
+            }
         }
         Ok(instance)
     }
@@ -483,10 +582,11 @@ impl Vm {
             found = Some(Found::StringLength);
         } else if numeric_index(key).is_none() && self.prototype_epoch < NO_EPOCH {
             let holder = self.string_prototype;
+            // From now on, changes to it count as changes to a prototype.
+            self.root_structure(Some(holder));
             let slot = holder.structure.get().lookup(key);
             if let Some((slot, attributes)) = slot
                 && !attributes.has(Attributes::ACCESSOR)
-                && holder.structure_for_children.get().is_some()
             {
                 found = Some(Found::OfString {
                     holder,

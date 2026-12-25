@@ -16,15 +16,16 @@ use std::any::Any;
 use std::mem::offset_of;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use pwjs_gc::{Gc, Heap};
+use pwjs_bytecode::Handler;
+use pwjs_gc::{AnyGc, Gc, Heap};
 
 use crate::cells::{Environment, JsString};
 use crate::code::{Code, JitState};
 use crate::convert::to_boolean;
 use crate::error::Throw;
 use crate::ic::{CallIc, PropertyIc};
-use crate::object::{Function, Object, ObjectKind};
-use crate::operators::{MAX_STRING_LENGTH, strict_equals};
+use crate::object::{Function, Object, ObjectKind, use_inline_slots};
+use crate::operators::{MAX_STRING_LENGTH, is_nullish, strict_equals};
 use crate::property::{Attributes, PropertyKey};
 use crate::slots::Slots;
 use crate::stack::{Call, Frame, ReturnTo, Stack};
@@ -50,6 +51,9 @@ pub struct Request<'a> {
     pub call_ics: usize,
     /// The address of the property key for the first constant. See `Helpers::key_size`.
     pub keys: usize,
+    pub handlers: &'a [Handler],
+    /// How many parameters `arguments` can still get from their registers.
+    pub used_params: u32,
 }
 
 pub struct CompiledCode {
@@ -117,6 +121,8 @@ pub struct LoopFunction<'a> {
     pub registers: u32,
     /// What the calls lead to, by their positions. Others go to different functions.
     pub calls: &'a [(u32, LoopCallee)],
+    /// What to assume about the properties with a name, by the positions of instructions.
+    pub properties: &'a [(u32, Property)],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,8 +130,78 @@ pub enum LoopCallee {
     /// The call has never run.
     Unknown,
     Native,
+    /// Always this function of the engine, given as a value.
+    Intrinsic {
+        function: u64,
+        intrinsic: Intrinsic,
+    },
     /// The function with this index, which can become a part of the code.
     Function(usize),
+    /// The same for `new`.
+    Class {
+        index: usize,
+        class: Class,
+    },
+}
+
+/// What `new` needs to know to create `this`. Structures are addresses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Class {
+    /// The structure of the function, which has its `prototype` in this slot.
+    pub structure: u64,
+    pub slot: u32,
+    /// The `prototype`, as a value.
+    pub prototype: u64,
+    /// The structure of new objects.
+    pub instances: u64,
+}
+
+/// The functions of `Math` that take an instruction or two.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Intrinsic {
+    Abs,
+    Ceil,
+    Floor,
+    Max,
+    Min,
+    Sqrt,
+    Trunc,
+}
+
+/// Where a property has always been so far. Structures are addresses, and `holder` is a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Property {
+    /// There is no single answer.
+    Unknown,
+    Own {
+        structure: u64,
+        slot: u32,
+    },
+    Prototype {
+        structure: u64,
+        epoch: u32,
+        holder: u64,
+        /// The structure of the holder, which is the same as long as the epoch is.
+        holder_structure: u64,
+        slot: u32,
+    },
+    /// It gets added, in a slot that is part of the cell. `epoch` is for assignments, which
+    /// depend on prototypes.
+    Added {
+        before: u64,
+        after: u64,
+        slot: u32,
+        epoch: Option<u32>,
+    },
+}
+
+/// Where a guess was wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Failure {
+    /// The position of the instruction that relied on it.
+    pub position: u32,
+    /// Whether the check was done ahead of time, before the loop.
+    pub was_early: bool,
 }
 
 pub struct LoopRequest<'a> {
@@ -137,27 +213,34 @@ pub struct LoopRequest<'a> {
     /// What the registers of the frame hold right now. The caller of the code checks that
     /// numbers are still of the same kind.
     pub kinds: &'a [Kind],
-    /// The positions of instructions where earlier code for the loop had to give up, such as
-    /// for an int32 that got too big, with the index of the function.
-    pub failed: &'a [(usize, u32)],
+    /// Where earlier code for the loop had to give up, such as for an int32 that got too big,
+    /// with the index of the function.
+    pub failed: &'a [(usize, Failure)],
+    /// The address of the structure of new objects from literals.
+    pub object_structure: u64,
     /// For testing: leave the loop at the instruction with this index, counted from the start
     /// of the loop and starting over after the last one, as if a guess was wrong there.
     pub give_up_at: Option<usize>,
 }
 
-/// The machine code for a loop. See [`Enter`], which ignores the second argument here.
-///
-/// The upper half of the result is the index of the function that the position belongs to. If
-/// that is not the first one, there are frames for it and its callers. [`EXPECTED`] gets
-/// added to the index if the exit does not mean that a guess was wrong.
+/// The machine code for a loop. See [`Enter`], which ignores the second argument here. The
+/// result is an index into `exits`.
 pub struct OptimizedLoop {
     pub memory: Box<dyn Any>,
     pub enter: usize,
     /// How many words it needs from the registers of the frame on.
     pub words: usize,
+    pub exits: Box<[LoopExit]>,
 }
 
-pub const EXPECTED: u32 = 1 << 31;
+/// A way out of the code for a loop.
+#[derive(Debug, Clone, Copy)]
+pub struct LoopExit {
+    /// Where to go on, in the function that is the top of the stack then, or [`THROWN`].
+    pub position: u32,
+    /// The guess that was wrong, if that was the reason, with the index of the function.
+    pub failure: Option<(usize, Failure)>,
+}
 
 /// What a call leads to.
 #[repr(C)]
@@ -218,6 +301,11 @@ pub struct Helpers {
     pub call: CallHelper,
     /// The same, but leaves everything except functions of the engine to the interpreter.
     pub call_native: CallHelper,
+    /// Marks the slots of an object or environment as dirty, see `Slots::mark_dirty`.
+    pub mark_dirty: extern "C" fn(Value),
+    /// Creates an object with the structure at this address, and room for slots in the cell.
+    pub new_object_with: unsafe extern "C" fn(*mut Vm, u64) -> Value,
+    pub remainder: extern "C" fn(f64, f64) -> f64,
     /// These allocate, and so can run the GC.
     pub new_object: unsafe extern "C" fn(*mut Vm) -> Value,
     /// Gets the object, the value, the cache and the key.
@@ -256,7 +344,8 @@ pub struct Helpers {
     pub call_ic_class: usize,
     pub call_ic_prototype_slot: usize,
     pub new_environment: unsafe extern "C" fn(*mut Vm, Value, u64) -> Value,
-    pub outer_environment: extern "C" fn(Value) -> Value,
+    /// Gets the function, and how many environments to skip.
+    pub outer_environment: extern "C" fn(Value, u64) -> Value,
     /// The start of the values, in an object and in an environment. Both begin with it.
     pub object_slots: usize,
     /// The write barrier: machine code must only change a slot if this byte is not 0.
@@ -271,6 +360,8 @@ pub struct Helpers {
     pub ic_fast_slot: usize,
     pub is_true: extern "C" fn(Value) -> u64,
     pub strict_equals: extern "C" fn(Value, Value) -> u64,
+    /// Compares like `==`. Returns `empty` if that could run JS.
+    pub loosely_equals: unsafe extern "C" fn(*mut Vm, Value, Value) -> Value,
     pub get_element: extern "C" fn(Value, Value) -> Value,
     pub set_element: extern "C" fn(Value, Value, Value) -> u64,
     pub get_named: unsafe extern "C" fn(Value, *const PropertyIc, *const Vm) -> Value,
@@ -299,6 +390,9 @@ pub(crate) static HELPERS: Helpers = Helpers {
     code_entries: Gc::<Code>::VALUE_OFFSET + offset_of!(Code, jit) + offset_of!(JitState, entries),
     call,
     call_native,
+    mark_dirty,
+    new_object_with,
+    remainder,
     new_object,
     define_named,
     key_size: size_of::<Option<PropertyKey>>(),
@@ -346,6 +440,7 @@ pub(crate) static HELPERS: Helpers = Helpers {
     ic_fast_slot: PropertyIc::FAST_SLOT,
     is_true,
     strict_equals: strict_equals_helper,
+    loosely_equals,
     get_element,
     set_element,
     get_named,
@@ -358,6 +453,20 @@ pub(crate) static HELPERS: Helpers = Helpers {
 
 extern "C" fn is_true(value: Value) -> u64 {
     to_boolean(value).into()
+}
+
+/// # Safety
+///
+/// `vm` must be valid.
+unsafe extern "C" fn loosely_equals(vm: *mut Vm, a: Value, b: Value) -> Value {
+    let kinds = [a, b].map(|value| value.downcast::<Object>().is_some());
+    // Comparing an object with anything but another one or a nullish value converts it.
+    if kinds[0] != kinds[1] && !is_nullish(a) && !is_nullish(b) {
+        return Value::EMPTY;
+    }
+    // SAFETY: as in `call`.
+    let result = unsafe { &mut *vm }.loosely_equals(a, b);
+    result.map_or(Value::EMPTY, Value::from_bool)
 }
 
 extern "C" fn strict_equals_helper(a: Value, b: Value) -> u64 {
@@ -409,6 +518,33 @@ unsafe extern "C" fn set_named(
     object
         .is_some_and(|object| vm.store_quietly(object, value, ic))
         .into()
+}
+
+extern "C" fn mark_dirty(cell: Value) {
+    if let Some(object) = cell.downcast::<Object>() {
+        object.slots.mark_dirty();
+    } else if let Some(env) = cell.downcast::<Environment>() {
+        env.mark_dirty();
+    }
+}
+
+/// # Safety
+///
+/// `vm` must be valid, and `structure` the address of a structure that is alive.
+unsafe extern "C" fn new_object_with(vm: *mut Vm, structure: u64) -> Value {
+    // SAFETY: as in `call`.
+    let vm = unsafe { &mut *vm };
+    // SAFETY: as the caller promises.
+    let structure = unsafe { AnyGc::from_addr(structure as usize) };
+    let structure = structure.downcast().expect("that is a structure");
+    let object = vm.alloc(Object::new(structure, ObjectKind::ordinary()));
+    // Machine code relies on that to add properties.
+    use_inline_slots(object);
+    Value::from_cell(object)
+}
+
+extern "C" fn remainder(a: f64, b: f64) -> f64 {
+    a % b
 }
 
 /// Calls a function. See [`Helpers::call`].
@@ -611,8 +747,8 @@ unsafe extern "C" fn new_environment(vm: *mut Vm, parent: Value, count: u64) -> 
     Value::from_cell(vm.alloc(env))
 }
 
-extern "C" fn outer_environment(callee: Value) -> Value {
-    environment(callee, 0).map_or(Value::EMPTY, Value::from_cell)
+extern "C" fn outer_environment(callee: Value, hops: u64) -> Value {
+    environment(callee, hops).map_or(Value::EMPTY, Value::from_cell)
 }
 
 fn environment(callee: Value, hops: u64) -> Option<Gc<Environment>> {

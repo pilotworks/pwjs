@@ -153,6 +153,7 @@ impl Vm {
                 name,
                 length,
                 is_constructor: false,
+                intrinsic: Cell::default(),
                 call,
             })
         };

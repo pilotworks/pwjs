@@ -483,6 +483,7 @@ impl Compiler<'_> {
             }
             Op::LoadOuterEnv => {
                 self.asm.load_below(Reg(0), FRAME, CALLEE);
+                self.asm.mov_imm(Reg(1), 0);
                 self.call(helpers.outer_environment as usize);
                 self.set(a, Reg(0));
             }

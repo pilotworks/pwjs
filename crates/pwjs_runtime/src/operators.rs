@@ -152,7 +152,7 @@ impl Vm {
     }
 
     /// <https://tc39.es/ecma262/#sec-islooselyequal>
-    fn loosely_equals(&mut self, a: Value, b: Value) -> Result<bool, Throw> {
+    pub(crate) fn loosely_equals(&mut self, a: Value, b: Value) -> Result<bool, Throw> {
         if is_nullish(a) || is_nullish(b) {
             return Ok(is_nullish(a) && is_nullish(b));
         }

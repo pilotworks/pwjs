@@ -1,0 +1,28 @@
+invariant 4520501 4520501
+structure_changes 9992 9992
+native_changes 2003000 2003000
+getter_appears 11091 11091
+prototype_value 10496 10496
+prototype_method 8992 8992
+aliases 8993997 8993997
+nested_loops 37250 37250
+early_check 2499501 2499501
+throws_on_null TypeError2501 2501 TypeError2501 2501
+closure_variables 12262252.5 12262252.5
+globals 22971.515625 22971.515625
+remainder 516451 516451
+unsigned 34500 34500
+negation 6000 1 6000 1
+maths 975259.714286 975259.714286
+maths_changes 8933250 8933250
+equality 55200 55200
+equality_runs_js 9300 9300
+nullish 12600 12600
+strings 306884 306884
+many_values 94,227,795,36,118,773,533,282,3049,1.25,2.5,1.5,object,p,3,2,3 94,227,795,36,118,773,533,282,3049,1.25,2.5,1.5,object,p,3,2,3
+swaps 2.5,1,object,string 2.5,1,object,string
+elements 22684 22684
+in_try -4480509 -4480509
+generator 2,702,2102,4202,7002 2,702,2102,4202,7002
+arguments_change 4501500 4501500
+dead_values 23994 23994

@@ -9,8 +9,10 @@ pub struct Reg(pub u8);
 pub struct Float(pub u8);
 
 pub const ZERO: Reg = Reg(31);
+/// The stack pointer, for addresses and for adding constants.
+pub const SP: Reg = Reg(31);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u32)]
 pub enum Cond {
     Eq = 0,
@@ -57,6 +59,13 @@ macro_rules! three_registers {
     };
 }
 
+impl Cond {
+    /// Returns the condition for the opposite, also if one of the floats was NaN.
+    pub fn negate(self) -> u32 {
+        self as u32 ^ 1
+    }
+}
+
 impl Assembler {
     three_registers! {
         add(Reg) = 0x8B00_0000;
@@ -80,6 +89,11 @@ impl Assembler {
         fsub(Float) = 0x1E60_3800;
         fmul(Float) = 0x1E60_0800;
         fdiv(Float) = 0x1E60_1800;
+        /// Like `Math.max`, also for -0 and NaN.
+        fmax(Float) = 0x1E60_4800;
+        fmin(Float) = 0x1E60_5800;
+        /// Rounds towards zero.
+        div32(Reg) = 0x1AC0_0C00;
     }
 
     pub fn position(&self) -> usize {
@@ -204,6 +218,45 @@ impl Assembler {
         self.convert(0x1E7E_0000, dst.0, src.0);
     }
 
+    pub fn unsigned32_to_float(&mut self, dst: Float, src: Reg) {
+        self.convert(0x1E63_0000, dst.0, src.0);
+    }
+
+    pub fn fabs(&mut self, dst: Float, src: Float) {
+        self.convert(0x1E60_C000, dst.0, src.0);
+    }
+
+    pub fn fsqrt(&mut self, dst: Float, src: Float) {
+        self.convert(0x1E61_C000, dst.0, src.0);
+    }
+
+    pub fn round_down(&mut self, dst: Float, src: Float) {
+        self.convert(0x1E65_4000, dst.0, src.0);
+    }
+
+    pub fn round_up(&mut self, dst: Float, src: Float) {
+        self.convert(0x1E64_C000, dst.0, src.0);
+    }
+
+    pub fn round_to_zero(&mut self, dst: Float, src: Float) {
+        self.convert(0x1E65_C000, dst.0, src.0);
+    }
+
+    /// Calculates `c - a * b`.
+    pub fn multiply_subtract32(&mut self, dst: Reg, a: Reg, b: Reg, c: Reg) {
+        let (dst, a, b, c) = (dst.0, a.0, b.0, c.0);
+        let sources = u32::from(b) << 16 | u32::from(c) << 10 | u32::from(a) << 5;
+        self.code.push(0x1B00_8000 | sources | u32::from(dst));
+    }
+
+    pub fn load_float(&mut self, dst: Float, base: Reg, offset: usize) {
+        self.memory(0xFD40_0000, dst.0, base, offset, 8);
+    }
+
+    pub fn store_float(&mut self, src: Float, base: Reg, offset: usize) {
+        self.memory(0xFD00_0000, src.0, base, offset, 8);
+    }
+
     pub fn jump(&mut self, label: Label) {
         self.branches.push((self.code.len(), label, false));
         self.code.push(0x1400_0000);
@@ -212,6 +265,12 @@ impl Assembler {
     pub fn jump_if(&mut self, cond: Cond, label: Label) {
         self.branches.push((self.code.len(), label, true));
         self.code.push(0x5400_0000 | cond as u32);
+    }
+
+    /// Jumps unless the condition holds.
+    pub fn jump_unless(&mut self, cond: Cond, label: Label) {
+        self.branches.push((self.code.len(), label, true));
+        self.code.push(0x5400_0000 | cond.negate());
     }
 
     /// Jumps to the address in a register.

@@ -36,6 +36,7 @@ scripts! {
     loops,
     object_lists,
     object_literals,
+    optimizer,
     ropes,
     proxy,
     regexp,

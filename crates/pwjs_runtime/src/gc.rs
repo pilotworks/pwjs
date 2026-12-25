@@ -307,7 +307,7 @@ unsafe impl Trace for Code {
             site.object.get().trace(tracer);
         }
         for (_, state) in &*self.jit.loops.borrow() {
-            state.inlined.trace(tracer);
+            state.cells.iter().for_each(|cell| tracer.mark(*cell));
         }
     }
 }

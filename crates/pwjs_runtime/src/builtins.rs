@@ -2,6 +2,7 @@
 //! which come with milestone M4.
 
 use pwjs_gc::Gc;
+use std::cell::Cell;
 
 use crate::arrays::{ARRAY_METHODS, array_constructor, array_is_array, array_of};
 use crate::bigints::Numeric;
@@ -98,6 +99,7 @@ impl Vm {
             name: name.to_owned(),
             length,
             is_constructor: false,
+            intrinsic: Cell::default(),
             call: Box::new(call),
         };
         let get = self.new_native(getter("get __proto__", 0, get_proto));
@@ -193,6 +195,7 @@ impl Vm {
             name: String::new(),
             length: 0,
             is_constructor: false,
+            intrinsic: Cell::default(),
             call: Box::new(|vm: &mut Vm, _, _| {
                 let message = "`caller`, `callee` and `arguments` of functions are not available";
                 Err(vm.throw(ErrorKind::TypeError, message))
@@ -275,6 +278,7 @@ impl Vm {
             name: name.to_owned(),
             length,
             is_constructor: false,
+            intrinsic: Cell::default(),
             call: Box::new(call),
         });
         let function = Value::from_cell(function);
@@ -301,6 +305,7 @@ impl Vm {
             name: name.to_owned(),
             length: 0,
             is_constructor: false,
+            intrinsic: Cell::default(),
             call: Box::new(call),
         });
         let (get, set) = (Value::from_cell(get), Value::UNDEFINED);
@@ -321,6 +326,7 @@ impl Vm {
             name: name.to_owned(),
             length,
             is_constructor: true,
+            intrinsic: Default::default(),
             call,
         });
         self.link_class(class, prototype);
@@ -363,6 +369,7 @@ impl Vm {
             name: name.to_owned(),
             length,
             is_constructor: false,
+            intrinsic: Cell::default(),
             call,
         });
         let (key, value) = (self.key_from_str(name), Value::from_cell(function));

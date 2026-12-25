@@ -19,6 +19,7 @@ use crate::error::{ErrorKind, Throw};
 use crate::errors::ErrorData;
 use crate::iterator_helpers::IteratorHelper;
 use crate::iterators::{ArrayIterator, Iterator, StringIterator};
+use crate::jit::Intrinsic;
 use crate::modules::{Module, Namespace};
 use crate::operators::{is_nullish, same_value};
 use crate::promises::PromiseData;
@@ -205,6 +206,8 @@ pub(crate) struct NativeFunction {
     pub name: String,
     pub length: u32,
     pub is_constructor: bool,
+    /// What the function does, if the optimizing JIT can do it by itself.
+    pub intrinsic: Cell<Option<Intrinsic>>,
     pub call: NativeCall,
 }
 
@@ -230,17 +233,23 @@ impl ObjectKind {
     }
 }
 
+/// Makes an object without slots keep the first ones in its cell, if there is room.
+#[inline]
+pub(crate) fn use_inline_slots(object: Gc<Object>) {
+    if object.slots.capacity() == 0
+        && let ObjectKind::Ordinary(room) = &object.kind
+    {
+        // SAFETY: both are in this cell, and only its slots use the room.
+        unsafe { object.slots.use_inline(room) };
+    }
+}
+
 /// Adds a value to an object, for a property that its structure covers. Returns how much memory
 /// that takes outside of the cell.
 #[inline]
 pub(crate) fn push_slot(object: Gc<Object>, value: Value) -> usize {
+    use_inline_slots(object);
     let slots = &object.slots;
-    if slots.capacity() == 0
-        && let ObjectKind::Ordinary(room) = &object.kind
-    {
-        // SAFETY: both are in this cell, and only its slots use the room.
-        unsafe { slots.use_inline(room) };
-    }
     let before = slots.bytes();
     slots.push(value);
     slots.bytes() - before

@@ -121,6 +121,7 @@ impl Vm {
             name: name.to_owned(),
             length: 1,
             is_constructor: true,
+            intrinsic: Default::default(),
             call: Box::new(move |vm, this, args| create_function(vm, this, args, flow)),
         });
         let key = self.key_from_str("Function");

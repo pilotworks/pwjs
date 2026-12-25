@@ -7,14 +7,14 @@ use std::rc::Rc;
 use pwjs_bytecode::{
     CodeBlock, CodeKind, Constant, EvalSite, Handler, Op, Operand, TemplateStrings,
 };
-use pwjs_gc::Gc;
+use pwjs_gc::{AnyGc, Gc};
 use pwjs_syntax::ast::{Flow, FunctionKind};
 use pwjs_syntax::is_line_terminator;
 
 use crate::bigints::parse_literal;
 use crate::cells::JsBigInt;
 use crate::ic::{CallIc, PropertyIc};
-use crate::jit::{CompiledCode, Kind, OptimizedLoop};
+use crate::jit::{CompiledCode, Failure, Kind, OptimizedLoop};
 use crate::object::Object;
 use crate::property::PropertyKey;
 use crate::value::Value;
@@ -137,10 +137,10 @@ impl Default for JitState {
 }
 
 impl JitState {
-    /// Whether the code of a loop contains other functions.
-    pub fn has_inlined(&self) -> bool {
+    /// Whether the code of a loop refers to cells.
+    pub fn has_cells(&self) -> bool {
         let loops = self.loops.borrow();
-        loops.iter().any(|(_, state)| !state.inlined.is_empty())
+        loops.iter().any(|(_, state)| !state.cells.is_empty())
     }
 }
 
@@ -149,13 +149,13 @@ pub(crate) struct LoopState {
     /// The kinds that the code was compiled for.
     pub kinds: Box<[Kind]>,
     pub code: OptimizedLoop,
-    /// The functions that `code` contains. Keeps their constants and inline caches.
-    pub inlined: Box<[Gc<Code>]>,
-    /// How to get to the function of each index that `code` can return.
+    /// The cells that `code` refers to, such as the functions that are a part of it.
+    pub cells: Box<[AnyGc]>,
+    /// How to get to each function that is a part of `code`.
     pub paths: Box<[CallPath]>,
     /// How often a guess was wrong, and at which instructions.
     pub failures: Cell<u32>,
-    pub failed: RefCell<Vec<(CallPath, u32)>>,
+    pub failed: RefCell<Vec<(CallPath, Failure)>>,
 }
 
 /// The positions of the calls that lead from a loop to a function in its machine code.

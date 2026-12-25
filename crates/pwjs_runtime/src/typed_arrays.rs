@@ -270,6 +270,7 @@ impl Vm {
             name: "TypedArray".to_owned(),
             length: 0,
             is_constructor: true,
+            intrinsic: Default::default(),
             call: Box::new(|vm, this, _| {
                 vm.take_new_target(this);
                 let message = "`TypedArray` cannot be called";

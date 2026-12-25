@@ -1,6 +1,7 @@
 //! What programs that embed the engine work with: values that stay valid for as long as the
 //! host keeps them, and a context to use them in.
 
+use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
@@ -203,6 +204,7 @@ impl Context<'_> {
             name: name.to_owned(),
             length: 0,
             is_constructor: false,
+            intrinsic: Cell::default(),
             call: Box::new(move |vm, _, args| {
                 let args: Vec<_> = args.iter().map(|arg| vm.host_value(*arg)).collect();
                 match call(&mut Context { vm }, &args) {

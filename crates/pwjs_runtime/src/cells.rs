@@ -195,6 +195,11 @@ impl Environment {
         }
     }
 
+    /// The write barrier.
+    pub fn mark_dirty(&self) {
+        self.slots.mark_dirty();
+    }
+
     pub fn get(&self, slot: usize) -> Value {
         self.slots.get(slot)
     }
@@ -246,7 +251,7 @@ cells! {
         const HAS_CHANGING: bool = true;
 
         fn can_change(&self) -> bool {
-            !self.templates.is_empty() || self.jit.has_inlined()
+            !self.templates.is_empty() || self.jit.has_cells()
         }
 
         fn clear_weak(&self, tracer: &Tracer<'_>) {
