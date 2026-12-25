@@ -59,7 +59,7 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 
 **Baseline:** an encoder of our own in `pwjs_jit`, for the few dozen instructions that it needs. A library such as `dynasm-rs` would bring a macro language and more platforms than there are uses for so far. The only dependency is `libc`, for memory that can be executed.
 **Cost:** every new instruction needs an encoding and a test that runs it, and x86-64 needs an encoder of its own. Until then, the interpreter does everything there.
-**Optimizing:** uses the same encoder. A backend such as Cranelift is worth another look together with an SSA form and inlining, which the optimizing tier does not have yet.
+**Optimizing:** uses the same encoder. A backend such as Cranelift is worth another look together with an SSA form, which the optimizing tier does not have yet.
 
 ## D-08: RegExp engine
 

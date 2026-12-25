@@ -156,7 +156,7 @@ The structure of an object covers its own properties and which prototype it has,
 
 Objects whose properties do not follow from the structure, such as proxies and the global object, have a structure of their own, so that no entry ever matches them. Caches refer to structures and objects weakly.
 
-Calls, operators and accesses with a computed key have no cache yet.
+Each call remembers whether it always led to functions with the same code, always to functions of the engine, or to different ones. Only the optimizing JIT uses that. Operators and accesses with a computed key have no cache yet.
 
 ## Exceptions
 
@@ -176,13 +176,17 @@ Features that pwjs does not support yet end the script with an error that JS cod
 
 Translates each bytecode straight to machine code, with no IR and no register allocation. JS registers stay on the VM stack in the same layout, so entering the JIT in the middle of a loop (OSR) only takes a jump to the address that matches the pc.
 
-Machine code keeps nothing outside of the frame between two instructions. Where it cannot go on, because an instruction has no translation or a fast path does not apply, it returns the pc. The interpreter runs that one instruction, and enters the machine code again at the next one that has an entry. So only the interpreter calls functions, throws, allocates and collects garbage, and none of these need to know about the JIT. See `pwjs_runtime::jit`.
+Machine code keeps nothing outside of the frame between two instructions. Where it cannot go on, because an instruction has no translation or a fast path does not apply, it returns the pc. The interpreter runs that one instruction, and enters the machine code again at the next one that has an entry. See `pwjs_runtime::jit`.
+
+A call creates a frame just like the interpreter does, and then jumps to the code of the callee. A return jumps to the entry after the call. So JS calls do not use the native stack here either, and any frame can go on in either tier. When machine code returns to the interpreter, another function can be at the top of the stack than the one it was entered with, so the interpreter always looks at the current frame. Machine code does the common calls by itself. A helper covers `new`, functions of the engine and calls with more arguments than parameters.
+
+Helpers can allocate, collect garbage, run JS and throw. Before that, the position of the instruction goes into the frame. After an exception, machine code returns `THROWN`, and the interpreter looks for the handler.
 
 A function is compiled once its calls and rounds of loops add up to 100. `PWJS_JIT` sets another number, where 1 compiles everything at once and 0 turns the JIT off.
 
 ### Tier 3: optimizing
 
-Works on one loop at a time, once it has run 1000 rounds in baseline code, and only if it can translate every instruction in it. Calls and allocations are among those it cannot.
+Works on one loop at a time, once it has run 1000 rounds in baseline code, and only if it can translate every instruction in it. Object literals and `new` are among those it cannot. Calls and `throw` that never ran do not count: reaching one leaves the loop.
 
 1. Look at what the registers of the frame hold right now, and guess that their types stay like that.
 2. Find the types of all other values by following the code until nothing changes.
@@ -190,7 +194,11 @@ Works on one loop at a time, once it has run 1000 rounds in baseline code, and o
 
 Every check that fails leads to code that puts the numbers back into the frame and returns to the interpreter, just like in tier 2. This works at any instruction, as each one checks everything before it changes anything. The next version of the loop also covers the types that did not fit, and calculates with doubles where an int32 overflowed. After too many failures, the loop stays in tier 2.
 
-There is no SSA form and no inlining yet, so nothing gets moved out of loops, and a call in a loop keeps it in tier 2.
+**Inlining.** If a call always led to the same small function, its instructions become a part of the loop, behind a check that the callee still has that code. This works for calls in inlined functions too, up to three levels. The registers of the function are where they would be in a real frame, right after the frame of its caller. The code writes `this` and the callee into the header, but leaves out the rest. When a check fails, it completes the headers of all frames up to there, so the interpreter finds the stack that ordinary calls would have left. The same happens before calls of functions of the engine, for stack traces and the GC. The cell of the loop's function keeps the inlined functions alive.
+
+A loop stays in tier 2 if it calls functions that are too big or that contain loops, recursion, `try`, `arguments` or closures, or if one call leads to different functions.
+
+There is no SSA form yet, so nothing gets moved out of loops, and repeated checks stay.
 
 `PWJS_JIT_GIVE_UP=1` makes each version of a loop give up at another instruction, to test that the frame is right at each of them.
 

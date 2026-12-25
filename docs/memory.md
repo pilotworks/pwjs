@@ -87,9 +87,10 @@ How a minor collection finds the old cells to look at depends on the type:
 - **Objects of rarer kinds**, such as promises, maps and coroutines, have no barrier. Every minor collection traces them, see `ObjectKind::can_change`. A new kind counts as one of these unless it is added to the list there.
 - **Strings** get remembered when they get a property key.
 - **Cells with weak pointers** are always looked at, to clear those.
+- **Code** gets traced every time once its loops contain other functions.
 - Other cells do not change.
 
-Machine code only changes a slot if the flag of the slots says that they are in the list already. Otherwise it leaves the instruction to the interpreter.
+Machine code only changes a slot if the flag of the slots says that they are in the list already. Otherwise a helper or the interpreter does the instruction.
 
 A missing barrier frees a cell that is still in use, which can go unnoticed for long. `PWJS_GC_VERIFY=1` makes every minor collection check that no cell it keeps leads to one that it frees. Use it together with `PWJS_GC_STRESS`. `PWJS_GC_LOG=1` prints how long each collection took.
 

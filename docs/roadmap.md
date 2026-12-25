@@ -12,9 +12,9 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 | M5 | Generators, Promises, async | Done |
 | M6 | Modules, RegExp, Proxy, TypedArray | Done |
 | M7 | Fast interpreter | Done, except for a comparison with QuickJS |
-| M8 | Baseline JIT | In progress: works on ARM64, but calls still go through the interpreter, and x86-64 is missing |
+| M8 | Baseline JIT | In progress: complete on ARM64, x86-64 is missing |
 | M9 | Generational GC | Done |
-| M10 | Optimizing JIT | In progress: optimizes loops without calls. SSA and inlining are missing |
+| M10 | Optimizing JIT | In progress: optimizes loops and inlines small functions in them. SSA is missing |
 
 **The first usable version is the end of M6.** From M7 on, the work is performance.
 

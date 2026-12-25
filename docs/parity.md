@@ -104,10 +104,10 @@ In strict mode, `missing = value` looks up the variable only after evaluating th
 | Bytecode | register + accumulator | register | register | M1 | ✅ |
 | Value | pointer tagging | NaN-boxing | NaN-boxing | M1 | ✅ |
 | Hidden class | Map | Structure | Structure | M2 | ✅ |
-| Inline cache | yes | yes | yes | M7 | ⬜ |
-| Baseline JIT | Sparkplug | Baseline | yes | M8 | ⬜ |
+| Inline cache | yes | yes | yes | M7 | ✅ |
+| Baseline JIT | Sparkplug | Baseline | yes, only on ARM64 so far | M8 | 🟡 |
 | Mid-tier JIT | Maglev | DFG | no | | ⛔ |
-| Optimizing JIT | TurboFan | FTL | yes | M10 | ⬜ |
+| Optimizing JIT | TurboFan | FTL | yes, only for loops so far | M10 | 🟡 |
 | Generational GC | yes, moving | yes, non-moving | yes, non-moving | M9 | ⬜ |
 | Concurrent GC | yes | yes | unscheduled | | ⬜ |
 | Background-thread JIT | yes | yes | unscheduled | | ⬜ |
@@ -134,5 +134,6 @@ Each update adds a row, including the commit of the test262 suite because the nu
 | 2026-12-25 | M4: BigInt, collections, JSON, Date, iterator helpers | `3bdf15a6` | 103,970 | 41,619 (40.0%) | 33 | 5,125 | 57,193 |
 | 2026-12-25 | end of M4 | `3bdf15a6` | 103,970 | 44,952 (43.2%) | 27 | 3,041 | 55,950 |
 | 2026-12-25 | end of M7, with the JIT parts of M8 to M10; the same with `PWJS_JIT=0` and `1` | `3bdf15a6` | 103,970 | 81,062 (78.0%) | 25 | 126 | 22,757 |
+| 2026-12-25 | calls in machine code and inlining, `87882fa`; the same with `PWJS_JIT=0` and `1` | `3bdf15a6` | 103,970 | 81,062 (78.0%) | 25 | 126 | 22,757 |
 
 Report the pass rate over all tests, skipped ones included, so that skipping tests does not improve the number.

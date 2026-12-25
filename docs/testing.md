@@ -69,7 +69,7 @@ PWJS_GC_STRESS=1 cargo test -p pwjs --release
 Ordinary tests can pass in spite of memory corruption, so run this after every change to `unsafe` code. The variable makes stable Rust accept the flag:
 
 ```bash
-RUSTC_BOOTSTRAP=1 RUSTFLAGS=-Zsanitizer=address ASAN_OPTIONS=detect_stack_use_after_return=0 cargo test -p pwjs -p pwjs_runtime -p pwjs_gc --lib --tests --target aarch64-apple-darwin --target-dir target/asan
+RUSTC_BOOTSTRAP=1 RUSTFLAGS=-Zsanitizer=address ASAN_OPTIONS=detect_stack_use_after_return=0 PWJS_JIT=1 cargo test -p pwjs -p pwjs_runtime -p pwjs_gc -p pwjs_jit --lib --tests --target aarch64-apple-darwin --target-dir target/asan
 ```
 
 ## Fuzzing
@@ -137,3 +137,24 @@ Measured on 2026-12-25 on the same machine, with 5 runs each. `m6` is commit `c9
 | strings | 262 | 30 | 25 | 17 | 15 | 8.88x | 10.32x | 15.20x | 17.92x |
 | tree | 270 | 72 | 46 | 61 | 22 | 3.73x | 5.86x | 4.40x | 12.36x |
 | geometric mean |  |  |  |  |  | 1.95x | 2.98x | 2.67x | 6.02x |
+
+### Calls in machine code and inlining
+
+Measured on 2026-12-25 on the same machine, with 5 runs each. `before` is commit `d2e11b0`, `now` is `87882fa`, and `nojit` is that with `PWJS_JIT=0`.
+
+| Program | before | now | nojit | jsc-nojit | jsc | now speed | nojit speed | jsc-nojit speed | jsc speed |
+|---|---|---|---|---|---|---|---|---|---|
+| arrays | 32 | 32 | 60 | 48 | 27 | 0.98x | 0.53x | 0.66x | 1.15x |
+| closures | 28 | 23 | 35 | 38 | 24 | 1.21x | 0.81x | 0.75x | 1.16x |
+| fib | 85 | 32 | 115 | 77 | 16 | 2.63x | 0.74x | 1.11x | 5.33x |
+| garbage | 286 | 277 | 330 | 166 | 54 | 1.04x | 0.87x | 1.72x | 5.27x |
+| inlining | 542 | 246 | 678 | 572 | 42 | 2.20x | 0.80x | 0.95x | 12.99x |
+| nbody | 37 | 33 | 70 | 62 | 18 | 1.10x | 0.53x | 0.59x | 2.09x |
+| numeric | 55 | 55 | 271 | 218 | 50 | 1.01x | 0.20x | 0.25x | 1.11x |
+| polymorphic | 31 | 22 | 46 | 47 | 19 | 1.41x | 0.67x | 0.65x | 1.59x |
+| properties | 27 | 14 | 41 | 35 | 15 | 1.88x | 0.65x | 0.76x | 1.76x |
+| regexp | 24 | 23 | 25 | 11 | 13 | 1.00x | 0.92x | 2.05x | 1.82x |
+| sort | 43 | 43 | 45 | 28 | 23 | 1.00x | 0.95x | 1.53x | 1.83x |
+| strings | 26 | 28 | 30 | 18 | 16 | 0.94x | 0.87x | 1.46x | 1.66x |
+| tree | 46 | 33 | 73 | 62 | 23 | 1.39x | 0.64x | 0.75x | 2.04x |
+| geometric mean |  |  |  |  |  | 1.29x | 0.66x | 0.89x | 2.24x |
