@@ -1,0 +1,17 @@
+[package]
+name = "pwjs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pwjs_runtime.workspace = true
+pwjs_jit = { workspace = true, optional = true }
+
+[features]
+default = []
+jit = ["dep:pwjs_jit"]

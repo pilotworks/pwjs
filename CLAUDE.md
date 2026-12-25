@@ -2,7 +2,7 @@
 
 pwjs is a JavaScript engine written in Rust, modeled on the architecture of JavaScriptCore.
 
-**Status: documentation only, no Cargo workspace yet.** Update this line when M0 is done.
+**Status: workspace scaffold in place (M0), cannot run JavaScript yet.** Most crates are still empty. Update this line at each new milestone.
 
 ## Read before changing things
 
@@ -11,12 +11,12 @@ pwjs is a JavaScript engine written in Rust, modeled on the architecture of Java
 - Changing a design choice: `docs/decisions.md`
 - Current work and completion criteria: `docs/roadmap.md`
 
-## Commands (available from M0)
+## Commands
 
 ```bash
 cargo build --workspace
 cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all
 cargo run -p pwjs_cli -- script.js
 ```

@@ -2,7 +2,7 @@
 
 A JavaScript engine written in Rust, modeled on the architecture of JavaScriptCore: register bytecode, NaN-boxing, hidden classes with inline caches, a non-moving GC, and a multi-tier JIT.
 
-> **Status: in design, no code yet.** Everything below is a goal. Actual progress is in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md) documents.
+> **Status: only the project scaffold exists (M0); it cannot run JavaScript yet.** Everything below is a goal. Actual progress is in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md) documents.
 
 ## Goals
 
@@ -45,13 +45,14 @@ Source → Lexer/Parser → AST + scope → Register bytecode
 
 ## Getting started
 
-There is nothing to build yet. Once milestone M0 is done, the expected usage is:
+The CLI currently only reads the file and reports that running it is not supported; running scripts starts with M1.
 
 ```bash
+cargo test --workspace
 cargo run -p pwjs_cli -- script.js
 ```
 
-Requires stable Rust. Nightly is needed only for sanitizers, Miri and fuzzing.
+Requires stable Rust 1.98 or later. Nightly is needed only for sanitizers, Miri and fuzzing.
 
 ## License
 
