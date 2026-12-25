@@ -1,0 +1,26 @@
+# The library from https://github.com/ridiculousfish/regress, version 0.12.0. Commit
+# aae35dee1596cc9a9caaad2425b088081c09e5d5 there, without its tests and tools. See D-08 in
+# docs/decisions.md for why it is here and what is different.
+[package]
+name = "regress"
+version = "0.12.0"
+authors = ["ridiculousfish <corydoras@ridiculousfish.com>"]
+description = "A regular expression engine targeting EcmaScript syntax"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ridiculousfish/regress"
+edition = "2024"
+publish = false
+
+[features]
+default = ["backend-pikevm", "std"]
+std = ["memchr/std"]
+alloc = ["dep:hashbrown", "memchr/alloc"]
+backend-pikevm = []
+index-positions = []
+prohibit-unsafe = []
+utf16 = []
+pattern = []
+
+[dependencies]
+hashbrown = { version = ">=0.16, <0.18", optional = true }
+memchr = { version = "2.4.0", default-features = false }
