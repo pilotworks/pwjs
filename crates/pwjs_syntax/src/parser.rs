@@ -50,6 +50,8 @@ pub enum ParseErrorKind {
     BreakOutsideLoopOrSwitch,
     ContinueOutsideLoop,
     FunctionInStatementPosition,
+    /// Reported by scope analysis.
+    Redeclaration,
 }
 
 impl fmt::Display for ParseError {
@@ -93,6 +95,7 @@ impl fmt::Display for ParseError {
             BreakOutsideLoopOrSwitch => "`break` outside a loop or switch",
             ContinueOutsideLoop => "`continue` outside a loop",
             FunctionInStatementPosition => "function declaration not allowed here",
+            Redeclaration => "name is already declared",
         })
     }
 }
@@ -112,8 +115,8 @@ type Result<T, E = ParseError> = std::result::Result<T, E>;
 
 /// Parses `source` as a script, not a module.
 ///
-/// Conflicting declarations such as `let a; let a;` are accepted here. Scope
-/// analysis reports them.
+/// Conflicting declarations such as `let a; let a;` are accepted here.
+/// [`analyze_scopes`](crate::scope::analyze_scopes) reports them.
 pub fn parse_script<'a>(arena: &'a Arena, source: &'a str) -> Result<Program<'a>> {
     let mut lexer = Lexer::new(source)?;
     let current = lexer.next_token()?;

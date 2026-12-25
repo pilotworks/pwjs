@@ -60,10 +60,16 @@ fn run(args: &Args) -> Result<(), String> {
 
 fn dump_ast(path: &Path, source: &str) -> Result<(), String> {
     let arena = pwjs_syntax::Arena::new();
-    let program = pwjs_syntax::parse_script(&arena, source).map_err(|err| {
-        let (line, column) = err.span.line_column(source);
-        format!("{}:{line}:{column}: {err}", path.display())
-    })?;
+    let program = pwjs_syntax::parse_script(&arena, source)
+        .and_then(|program| {
+            // Conflicting declarations are syntax errors too.
+            pwjs_syntax::scope::analyze_scopes(&program)?;
+            Ok(program)
+        })
+        .map_err(|err| {
+            let (line, column) = err.span.line_column(source);
+            format!("{}:{line}:{column}: {err}", path.display())
+        })?;
     println!("{program}");
     Ok(())
 }

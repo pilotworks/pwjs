@@ -2,7 +2,7 @@
 
 A JavaScript engine written in Rust, modeled on the architecture of JavaScriptCore: register bytecode, NaN-boxing, hidden classes with inline caches, a non-moving GC, and a multi-tier JIT.
 
-> **Status: working on M1, with only a lexer and parser so far; it cannot run JavaScript yet.** Everything below is a goal. Actual progress is in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md) documents.
+> **Status: working on M1, with only the lexer, parser and scope analysis so far; it cannot run JavaScript yet.** Everything below is a goal. Actual progress is in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md) documents.
 
 ## Goals
 

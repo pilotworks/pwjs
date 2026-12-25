@@ -63,3 +63,14 @@ fn dump_ast_reports_the_error_position() {
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("syntax_error.js:2:9: unexpected token"));
 }
+
+#[test]
+fn dump_ast_reports_conflicting_declarations() {
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/redeclaration.js"
+    );
+    let output = pwjs(&["--dump-ast", script]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("redeclaration.js:2:5: name is already declared"));
+}

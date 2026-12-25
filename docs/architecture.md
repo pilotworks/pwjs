@@ -32,7 +32,7 @@ pwjs_syntax ← pwjs_bytecode ← pwjs_runtime ← pwjs_jit ← pwjs ← cli, te
 - **Cover grammar**: `(a, b)` can be an expression or arrow function parameters. It is parsed as an expression and converted when `=>` appears.
 - **The AST** lives in an arena and is dropped once bytecode is generated. Chains such as `a + b + c` and `f()()()` nest to the left without limit, so code that walks the AST must loop on that side instead of recursing.
 - **Syntax that is not supported yet** gives a separate `Unsupported` error, distinct from real syntax errors.
-- **Scope analysis** decides whether each variable lives in a register or in an environment on the heap. Only variables captured by a closure go to the heap; direct `eval` and `with` force the whole scope there.
+- **Scope analysis** decides whether each variable lives in a register or in an environment on the heap. Only variables captured by a closure go to the heap; direct `eval` and `with` force the whole scope there. It also reports conflicting declarations. The results are side tables keyed by source position, so the AST stays unchanged.
 - **Lazy parsing**: nested functions only get a syntax check, and their bytecode is generated on the first call. This is an M7 optimization.
 
 ## Value

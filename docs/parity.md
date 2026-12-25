@@ -34,7 +34,7 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | `for...of`, the iterator protocol | M4 | ⬜ | |
 | BigInt | M4 | ⬜ | |
 | `with`, direct `eval` | M4 | ⬜ | forces scopes onto the heap |
-| Annex B | M4 | ⬜ | needed for old web code; the lexer does not accept HTML-like comments yet (`<!--`, `-->`) |
+| Annex B | M4 | ⬜ | needed for old web code; the lexer does not accept HTML-like comments yet (`<!--`, `-->`), and functions declared in a block are not visible outside it |
 | Generators | M5 | ⬜ | |
 | `async`/`await`, async generators | M5 | ⬜ | |
 | ES modules, `import()`, top-level `await` | M6 | ⬜ | |

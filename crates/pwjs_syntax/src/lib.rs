@@ -6,6 +6,7 @@ pub mod ast;
 mod lexer;
 mod parser;
 mod printer;
+pub mod scope;
 mod token;
 
 pub use ast::Arena;

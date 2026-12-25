@@ -1,4 +1,5 @@
 use pwjs_syntax::ast::{ExprKind, FunctionBody, StmtKind};
+use pwjs_syntax::scope::analyze_scopes;
 use pwjs_syntax::{Arena, LexErrorKind, ParseErrorKind, TokenKind, parse_script};
 
 use ParseErrorKind::*;
@@ -604,7 +605,8 @@ fn long_chains_are_not_nesting() {
     ));
 }
 
-/// Joins tokens in a fixed pseudo-random order. The parser must not panic.
+/// Joins tokens in a fixed pseudo-random order. Neither the parser nor scope
+/// analysis may panic.
 #[test]
 fn arbitrary_tokens_do_not_panic() {
     const PARTS: &[&str] = &[
@@ -666,7 +668,10 @@ fn arbitrary_tokens_do_not_panic() {
         }
         let arena = Arena::new();
         match parse_script(&arena, &source) {
-            Ok(program) => drop(program.to_string()),
+            Ok(program) => {
+                drop(program.to_string());
+                drop(analyze_scopes(&program));
+            }
             Err(err) => assert!(err.span.end as usize <= source.len()),
         }
     }
