@@ -10,7 +10,7 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 | D-04 | Non-moving GC with conservative native stack scanning | Accepted |
 | D-05 | `loop`/`match` dispatch on stable | Proposed |
 | D-06 | Three execution tiers | Proposed |
-| D-07 | Code generation for the JIT: own encoder for baseline | Accepted, open for optimizing |
+| D-07 | Code generation for the JIT: own encoder | Accepted |
 | D-08 | RegExp engine: `regress` | Accepted |
 | D-09 | `Intl` | Deferred |
 | D-10 | Unicode data for identifiers: `unicode-id-start` | Proposed |
@@ -59,7 +59,7 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 
 **Baseline:** an encoder of our own in `pwjs_jit`, for the few dozen instructions that it needs. A library such as `dynasm-rs` would bring a macro language and more platforms than there are uses for so far. The only dependency is `libc`, for memory that can be executed.
 **Cost:** every new instruction needs an encoding and a test that runs it, and x86-64 needs an encoder of its own. Until then, the interpreter does everything there.
-**Optimizing:** still open. Weighing Cranelift as the backend behind a custom IR against writing a backend, which needs a prototype to check that deopt metadata can be expressed. Deadline: the start of M10.
+**Optimizing:** uses the same encoder. A backend such as Cranelift is worth another look together with an SSA form and inlining, which the optimizing tier does not have yet.
 
 ## D-08: RegExp engine
 

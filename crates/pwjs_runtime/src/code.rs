@@ -1,6 +1,6 @@
 //! Bytecode in the form that the interpreter runs.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -14,7 +14,7 @@ use pwjs_syntax::is_line_terminator;
 use crate::bigints::parse_literal;
 use crate::cells::JsBigInt;
 use crate::ic::PropertyIc;
-use crate::jit::CompiledCode;
+use crate::jit::{CompiledCode, Kind, OptimizedLoop};
 use crate::object::Object;
 use crate::property::PropertyKey;
 use crate::value::Value;
@@ -112,6 +112,20 @@ pub(crate) struct JitState {
     pub heat: Cell<u32>,
     /// Set once the compiler had a look at the function, which can be in vain.
     pub code: OnceCell<Option<CompiledCode>>,
+    /// See `Request::loop_counters`. Empty before the function is compiled.
+    pub loop_counters: OnceCell<Box<[Cell<u32>]>>,
+    /// By the position of the `Loop` instruction.
+    pub loops: RefCell<Vec<(u32, Rc<LoopState>)>>,
+}
+
+/// What is known about a busy loop.
+pub(crate) struct LoopState {
+    /// The kinds that the code was compiled for.
+    pub kinds: Box<[Kind]>,
+    pub code: OptimizedLoop,
+    /// How often a guess was wrong, and at which instructions.
+    pub failures: Cell<u32>,
+    pub failed: RefCell<Vec<u32>>,
 }
 
 /// A template with a tag.

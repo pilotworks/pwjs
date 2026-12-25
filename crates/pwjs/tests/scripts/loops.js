@@ -1,0 +1,24 @@
+function run(name, f) { var r = []; for (var i = 0; i < 3; i++) r.push(f()); print(name, r.map(x => Object.is(x, -0) ? '-0' : String(x)).join(' ')); }
+run('sum', () => { var s = 0; for (var i = 0; i < 5000; i++) s += i; return s; });
+run('overflow', () => { var s = 2147480000; for (var i = 0; i < 9000; i++) s += 1; return s; });
+run('late double', () => { var s = 0; for (var i = 0; i < 5000; i++) { if (i == 3000) s += 0.5; s += 2; } return s; });
+run('string', () => { var s = 0; for (var i = 0; i < 4000; i++) { if (i == 3900) s = 'x' + s; s += 1; } return s; });
+run('minus zero', () => { var z = 0, n = -1; for (var i = 0; i < 5000; i++) { z = i > 4000 ? 0 * n : 0; } return z; });
+run('mul', () => { var h = 7; for (var i = 0; i < 5000; i++) h = (h * 31 + i) | 0; return h; });
+run('bits', () => { var h = 1.5; for (var i = 0; i < 5000; i++) { h = h * 1.01; if (h > 1e6) h = 1; h += (h | 0) & 3; h -= (i ^ 5) >> 2; } return h; });
+run('nan', () => { var n = 0; for (var i = 0; i < 5000; i++) { var x = i % 2 ? 0 / 0 : i; if (x < 10) n++; if (!(x >= 10)) n++; if (x > 1e9) n += 100; if (x === x) n += 3; } return n; });
+run('nested', () => { var c = 0; for (var i = 0; i < 80; i++) for (var j = 0; j < i; j++) { c += j * 0.25; if (j == 70) break; if (j % 3 == 0) continue; c -= 1; } return c; });
+run('array', () => { var a = [], s = 0; for (var i = 0; i < 3000; i++) a.push(i * 1.5); for (var k = 0; k < 3; k++) for (var i = 0; i < a.length; i++) { s += a[i]; a[i] = s; } return s + a[2999]; });
+run('holes', () => { var a = [1, , 3], s = 0; for (var i = 0; i < 4000; i++) { var x = a[i % 3]; if (x === undefined) s += 100; else s += x; } return s; });
+run('object', () => { var o = { x: 1, y: 2.5 }, p = { y: 1, x: 2 }; for (var i = 0; i < 4000; i++) { var q = i > 2000 ? p : o; q.x += q.y; q.y -= 0.001; } return o.x + p.x; });
+run('closure', () => { let n = 0, f = () => n; for (let i = 0; i < 3000; i++) { n += i; } return f(); });
+run('throw', () => { var i = 0, s = 0; try { for (; i < 5000; i++) { var o = i < 4500 ? { v: 1 } : null; s += o.v; } } catch (e) { return e.name + i + s; } });
+run('tdz', () => { try { for (var i = 0; i < 3000; i++) { if (i == 2900) q; } let q = 1; } catch (e) { return e.name + i; } });
+run('down', () => { var s = 0; for (var i = 5000; i--;) s += i & 1 ? i : -i; return s; });
+run('swap', () => { var a = 1, b = 0.5, t; for (var i = 0; i < 4001; i++) { t = a; a = b; b = t; } return a + '/' + b; });
+run('compare', () => { var n = 0; for (var i = -3000; i < 3000; i++) { if (i <= 0.5) n++; if (i >= -2.5) n += 2; if (i !== 7) n++; if (i === 7.0) n += 1000; } return n; });
+run('inc', () => { var x = 0.5, y = 2147480000; for (var i = 0; i < 5000; i++) { x++; y++; ++x; } return x + y; });
+run('div', () => { var s = 0; for (var i = 1; i < 5000; i++) s += 1 / i / (i & 1 ? 1 : 2); return s; });
+run('dates', () => { var s = 0; for (var i = 0; i < 3000; i++) { var d = i == 2500 ? { valueOf() { return 5; } } : 1; s += d; } return s; });
+var g = 0; run('global', () => { for (var i = 0; i < 3000; i++) { g = g + i; } return g; });
+run('mandel', () => { var t = 0; for (var y = -10; y < 10; y++) for (var x = -20; x < 10; x++) { var a = 0, b = 0, n = 0; while (n < 100) { var c = a * a - b * b + x / 10; b = 2 * a * b + y / 10; a = c; if (a * a + b * b > 4) break; n++; } t += n; } return t; });

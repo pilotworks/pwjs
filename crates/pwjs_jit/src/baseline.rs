@@ -24,7 +24,7 @@ const DOUBLE_OFFSET: u64 = 1 << 49;
 /// How many instructions in a row are worth leaving the interpreter for.
 const MIN_RUN: usize = 3;
 /// Where the callee is, in words below the registers of a frame.
-const CALLEE: usize = 4;
+pub(crate) const CALLEE: usize = 4;
 
 struct Compiler<'a> {
     asm: Assembler,
@@ -158,7 +158,7 @@ impl Compiler<'_> {
     }
 
     /// Converts a number to a float, or jumps if it is something else.
-    fn to_float(&mut self, dst: Float, src: Reg, otherwise: Label) {
+    fn unbox_float(&mut self, dst: Float, src: Reg, otherwise: Label) {
         let (int, done) = (self.asm.label(), self.asm.label());
         self.asm.cmp(src, INT32);
         self.asm.jump_if(Cond::Hs, int);
@@ -260,8 +260,22 @@ impl Compiler<'_> {
                 self.call(helpers.is_true as usize);
                 self.set_bool(a, true);
             }
-            Op::Jump | Op::Loop => {
+            Op::Jump => {
                 let target = self.target(word);
+                self.asm.jump(target);
+            }
+            Op::Loop => {
+                // At 0, the interpreter looks for better code.
+                let exit = self.exit(i);
+                let target = self.target(word);
+                let counter = self.request.loop_counters + i.offset as usize * 4;
+                self.asm.mov_imm(Reg(9), counter as u64);
+                self.asm.load32(Reg(10), Reg(9), 0);
+                self.asm.cmp(Reg(10), ZERO);
+                self.asm.jump_if(Cond::Eq, exit);
+                self.asm.mov_imm(Reg(11), 1);
+                self.asm.sub(Reg(10), Reg(10), Reg(11));
+                self.asm.store32(Reg(10), Reg(9), 0);
                 self.asm.jump(target);
             }
             Op::JumpIfTrue | Op::JumpIfFalse => {
@@ -348,6 +362,16 @@ impl Compiler<'_> {
                 self.call(helpers.get_global as usize);
                 self.set_unless_empty(a, exit);
             }
+            Op::SetGlobal => {
+                let exit = self.exit(i);
+                self.asm.mov(Reg(0), VM);
+                let index = self.request.globals[word as usize];
+                self.asm.mov_imm(Reg(1), index.into());
+                self.get(Reg(2), a);
+                self.call(helpers.set_global as usize);
+                self.asm.cmp(Reg(0), ZERO);
+                self.asm.jump_if(Cond::Eq, exit);
+            }
             Op::GetKeyed => {
                 let exit = self.exit(i);
                 self.get(Reg(0), b);
@@ -429,8 +453,8 @@ impl Compiler<'_> {
             self.asm.jump(done);
         }
         self.asm.bind(float);
-        self.to_float(Float(0), x, exit);
-        self.to_float(Float(1), y, exit);
+        self.unbox_float(Float(0), x, exit);
+        self.unbox_float(Float(1), y, exit);
         match i.op {
             Op::Add => self.asm.fadd(Float(0), Float(0), Float(1)),
             Op::Sub => self.asm.fsub(Float(0), Float(0), Float(1)),
@@ -460,8 +484,8 @@ impl Compiler<'_> {
         self.asm.set_if(Reg(13), int_cond);
         self.asm.jump(done);
         self.asm.bind(float);
-        self.to_float(Float(0), x, exit);
-        self.to_float(Float(1), y, exit);
+        self.unbox_float(Float(0), x, exit);
+        self.unbox_float(Float(1), y, exit);
         self.asm.fcmp(Float(0), Float(1));
         self.asm.set_if(Reg(13), float_cond);
         self.asm.bind(done);

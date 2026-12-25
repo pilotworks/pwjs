@@ -150,6 +150,18 @@ mod tests {
         assert_eq!(calculate(1.5, 2.0, Assembler::fsub), -0.5);
         assert_eq!(calculate(1.5, 2.0, Assembler::fmul), 3.0);
         assert_eq!(calculate(1.5, 2.0, Assembler::fdiv), 0.75);
+        for (n, expected) in [
+            (4294967298.7, 2),
+            (-1.9, -1),
+            (f64::NAN, 0),
+            (2147483648.0, i32::MIN),
+        ] {
+            let result = run(f64::to_bits(n), 0, |a| {
+                a.to_float_bits(x, A);
+                a.float_to_int32_modulo(A, x);
+            });
+            assert_eq!(result as i32, expected, "{n}");
+        }
         // Neither holds for NaN.
         for (a, b, expected) in [
             (1.0, 2.0, 3),

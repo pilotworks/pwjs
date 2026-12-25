@@ -182,12 +182,17 @@ A function is compiled once its calls and rounds of loops add up to 100. `PWJS_J
 
 ### Tier 3: optimizing
 
-1. Build SSA from bytecode and feedback.
-2. Insert guards for the types seen, and inline hot functions.
-3. Fold constants, eliminate common subexpressions, drop redundant guards, and hoist invariants out of loops.
-4. Emit machine code.
+Works on one loop at a time, once it has run 1000 rounds in baseline code, and only if it can translate every instruction in it. Calls and allocations are among those it cannot.
 
-Each guard has metadata that maps live values back to bytecode registers. When a guard fails, the frame is rebuilt and execution continues in a lower tier. A function that deopts repeatedly is no longer optimized under the old assumptions.
+1. Look at what the registers of the frame hold right now, and guess that their types stay like that.
+2. Find the types of all other values by following the code until nothing changes.
+3. Keep the numbers that are used most in registers of the processor, as plain int32 or doubles.
+
+Every check that fails leads to code that puts the numbers back into the frame and returns to the interpreter, just like in tier 2. This works at any instruction, as each one checks everything before it changes anything. The next version of the loop also covers the types that did not fit, and calculates with doubles where an int32 overflowed. After too many failures, the loop stays in tier 2.
+
+There is no SSA form and no inlining yet, so nothing gets moved out of loops, and a call in a loop keeps it in tier 2.
+
+`PWJS_JIT_GIVE_UP=1` makes each version of a loop give up at another instruction, to test that the frame is right at each of them.
 
 ### Platform constraints
 

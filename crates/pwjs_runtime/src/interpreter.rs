@@ -1,6 +1,7 @@
 //! The interpreter loop.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use pwjs_bytecode::{Handler, Op};
 use pwjs_gc::Gc;
@@ -8,10 +9,11 @@ use pwjs_syntax::ast::Flow;
 
 use crate::cells::{Accessor, Environment, JsBigInt, JsString, Symbol};
 use crate::code::Code;
+use crate::code::LoopState;
 use crate::convert::{number_to_string, to_boolean};
 use crate::error::{ErrorKind, Pending, Throw};
 use crate::iterators::Iterator;
-use crate::jit::{Compiler, Enter, HELPERS, Request};
+use crate::jit::{Compiler, Enter, HELPERS, Kind, LoopRequest, Request};
 use crate::object::{Function, MappedArguments, Object, ObjectKind, accessor};
 use crate::operators::{is_nullish, strict_equals};
 use crate::property::{Attributes, PropertyKey, Slot};
@@ -93,7 +95,7 @@ impl Vm {
             && heat >= threshold
             && code.jit.code.get().is_none()
         {
-            compile_machine_code(code, compiler);
+            compile_machine_code(code, compiler, self.jit_give_up_at.is_some());
         }
     }
 
@@ -111,7 +113,7 @@ impl Vm {
         // of the frame, and the cells that they lead to.
         unsafe {
             let enter = std::mem::transmute::<usize, Enter>(enter);
-            enter(frame.registers(), entry, &raw const *self) as u32
+            enter(frame.registers(), entry, &raw mut *self) as u32
         }
     }
 
@@ -801,9 +803,14 @@ impl Vm {
                 Op::Jump | Op::Loop => {
                     // SAFETY: as for `word!`, which would also advance `pc`.
                     pc = unsafe { *words.add(pc as usize) };
-                    if op == Op::Loop && machine_code.is_null() {
-                        self.heat_up::<JIT>(&code);
-                        machine_code = self.machine_code::<JIT>(&code);
+                    if op == Op::Loop && JIT {
+                        if machine_code.is_null() {
+                            self.heat_up::<JIT>(&code);
+                            machine_code = self.machine_code::<JIT>(&code);
+                        } else {
+                            // SAFETY: `frame` is the top of the stack and belongs to `code`.
+                            pc = unsafe { self.run_loop(&code, frame, start, pc) };
+                        }
                     }
                 }
                 Op::JumpIfTrue => {
@@ -1344,23 +1351,143 @@ fn index_of(key: Value) -> Option<u32> {
     u32::try_from(key.as_i32()?).ok()
 }
 
-#[cold]
-#[inline(never)]
-fn compile_machine_code(code: &Code, compiler: Compiler) {
-    let ics: Vec<_> = code
-        .ics
-        .iter()
-        .map(|ic| (&raw const *ic).expose_provenance())
-        .collect();
-    let compiled = compiler(&Request {
+/// How many rounds a loop runs in baseline code before it gets optimized.
+const ROUNDS_BEFORE_OPTIMIZING: u32 = 1000;
+const ROUNDS_WHEN_TESTING: u32 = 2;
+/// How many wrong guesses about a loop are fine, and for how many versions of it.
+const MAX_FAILURES: u32 = 50;
+const MAX_VERSIONS: usize = 4;
+
+fn jit_request<'a>(code: &'a Code, ics: &'a [usize], is_test: bool) -> Request<'a> {
+    let counters = code.jit.loop_counters.get_or_init(|| {
+        let rounds = if is_test {
+            ROUNDS_WHEN_TESTING
+        } else {
+            ROUNDS_BEFORE_OPTIMIZING
+        };
+        let counter = Cell::new(rounds);
+        vec![counter; code.words.len()].into()
+    });
+    Request {
         words: &code.words,
         constants: &code.constants,
-        ics: &ics,
+        ics,
         globals: &code.globals,
+        loop_counters: counters.as_ptr().expose_provenance(),
         helpers: &HELPERS,
-    });
+    }
+}
+
+fn ic_addresses(code: &Code) -> Vec<usize> {
+    let ics = code.ics.iter();
+    ics.map(|ic| (&raw const *ic).expose_provenance()).collect()
+}
+
+#[cold]
+#[inline(never)]
+fn compile_machine_code(code: &Code, compiler: Compiler, is_test: bool) {
+    let compiled = (compiler.compile)(&jit_request(code, &ic_addresses(code), is_test));
     // Only this function sets it.
     let _ = code.jit.code.set(compiled);
+}
+
+impl Vm {
+    /// Runs optimized code for a loop that is about to start another round, if the loop is
+    /// busy enough. Returns where to go on.
+    ///
+    /// # Safety
+    ///
+    /// `frame` must be the top of the stack and belong to `code`. `end` must be the position
+    /// of a `Loop` that leads to `start`.
+    #[inline(never)]
+    unsafe fn run_loop(&mut self, code: &Code, frame: Frame, end: u32, start: u32) -> u32 {
+        let counters = code.jit.loop_counters.get();
+        let counter = &counters.expect("the function is compiled")[end as usize];
+        if counter.get() > 0 {
+            counter.set(counter.get() - 1);
+            return start;
+        }
+        // SAFETY: as the caller promises.
+        let registers = unsafe { frame.slice(0, code.registers) };
+        let fits = |state: &LoopState| {
+            let kinds = state.kinds.iter().zip(registers);
+            { kinds }.all(|(kind, value)| kind.join(Kind::of(*value)) == *kind)
+        };
+        let loops = code.jit.loops.borrow();
+        let versions = || loops.iter().filter(|(at, _)| *at == end);
+        // The latest one knows most.
+        let found = loops
+            .iter()
+            .rev()
+            .find(|(at, state)| *at == end && fits(state));
+        let found = found.map(|(_, state)| state.clone());
+        let count = versions().count();
+        let failures: u32 = versions().map(|(_, state)| state.failures.get()).sum();
+        // A new version also has to work for what the earlier ones were made for.
+        let mut kinds: Box<[_]> = registers.iter().map(|value| Kind::of(*value)).collect();
+        let mut failed = Vec::new();
+        for (_, state) in versions() {
+            failed.extend_from_slice(&state.failed.borrow());
+            for (kind, old) in kinds.iter_mut().zip(&state.kinds) {
+                *kind = kind.join(*old);
+            }
+        }
+        drop(loops);
+        let give_up = || {
+            // Baseline code goes on for a long time from here.
+            counter.set(u32::MAX);
+            start
+        };
+        if failures > MAX_FAILURES * MAX_VERSIONS as u32 {
+            return give_up();
+        }
+        let found = found.filter(|state| state.failures.get() <= MAX_FAILURES);
+        let state = match found {
+            Some(state) => state,
+            None if count >= MAX_VERSIONS => return give_up(),
+            None => {
+                let Some((compiler, _)) = self.jit_compiler else {
+                    return give_up();
+                };
+                let compiled = (compiler.compile_loop)(&LoopRequest {
+                    code: jit_request(code, &ic_addresses(code), false),
+                    start,
+                    end,
+                    kinds: &kinds,
+                    failed: &failed,
+                    give_up_at: self.jit_give_up_at,
+                });
+                if let Some(at) = &mut self.jit_give_up_at {
+                    *at += 1;
+                }
+                let Some(compiled) = compiled else {
+                    return give_up();
+                };
+                let state = Rc::new(LoopState {
+                    kinds,
+                    code: compiled,
+                    failures: Cell::new(0),
+                    failed: RefCell::default(),
+                });
+                code.jit.loops.borrow_mut().push((end, state.clone()));
+                state
+            }
+        };
+        // SAFETY: the JIT put a function of this type there, and the kinds were checked. It
+        // only touches the registers of the frame, and the cells that they lead to.
+        let position = unsafe {
+            let enter = std::mem::transmute::<usize, Enter>(state.code.enter);
+            enter(frame.registers(), 0, &raw mut *self) as u32
+        };
+        if (start..=end).contains(&position) {
+            state.failures.set(state.failures.get() + 1);
+            let mut failed = state.failed.borrow_mut();
+            if !failed.contains(&position) {
+                failed.push(position);
+            }
+        }
+        position
+    }
 }
 
 fn key_of(code: &Code, constant: u32) -> PropertyKey {

@@ -9,9 +9,14 @@ pub mod arm64;
 mod baseline;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 pub mod memory;
+#[cfg(all(target_arch = "aarch64", target_os = "macos"))]
+mod optimizing;
 
 /// The compiler for this platform, if there is one.
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-pub const COMPILER: Option<Compiler> = Some(baseline::compile);
+pub const COMPILER: Option<Compiler> = Some(Compiler {
+    compile: baseline::compile,
+    compile_loop: optimizing::compile,
+});
 #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
 pub const COMPILER: Option<Compiler> = None;

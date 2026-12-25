@@ -100,6 +100,7 @@ impl Vm {
             prototype_epoch: _,
             logs_gc,
             jit_compiler: _,
+            jit_give_up_at: _,
             jobs,
             rejections,
             pending: exception,

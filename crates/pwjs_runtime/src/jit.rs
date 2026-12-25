@@ -34,6 +34,9 @@ pub struct Request<'a> {
     pub ics: &'a [usize],
     /// The index in the VM for each constant that names a global variable.
     pub globals: &'a [u32],
+    /// The address of a `u32` for each word of the code. The code for `Loop` counts down the
+    /// one for its position, and leaves the instruction to the interpreter at 0.
+    pub loop_counters: usize,
     pub helpers: &'static Helpers,
 }
 
@@ -48,10 +51,68 @@ pub struct CompiledCode {
 
 /// Runs from an address in the machine code on. Returns the position in the bytecode where
 /// the interpreter has to go on.
-pub type Enter = unsafe extern "C" fn(registers: *mut u64, start: usize, vm: *const Vm) -> u64;
+pub type Enter = unsafe extern "C" fn(registers: *mut u64, start: usize, vm: *mut Vm) -> u64;
 
-/// Compiles one function. Returns `None` if that is not possible.
-pub type Compiler = fn(&Request<'_>) -> Option<CompiledCode>;
+/// Both functions return `None` if they cannot do it.
+#[derive(Clone, Copy)]
+pub struct Compiler {
+    /// Compiles one function.
+    pub compile: fn(&Request<'_>) -> Option<CompiledCode>,
+    /// Compiles a loop, with guesses about the types.
+    pub compile_loop: fn(&LoopRequest<'_>) -> Option<OptimizedLoop>,
+}
+
+/// What a register of a frame holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Int32,
+    /// Any number.
+    Double,
+    Other,
+}
+
+impl Kind {
+    /// Returns the kind that covers both.
+    pub(crate) fn join(self, other: Self) -> Self {
+        match (self, other) {
+            (a, b) if a == b => a,
+            (Self::Other, _) | (_, Self::Other) => Self::Other,
+            _ => Self::Double,
+        }
+    }
+
+    pub(crate) fn of(value: Value) -> Self {
+        if value.is_int32() {
+            Self::Int32
+        } else if value.is_double() {
+            Self::Double
+        } else {
+            Self::Other
+        }
+    }
+}
+
+pub struct LoopRequest<'a> {
+    pub code: Request<'a>,
+    /// The positions of the first instruction, and of the one that leads back to it.
+    pub start: u32,
+    pub end: u32,
+    /// What the registers of the frame hold right now. The caller of the code checks that
+    /// numbers are still of the same kind.
+    pub kinds: &'a [Kind],
+    /// The positions of instructions where earlier code for the loop had to give up, such as
+    /// for an int32 that got too big.
+    pub failed: &'a [u32],
+    /// For testing: leave the loop at the instruction with this index, counted from the start
+    /// of the loop and starting over after the last one, as if a guess was wrong there.
+    pub give_up_at: Option<usize>,
+}
+
+/// The machine code for a loop. See [`Enter`], which ignores the second argument here.
+pub struct OptimizedLoop {
+    pub memory: Box<dyn Any>,
+    pub enter: usize,
+}
 
 pub struct Helpers {
     /// The start of the values, in an object and in an environment. Both begin with it.
@@ -74,6 +135,7 @@ pub struct Helpers {
     pub set_named: unsafe extern "C" fn(Value, *const PropertyIc, Value) -> u64,
     pub get_outer: extern "C" fn(Value, u64, u64) -> Value,
     pub set_outer: extern "C" fn(Value, u64, u64, Value),
+    pub set_global: unsafe extern "C" fn(*mut Vm, u64, Value) -> u64,
     pub get_global: unsafe extern "C" fn(*const Vm, u64) -> Value,
 }
 
@@ -97,6 +159,7 @@ pub(crate) static HELPERS: Helpers = Helpers {
     set_named,
     get_outer,
     set_outer,
+    set_global,
     get_global,
 };
 
@@ -180,4 +243,24 @@ unsafe extern "C" fn get_global(vm: *const Vm, index: u64) -> Value {
         (None, Some(slot)) if !slot.attributes.has(Attributes::ACCESSOR) => slot.value,
         _ => Value::EMPTY,
     }
+}
+
+/// # Safety
+///
+/// `vm` must be valid.
+unsafe extern "C" fn set_global(vm: *mut Vm, index: u64, value: Value) -> u64 {
+    // SAFETY: as in `get_named`. Nothing else has a reference to the variables.
+    let global = unsafe { &mut (*vm).globals }.get_mut(index as u32);
+    let place = match (&mut global.lexical, &mut global.property) {
+        (Some(lexical), _) if !lexical.is_const && !lexical.value.is_empty() => &mut lexical.value,
+        (None, Some(slot))
+            if slot.attributes.has(Attributes::WRITABLE)
+                && !slot.attributes.has(Attributes::ACCESSOR) =>
+        {
+            &mut slot.value
+        }
+        _ => return 0,
+    };
+    *place = value;
+    1
 }

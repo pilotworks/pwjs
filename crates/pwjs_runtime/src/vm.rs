@@ -95,6 +95,8 @@ pub struct Vm {
     pub(crate) jit_compiler: Option<(Compiler, u32)>,
     /// Whether to write how long each collection takes to the standard error output.
     pub(crate) logs_gc: bool,
+    /// See `LoopRequest::give_up_at`. Goes up with each loop.
+    pub(crate) jit_give_up_at: Option<usize>,
     /// The microtasks to run once the current script or job is done.
     pub(crate) jobs: Jobs,
     /// Promises that nothing had handled when they were rejected.
@@ -302,6 +304,7 @@ impl Vm {
             prototype_epoch: 0,
             jit_compiler: None,
             logs_gc: false,
+            jit_give_up_at: None,
             jobs: Jobs::default(),
             rejections: Vec::new(),
             eval_function: Value::UNDEFINED,
@@ -317,6 +320,8 @@ impl Vm {
         // For debugging: collect before every Nth allocation.
         let stress = std::env::var("PWJS_GC_STRESS").ok();
         vm.set_gc_stress(stress.and_then(|interval| interval.parse().ok()));
+        // Makes the optimized code for each loop give up at another instruction.
+        vm.jit_give_up_at = std::env::var_os("PWJS_JIT_GIVE_UP").map(|_| 0);
         // Looks for missing write barriers.
         vm.logs_gc = std::env::var_os("PWJS_GC_LOG").is_some();
         vm.heap

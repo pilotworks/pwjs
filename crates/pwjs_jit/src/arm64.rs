@@ -138,6 +138,10 @@ impl Assembler {
         self.memory(0xB940_0000, dst.0, base, offset, 4);
     }
 
+    pub fn store32(&mut self, src: Reg, base: Reg, offset: usize) {
+        self.memory(0xB900_0000, src.0, base, offset, 4);
+    }
+
     /// Loads a byte.
     pub fn load8(&mut self, dst: Reg, base: Reg, offset: usize) {
         self.memory(0x3940_0000, dst.0, base, offset, 1);
@@ -193,6 +197,11 @@ impl Assembler {
     /// Rounds towards zero, and to the closest int32 if the number does not fit.
     pub fn float_to_int32(&mut self, dst: Reg, src: Float) {
         self.convert(0x1E78_0000, dst.0, src.0);
+    }
+
+    /// Converts like `|` in JS, for any number. Every ARM64 Mac has this.
+    pub fn float_to_int32_modulo(&mut self, dst: Reg, src: Float) {
+        self.convert(0x1E7E_0000, dst.0, src.0);
     }
 
     pub fn jump(&mut self, label: Label) {
@@ -254,6 +263,41 @@ impl Assembler {
     pub fn restore_registers(&mut self) {
         self.code
             .extend([0xA943_63F7, 0xA942_5BF5, 0xA941_53F3, 0xA8C4_7BFD]);
+    }
+
+    /// Like [`Self::save_registers`], for all registers that belong to the caller.
+    pub fn save_all_registers(&mut self) {
+        self.code.extend([
+            0xA9B5_7BFD, // stp x29, x30, [sp, #-176]!
+            0xA901_53F3, // stp x19, x20, [sp, #16]
+            0xA902_5BF5, // stp x21, x22, [sp, #32]
+            0xA903_63F7, // stp x23, x24, [sp, #48]
+            0xA904_6BF9, // stp x25, x26, [sp, #64]
+            0xA905_73FB, // stp x27, x28, [sp, #80]
+            0x6D06_27E8, // stp d8, d9, [sp, #96]
+            0x6D07_2FEA, // stp d10, d11, [sp, #112]
+            0x6D08_37EC, // stp d12, d13, [sp, #128]
+            0x6D09_3FEE, // stp d14, d15, [sp, #144]
+        ]);
+    }
+
+    pub fn restore_all_registers(&mut self) {
+        self.code.extend([
+            0x6D49_3FEE,
+            0x6D48_37EC,
+            0x6D47_2FEA,
+            0x6D46_27E8,
+            0xA945_73FB,
+            0xA944_6BF9,
+            0xA943_63F7,
+            0xA942_5BF5,
+            0xA941_53F3,
+            0xA8CB_7BFD,
+        ]);
+    }
+
+    pub fn fmov(&mut self, dst: Float, src: Float) {
+        self.convert(0x1E60_4000, dst.0, src.0);
     }
 
     pub fn ret(&mut self) {

@@ -30,6 +30,7 @@ macro_rules! scripts {
 
 scripts! {
     inline_caches,
+    loops,
     ropes,
     proxy,
     regexp,
