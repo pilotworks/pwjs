@@ -97,6 +97,23 @@ impl Display for Stmt<'_> {
                 spaced(f, value)?;
                 f.write_char(')')
             }
+            StmtKind::Throw(value) => write!(f, "(throw {value})"),
+            StmtKind::Try(Try {
+                block,
+                handler,
+                finalizer,
+            }) => {
+                write!(f, "(try {block}")?;
+                if let Some(Catch { param, body, .. }) = handler {
+                    write!(f, " (catch {}", Optional(*param))?;
+                    spaced(f, *body)?;
+                    f.write_char(')')?;
+                }
+                if let Some(finalizer) = finalizer {
+                    write!(f, " (finally {finalizer})")?;
+                }
+                f.write_char(')')
+            }
             StmtKind::Break(label) => {
                 f.write_str("(break")?;
                 spaced(f, label)?;

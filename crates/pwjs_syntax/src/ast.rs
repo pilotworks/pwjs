@@ -79,6 +79,8 @@ pub enum StmtKind<'a> {
         cases: &'a [SwitchCase<'a>],
     },
     Return(Option<Expr<'a>>),
+    Throw(Expr<'a>),
+    Try(&'a Try<'a>),
     Break(Option<Ident<'a>>),
     Continue(Option<Ident<'a>>),
     /// All the labels directly in front of one statement.
@@ -114,6 +116,23 @@ pub enum ForInHead<'a> {
 pub enum ForInit<'a> {
     Var(VarDecl<'a>),
     Expr(Expr<'a>),
+}
+
+/// Has a handler, a finalizer or both.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Try<'a> {
+    /// The blocks here and in `finalizer` are statements of kind `Block`.
+    pub block: Stmt<'a>,
+    pub handler: Option<Catch<'a>>,
+    pub finalizer: Option<Stmt<'a>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Catch<'a> {
+    pub param: Option<Ident<'a>>,
+    pub body: &'a [Stmt<'a>],
+    /// Starts at the `catch` keyword.
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

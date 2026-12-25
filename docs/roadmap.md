@@ -7,7 +7,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 | M0 | Project scaffold | In progress: waiting for the first CI run |
 | M1 | Core language | Done |
 | M2 | Objects and prototypes | Done |
-| M3 | GC, exceptions, test262 | In progress: GC done |
+| M3 | GC, exceptions, test262 | In progress: GC and exceptions done |
 | M4 | ES2015+ and core builtins | Not started |
 | M5 | Generators, Promises, async | Not started |
 | M6 | Modules, RegExp, Proxy, TypedArray | Not started |
@@ -50,6 +50,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 - Mark-sweep, root scanning, `RootedVec`, GC stress mode.
 - `try`/`catch`/`finally`, the `Error` types, stack traces.
 - `pwjs_test262` with a known-failure list and baseline comparison.
+- Remaining: `pwjs_test262`.
 
 **Done when:**
 - The whole test suite passes with GC stress, in both debug and release.

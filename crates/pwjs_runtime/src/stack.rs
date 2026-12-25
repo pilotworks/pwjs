@@ -12,6 +12,7 @@
 //! code
 //! return pc (low half), destination register in the caller (high half)
 //! caller frame, 0 for the first one
+//! current pc, saved whenever something else may need it
 //! ```
 
 use std::ptr::NonNull;
@@ -24,7 +25,7 @@ use crate::value::Value;
 
 /// Room for about 45,000 calls of a small function.
 const STACK_WORDS: usize = 1 << 19;
-const HEADER_WORDS: usize = 6;
+const HEADER_WORDS: usize = 7;
 
 const ARGUMENT_COUNT: usize = 1;
 const THIS: usize = 2;
@@ -32,9 +33,13 @@ const CALLEE: usize = 3;
 const CODE: usize = 4;
 const RETURN: usize = 5;
 const CALLER: usize = 6;
+const SAVED_PC: usize = 7;
 
 /// Set in a frame that `new` created.
 const CONSTRUCTS: u64 = 1 << 32;
+/// Set in a frame that native code created. Returning from it leaves the
+/// interpreter loop.
+const FROM_NATIVE: u64 = 1 << 33;
 
 pub(crate) struct Stack {
     /// Keeps the element type, so that it cannot differ from what was allocated.
@@ -57,10 +62,9 @@ pub(crate) struct Call<'a> {
     pub constructs: bool,
 }
 
-/// Where to continue once a frame returns.
+/// Where a frame continues in its caller.
 #[derive(Clone, Copy)]
 pub(crate) struct ReturnTo {
-    pub frame: Frame,
     pub pc: u32,
     pub dst: u32,
 }
@@ -79,7 +83,8 @@ impl Stack {
         self.words.cast()
     }
 
-    /// Creates a frame at `at`. Returns `None` if the stack is
+    /// Creates a frame at `at`. `return_to` is `None` for a call by native code.
+    /// Returns `None` if the stack is
     /// full.
     ///
     /// # Safety
@@ -90,6 +95,7 @@ impl Stack {
         &self,
         at: NonNull<u64>,
         call: Call<'_>,
+        caller: Option<Frame>,
         return_to: Option<ReturnTo>,
     ) -> Option<Frame> {
         let Call { code, args, .. } = call;
@@ -107,21 +113,23 @@ impl Stack {
         }
         // SAFETY: that is in bounds, as just checked.
         let frame = Frame(unsafe { at.add(HEADER_WORDS) });
-        let (pc, dst, caller) = match return_to {
-            Some(to) => (to.pc, to.dst, to.frame.0.as_ptr().expose_provenance()),
-            None => (0, 0, 0),
-        };
+        let caller = caller.map_or(0, |frame| frame.0.as_ptr().expose_provenance());
+        let ReturnTo { pc, dst } = return_to.unwrap_or(ReturnTo { pc: 0, dst: 0 });
         let passed = args.len().min(params);
         // SAFETY: the header and all registers are in bounds. `args` may be on
         // the stack too, but in an earlier frame, so nothing overlaps.
         unsafe {
-            let flags = if call.constructs { CONSTRUCTS } else { 0 };
+            let mut flags = if call.constructs { CONSTRUCTS } else { 0 };
+            if return_to.is_none() {
+                flags |= FROM_NATIVE;
+            }
             frame.set_header(ARGUMENT_COUNT, args.len() as u64 | flags);
             frame.set_value(THIS, call.this);
             frame.set_value(CALLEE, Value::from_cell(call.function));
             frame.set_value(CODE, Value::from_cell(code));
             frame.set_header(RETURN, u64::from(pc) | u64::from(dst) << 32);
             frame.set_header(CALLER, caller as u64);
+            frame.set_header(SAVED_PC, 0);
 
             let first = frame.0.cast::<Value>();
             first.copy_from_nonoverlapping(NonNull::from(args).cast(), passed);
@@ -301,19 +309,51 @@ impl Frame {
         }
     }
 
-    /// Returns `None` for the first frame.
+    /// Returns the frame below. That is also the case for a frame created by
+    /// native code, if a JS function called that.
+    ///
+    /// # Safety
+    ///
+    /// The frame must be on the stack.
+    pub unsafe fn caller(self) -> Option<Frame> {
+        // SAFETY: `push` filled in the header.
+        let caller = unsafe { self.0.sub(CALLER).read() };
+        let caller = std::ptr::with_exposed_provenance_mut(caller as usize);
+        NonNull::new(caller).map(Frame)
+    }
+
+    /// Returns `None` if native code created the frame.
     ///
     /// # Safety
     ///
     /// The frame must be on the stack.
     pub unsafe fn return_to(self) -> Option<ReturnTo> {
         // SAFETY: `push` filled in the header.
-        let (packed, caller) = unsafe { (self.0.sub(RETURN).read(), self.0.sub(CALLER).read()) };
-        let caller = std::ptr::with_exposed_provenance_mut(caller as usize);
-        Some(ReturnTo {
-            frame: Frame(NonNull::new(caller)?),
+        let (flags, packed) =
+            unsafe { (self.0.sub(ARGUMENT_COUNT).read(), self.0.sub(RETURN).read()) };
+        (flags & FROM_NATIVE == 0).then_some(ReturnTo {
             pc: packed as u32,
             dst: (packed >> 32) as u32,
         })
+    }
+
+    /// Stores the offset of the current instruction, for stack traces and to find
+    /// exception handlers.
+    ///
+    /// # Safety
+    ///
+    /// The frame must be on the stack.
+    #[inline(always)]
+    pub unsafe fn save_pc(self, pc: u32) {
+        // SAFETY: that is part of the header.
+        unsafe { self.set_header(SAVED_PC, u64::from(pc)) }
+    }
+
+    /// # Safety
+    ///
+    /// The frame must be on the stack.
+    pub unsafe fn saved_pc(self) -> u32 {
+        // SAFETY: that is part of the header.
+        unsafe { self.0.sub(SAVED_PC).read() as u32 }
     }
 }

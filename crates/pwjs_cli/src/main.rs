@@ -72,9 +72,20 @@ fn run(args: &Args) -> Result<(), String> {
     let source = std::fs::read_to_string(&args.script)
         .map_err(|err| format!("cannot read {path}: {err}"))?;
     match args.action {
-        Action::Run => run_script(&source).map_err(|err| match err.position {
-            Some((line, column)) => format!("{path}:{line}:{column}: {err}"),
-            None => format!("{path}: {err}"),
+        Action::Run => run_script(&source, &path.to_string()).map_err(|err| {
+            let mut message = match err.position {
+                Some((line, column)) => format!("{path}:{line}:{column}: {err}"),
+                None => format!("{path}: {err}"),
+            };
+            // The first line repeats the error, and the trace says nothing new if
+            // there is only one entry.
+            if let Some((_, trace)) = err.stack.as_ref().and_then(|s| s.split_once("\n    at "))
+                && trace.contains('\n')
+            {
+                message += "\n    at ";
+                message += trace;
+            }
+            message
         }),
         Action::DumpAst => dump(&args.script, &source, false),
         Action::DumpBytecode => dump(&args.script, &source, true),
@@ -82,7 +93,7 @@ fn run(args: &Args) -> Result<(), String> {
 }
 
 /// Runs a script that can use `print` for output.
-fn run_script(source: &str) -> Result<(), pwjs::Error> {
+fn run_script(source: &str, name: &str) -> Result<(), pwjs::Error> {
     let mut runtime = pwjs::Runtime::new();
     runtime.define_print("print", |line| {
         // Like most tools, end quietly if nobody reads the output.
@@ -90,7 +101,7 @@ fn run_script(source: &str) -> Result<(), pwjs::Error> {
             std::process::exit(0);
         }
     });
-    runtime.eval(source)?;
+    runtime.eval_named(source, name)?;
     Ok(())
 }
 

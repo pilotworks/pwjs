@@ -47,6 +47,25 @@ fn reports_where_an_error_was_thrown() {
 }
 
 #[test]
+fn prints_the_stack_trace_if_it_says_more() {
+    let output = pwjs(&[concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/throws.js"
+    )]);
+    let text = stderr(&output);
+    let lines: Vec<_> = text.lines().map(str::trim_start).collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert!(
+        lines[1].starts_with("at f (") && lines[1].ends_with("throws.js:3:10)"),
+        "{text}"
+    );
+    assert!(
+        lines[2].starts_with("at ") && lines[2].ends_with("throws.js:5:1"),
+        "{text}"
+    );
+}
+
+#[test]
 fn unknown_option_prints_usage() {
     let output = pwjs(&["--nope", "a.js"]);
     assert_eq!(output.status.code(), Some(2));

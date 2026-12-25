@@ -7,7 +7,9 @@ use crate::arrays::{ARRAY_METHODS, array_constructor, array_is_array, array_of};
 use crate::cells::JsString;
 use crate::convert::to_boolean;
 use crate::error::{ErrorKind, Throw};
-use crate::object::{BoundFunction, NativeFunction, Object, ObjectKind, accessor, is_callable};
+use crate::object::{
+    BoundFunction, NativeCall, NativeFunction, Object, ObjectKind, accessor, is_callable,
+};
 use crate::operators::{is_nullish, same_value};
 use crate::property::{Attributes, Descriptor, PropertyKey, Slot};
 use crate::rooted::RootedVec;
@@ -47,7 +49,7 @@ impl Vm {
             ("valueOf", 0, object_value_of),
         ];
         self.define_methods(prototype, &methods);
-        let class = self.define_class("Object", 1, object_constructor, prototype);
+        let class = self.define_class("Object", 1, Box::new(object_constructor), prototype);
         let methods: [(&str, u32, Builtin); 20] = [
             ("assign", 2, object_assign),
             ("create", 2, object_create),
@@ -88,14 +90,16 @@ impl Vm {
             ("toString", 0, function_to_string),
         ];
         self.define_methods(prototype, &methods);
-        self.define_class("Function", 1, function_constructor, prototype);
+        self.define_class("Function", 1, Box::new(function_constructor), prototype);
 
         let prototype = self.array_prototype;
         self.define_methods(prototype, &ARRAY_METHODS);
-        let class = self.define_class("Array", 1, array_constructor, prototype);
+        let class = self.define_class("Array", 1, Box::new(array_constructor), prototype);
         let methods: [(&str, u32, Builtin); 2] =
             [("isArray", 1, array_is_array), ("of", 0, array_of)];
         self.define_methods(class, &methods);
+
+        self.install_errors();
 
         let thrower = self.new_native(NativeFunction {
             name: String::new(),
@@ -126,7 +130,7 @@ impl Vm {
         self.alloc(Object::new(structure, ObjectKind::Native(function)))
     }
 
-    fn define_methods(&mut self, object: Gc<Object>, methods: &[(&str, u32, Builtin)]) {
+    pub(crate) fn define_methods(&mut self, object: Gc<Object>, methods: &[(&str, u32, Builtin)]) {
         for (name, length, call) in methods {
             let function = self.new_native(NativeFunction {
                 name: (*name).to_owned(),
@@ -140,18 +144,18 @@ impl Vm {
     }
 
     /// Defines a global constructor for an existing prototype.
-    fn define_class(
+    pub(crate) fn define_class(
         &mut self,
         name: &str,
         length: u32,
-        call: Builtin,
+        call: NativeCall,
         prototype: Gc<Object>,
     ) -> Gc<Object> {
         let class = self.new_native(NativeFunction {
             name: name.to_owned(),
             length,
             is_constructor: true,
-            call: Box::new(call),
+            call,
         });
         let value = Value::from_cell(prototype);
         self.define(class, self.names.prototype, value, Attributes::NONE);
@@ -562,6 +566,7 @@ pub(crate) fn object_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result 
         match vm.to_object(this)?.kind {
             ObjectKind::Function(_) | ObjectKind::Native(_) | ObjectKind::Bound(_) => "Function",
             ObjectKind::Array(_) => "Array",
+            ObjectKind::Error(_) => "Error",
             ObjectKind::Arguments(_) => "Arguments",
             ObjectKind::Primitive(value) if value.is_number() => "Number",
             ObjectKind::Primitive(value) if value.as_bool().is_some() => "Boolean",

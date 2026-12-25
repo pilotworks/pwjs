@@ -36,6 +36,12 @@ impl Runtime {
     ///
     /// Global variables stay for the next script.
     pub fn eval(&mut self, source: &str) -> Result<Value, Error> {
+        self.eval_named(source, "<script>")
+    }
+
+    /// Like [`Self::eval`], with a name for the script that stack traces show.
+    /// Usually that is the path of the file.
+    pub fn eval_named(&mut self, source: &str, name: &str) -> Result<Value, Error> {
         let arena = Arena::new();
         let syntax_error = |err: pwjs_syntax::ParseError| match err.kind {
             ParseErrorKind::Unsupported(feature) => unsupported(feature, err.span, source),
@@ -47,7 +53,9 @@ impl Runtime {
             CompileErrorKind::Unsupported(feature) => unsupported(feature, err.span, source),
             _ => error(ErrorKind::RangeError, err.to_string(), err.span, source),
         })?;
-        self.vm.run_script(code, source).map(Value::from_engine)
+        self.vm
+            .run_script(code, source, name)
+            .map(Value::from_engine)
     }
 
     /// Frees all objects that scripts can no longer reach. The runtime also does
@@ -90,11 +98,7 @@ fn unsupported(feature: &str, span: Span, source: &str) -> Error {
 }
 
 fn error(kind: ErrorKind, message: String, span: Span, source: &str) -> Error {
-    Error {
-        kind,
-        message,
-        position: Some(span.line_column(source)),
-    }
+    Error::new(kind, message, Some(span.line_column(source)))
 }
 
 /// A copy of a JS value.

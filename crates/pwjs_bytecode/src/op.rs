@@ -216,6 +216,8 @@ ops! {
     CallMethod [Dst Src Src] [Count Ic],
     /// Destination, constructor, first argument.
     New [Dst Src Src] [Count Ic],
+    /// Throws a value. Where it goes is in `CodeBlock::handlers`.
+    Throw [Src] [],
     Return [Src] [],
     ReturnUndefined [] [],
 }

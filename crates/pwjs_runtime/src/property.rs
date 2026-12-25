@@ -124,6 +124,9 @@ macro_rules! names {
 
 names! {
     callee = "callee",
+    cause = "cause",
+    message = "message",
+    stack = "stack",
     configurable = "configurable",
     constructor = "constructor",
     enumerable = "enumerable",

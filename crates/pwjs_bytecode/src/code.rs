@@ -33,9 +33,23 @@ pub struct CodeBlock {
     pub functions: Vec<CodeBlock>,
     /// What a script declares globally, to set up before it runs.
     pub globals: Vec<Global>,
+    /// Where to continue after an exception. The first one that covers the
+    /// instruction counts, so inner ones come before outer ones.
+    pub handlers: Vec<Handler>,
     /// Pairs of a code offset and the source offset it comes from, sorted. Only
     /// covers instructions that can throw.
     pub positions: Vec<(u32, u32)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Handler {
+    /// The instructions it covers: from `start` up to, but not including, `end`.
+    pub start: u32,
+    pub end: u32,
+    /// The instruction to continue with.
+    pub target: u32,
+    /// The register that receives the exception.
+    pub register: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,7 +154,8 @@ impl CodeBlock {
     ///
     /// - Every instruction decodes, and the last one returns.
     /// - Registers, constants, functions and cache slots exist.
-    /// - Jumps lead to the start of an instruction, and only `Loop` goes back.
+    /// - Jumps and handlers lead to the start of an instruction, and only `Loop`
+    ///   goes back.
     ///
     /// Environment slots are not covered, since they depend on other functions.
     pub fn verify(&self) -> Result<(), String> {
@@ -186,6 +201,12 @@ impl CodeBlock {
                 ));
             }
         }
+        for handler in &self.handlers {
+            let is_start = |offset| starts.binary_search(&offset).is_ok();
+            if handler.register >= self.registers || !is_start(handler.target) {
+                return Err(format!("invalid handler in `{}`", self.name));
+            }
+        }
         self.functions.iter().try_for_each(Self::verify)
     }
 }
@@ -228,6 +249,15 @@ impl CodeBlock {
         }
         for instruction in self.instructions() {
             self.fmt_instruction(&instruction, path, f)?;
+        }
+        for handler in &self.handlers {
+            let Handler {
+                start,
+                end,
+                target,
+                register,
+            } = handler;
+            writeln!(f, "        handler {start}..{end} -> {target}, r{register}")?;
         }
         for (i, function) in self.functions.iter().enumerate() {
             f.write_char('\n')?;

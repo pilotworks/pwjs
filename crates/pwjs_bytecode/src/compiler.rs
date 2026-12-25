@@ -80,6 +80,7 @@ pub fn compile_script<'a>(program: &Program<'a>, scopes: &ScopeTree<'a>) -> Resu
                 BindingKind::Const => GlobalKind::Const,
                 BindingKind::Param
                 | BindingKind::Arguments
+                | BindingKind::CatchParam
                 | BindingKind::This
                 | BindingKind::FunctionName => {
                     unreachable!("only functions have these")
@@ -121,11 +122,42 @@ struct Compiler<'a, 't> {
     initialized: HashSet<BindingId>,
     /// Holds the completion value in a script.
     completion: Option<Reg>,
-    jump_targets: Vec<JumpTarget<'a>>,
+    /// What `break`, `continue` and `return` can lead to or through, from the
+    /// outside in.
+    control: Vec<Control<'a>>,
     /// The labels in front of the statement being compiled.
     pending_labels: &'a [Ident<'a>],
     /// Where an optional chain goes when it finds `undefined` or `null`.
     chain_exit: Option<Label>,
+}
+
+enum Control<'a> {
+    Target(JumpTarget<'a>),
+    Finally(Finally),
+}
+
+/// A `try` with a `finally` block, while its other blocks are being compiled.
+///
+/// Every way out of them leads to one copy of the `finally` block. A register
+/// tells where to go afterwards.
+struct Finally {
+    label: Label,
+    /// 0 to continue after the statement, 1 to throw `value` again, and from 2 on
+    /// an index into `exits`.
+    next: Reg,
+    /// The exception, or the value to return.
+    value: Reg,
+    exits: Vec<Exit>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exit {
+    /// To a label that belongs to the entry of `control` at `depth`.
+    Jump {
+        label: Label,
+        depth: usize,
+    },
+    Return,
 }
 
 struct JumpTarget<'a> {
@@ -168,9 +200,11 @@ impl Place<'_> {
     fn plain_register(&self) -> Option<Reg> {
         use BindingKind::*;
         match (self.location, self.state, self.kind) {
-            (Location::Register(reg), State::Initialized, Some(Param | Var | Function | Let)) => {
-                Some(reg)
-            }
+            (
+                Location::Register(reg),
+                State::Initialized,
+                Some(Param | Var | Function | Let | CatchParam),
+            ) => Some(reg),
             _ => None,
         }
     }
@@ -194,7 +228,7 @@ impl<'a, 't> Compiler<'a, 't> {
             envs: Vec::new(),
             initialized: HashSet::new(),
             completion: None,
-            jump_targets: Vec::new(),
+            control: Vec::new(),
             pending_labels: &[],
             chain_exit: None,
         }
@@ -226,6 +260,7 @@ impl<'a, 't> Compiler<'a, 't> {
             constants: self.builder.constants,
             functions: self.functions,
             globals: Vec::new(),
+            handlers: self.builder.handlers,
             positions: self.builder.positions,
         })
     }
@@ -550,6 +585,7 @@ impl<'a, 't> Compiler<'a, 't> {
                     | StmtKind::For(_)
                     | StmtKind::ForIn(_)
                     | StmtKind::Switch { .. }
+                    | StmtKind::Try(_)
             )
         {
             self.builder.emit(Op::LoadUndefined, &[completion]);
@@ -609,34 +645,170 @@ impl<'a, 't> Compiler<'a, 't> {
                 self.expr(discriminant, value)?;
                 self.in_scope(stmt.span, |c| c.switch(value, cases, stmt.span, labels))?;
             }
-            StmtKind::Return(None) => self.builder.emit(Op::ReturnUndefined, &[]),
-            StmtKind::Return(Some(value)) => {
-                let value = self.any(value)?;
-                self.builder.emit(Op::Return, &[value]);
-            }
-            StmtKind::Break(label) => {
-                let mut targets = self.jump_targets.iter().rev();
-                let target = match label {
-                    Some(label) => targets.find(|t| t.has_label(label)),
-                    None => targets.find(|t| t.unlabeled_break),
+            StmtKind::Return(value) => {
+                let value = match value {
+                    Some(value) => Some(self.any(value)?),
+                    None => None,
                 };
-                let target = target.expect("the parser checked the target").break_label;
-                self.builder.jump(Op::Jump, &[], target);
+                self.leave(Exit::Return, value);
+            }
+            StmtKind::Throw(value) => {
+                let value = self.any(value)?;
+                self.builder.emit_at(stmt.span.start, Op::Throw, &[value]);
+            }
+            StmtKind::Try(try_) => self.try_(try_, stmt.span)?,
+            StmtKind::Break(label) => {
+                let exit = self.find_target(|target| {
+                    let found = match label {
+                        Some(label) => target.has_label(label),
+                        None => target.unlabeled_break,
+                    };
+                    found.then_some(target.break_label)
+                });
+                self.leave(exit, None);
             }
             StmtKind::Continue(label) => {
-                let targets = self.jump_targets.iter().rev();
-                let mut loops = targets.filter_map(|t| Some((t, t.continue_label?)));
-                let target = match label {
-                    Some(label) => loops.find(|(t, _)| t.has_label(label)),
-                    None => loops.next(),
-                };
-                let (_, target) = target.expect("the parser checked the target");
-                self.builder.jump(Op::Jump, &[], target);
+                let exit = self.find_target(|target| {
+                    let found = label.as_ref().is_none_or(|label| target.has_label(label));
+                    target.continue_label.filter(|_| found)
+                });
+                self.leave(exit, None);
             }
             StmtKind::Labeled { labels, body } => self.labeled(labels, body)?,
         }
         self.builder.release(mark);
         Ok(())
+    }
+
+    /// Finds the innermost target for which `label` returns something.
+    fn find_target(&self, label: impl Fn(&JumpTarget<'a>) -> Option<Label>) -> Exit {
+        let mut entries = self.control.iter().enumerate().rev();
+        let exit = entries.find_map(|(depth, entry)| match entry {
+            Control::Target(target) => label(target).map(|label| Exit::Jump { label, depth }),
+            Control::Finally(_) => None,
+        });
+        exit.expect("the parser checked the target")
+    }
+
+    /// Goes to `exit`, through the `finally` blocks on the way. `value` is what to
+    /// return, `None` for `undefined`.
+    fn leave(&mut self, exit: Exit, value: Option<Reg>) {
+        let outermost = match exit {
+            Exit::Jump { depth, .. } => depth,
+            Exit::Return => 0,
+        };
+        let inside = self.control[outermost..].iter_mut().rev();
+        let finally = inside.into_iter().find_map(|entry| match entry {
+            Control::Finally(finally) => Some(finally),
+            Control::Target(_) => None,
+        });
+        let Some(finally) = finally else {
+            match (exit, value) {
+                (Exit::Jump { label, .. }, _) => self.builder.jump(Op::Jump, &[], label),
+                (Exit::Return, Some(value)) => self.builder.emit(Op::Return, &[value]),
+                (Exit::Return, None) => self.builder.emit(Op::ReturnUndefined, &[]),
+            }
+            return;
+        };
+        let known = finally.exits.iter().position(|known| *known == exit);
+        let index = known.unwrap_or_else(|| {
+            finally.exits.push(exit);
+            finally.exits.len() - 1
+        });
+        let (label, next, slot) = (finally.label, finally.next, finally.value);
+        match value {
+            Some(value) => self.copy(slot, value),
+            None if exit == Exit::Return => self.builder.emit(Op::LoadUndefined, &[slot]),
+            None => {}
+        }
+        self.builder.emit(Op::LoadInt, &[next, index as u32 + 2]);
+        self.builder.jump(Op::Jump, &[], label);
+    }
+
+    fn try_(&mut self, try_: &'a Try<'a>, span: Span) -> Result<()> {
+        let finally = try_.finalizer.as_ref().map(|finalizer| {
+            let label = self.builder.new_label();
+            let (next, value) = (self.builder.alloc(), self.builder.alloc());
+            self.control.push(Control::Finally(Finally {
+                label,
+                next,
+                value,
+                exits: Vec::new(),
+            }));
+            (finalizer, next, value)
+        });
+
+        let start = self.builder.position();
+        self.stmt(&try_.block)?;
+        if let Some(handler) = &try_.handler {
+            let after = self.builder.new_label();
+            let end = self.builder.position();
+            self.builder.jump(Op::Jump, &[], after);
+            let mark = self.builder.mark();
+            let exception = self.builder.alloc();
+            self.builder.handle(start, end, exception);
+            // What the first block did so far does not count.
+            if let Some(completion) = self.completion {
+                self.builder.emit(Op::LoadUndefined, &[completion]);
+            }
+            self.in_scope(handler.span, |c| {
+                if let Some(param) = handler.param {
+                    let place = c.place(param);
+                    c.store(place, exception);
+                }
+                c.hoist_functions(handler.body)?;
+                c.stmts(handler.body)
+            })?;
+            self.builder.release(mark);
+            self.builder.bind(after);
+        }
+        let Some((finalizer, next, value)) = finally else {
+            return Ok(());
+        };
+
+        // The way in without an exception, then the one with an exception.
+        let Some(Control::Finally(Finally { label, exits, .. })) = self.control.pop() else {
+            unreachable!("nested statements remove their entries");
+        };
+        self.builder.emit(Op::LoadInt, &[next, 0]);
+        self.builder.jump(Op::Jump, &[], label);
+        let end = self.builder.position();
+        self.builder.handle(start, end, value);
+        self.builder.emit(Op::LoadInt, &[next, 1]);
+        self.builder.bind(label);
+
+        // The block does not change the completion value, unless it is left early.
+        let saved = self.completion.map(|completion| {
+            let saved = self.builder.alloc();
+            self.builder.emit(Op::Move, &[saved, completion]);
+            self.builder.emit(Op::LoadUndefined, &[completion]);
+            (completion, saved)
+        });
+        self.stmt(finalizer)?;
+        if let Some((completion, saved)) = saved {
+            self.builder.emit(Op::Move, &[completion, saved]);
+        }
+
+        self.when(next, 1, |c| {
+            c.builder.emit_at(span.start, Op::Throw, &[value]);
+        });
+        for (exit, index) in exits.into_iter().zip(2..) {
+            self.when(next, index, |c| c.leave(exit, Some(value)));
+        }
+        Ok(())
+    }
+
+    /// Compiles `body` to run only if `reg` is `expected`.
+    fn when(&mut self, reg: Reg, expected: u32, body: impl FnOnce(&mut Self)) {
+        let mark = self.builder.mark();
+        let end = self.builder.new_label();
+        let (number, equal) = (self.builder.alloc(), self.builder.alloc());
+        self.builder.emit(Op::LoadInt, &[number, expected]);
+        self.builder.emit(Op::StrictEq, &[equal, reg, number]);
+        self.builder.jump(Op::JumpIfFalse, &[equal], end);
+        self.builder.release(mark);
+        body(self);
+        self.builder.bind(end);
     }
 
     fn labeled(&mut self, labels: &'a [Ident<'a>], body: &'a Stmt<'a>) -> Result<()> {
@@ -652,14 +824,14 @@ impl<'a, 't> Compiler<'a, 't> {
             return self.stmt(body);
         }
         let end = self.builder.new_label();
-        self.jump_targets.push(JumpTarget {
+        self.control.push(Control::Target(JumpTarget {
             labels,
             break_label: end,
             continue_label: None,
             unlabeled_break: false,
-        });
+        }));
         self.stmt(body)?;
-        self.jump_targets.pop();
+        self.control.pop();
         self.builder.bind(end);
         Ok(())
     }
@@ -711,9 +883,9 @@ impl<'a, 't> Compiler<'a, 't> {
     /// Compiles the body of a loop, then binds its `continue` label.
     fn loop_body(&mut self, body: &'a Stmt<'a>, target: JumpTarget<'a>) -> Result<()> {
         let continue_label = target.continue_label.expect("loops have one");
-        self.jump_targets.push(target);
+        self.control.push(Control::Target(target));
         self.stmt(body)?;
-        self.jump_targets.pop();
+        self.control.pop();
         self.builder.bind(continue_label);
         Ok(())
     }
@@ -828,17 +1000,17 @@ impl<'a, 't> Compiler<'a, 't> {
         }
         self.builder.jump(Op::Jump, &[], default);
 
-        self.jump_targets.push(JumpTarget {
+        self.control.push(Control::Target(JumpTarget {
             labels,
             break_label: end,
             continue_label: None,
             unlabeled_break: true,
-        });
+        }));
         for (case, start) in cases.iter().zip(starts) {
             self.builder.bind(start);
             self.stmts(case.body)?;
         }
-        self.jump_targets.pop();
+        self.control.pop();
         self.builder.bind(end);
         Ok(())
     }
@@ -1975,7 +2147,10 @@ impl<'a> Compiler<'a, '_> {
                 self.builder.emit(Op::CreateArguments, &[reg, env]);
             }
             // Set when hoisted, or when the declaration runs.
-            BindingKind::Function | BindingKind::Let | BindingKind::Const => {
+            BindingKind::CatchParam
+            | BindingKind::Function
+            | BindingKind::Let
+            | BindingKind::Const => {
                 self.builder.release(mark);
                 return;
             }

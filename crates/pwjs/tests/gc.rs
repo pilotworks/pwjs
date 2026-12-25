@@ -20,9 +20,9 @@ fn assert_stable(source: &str) {
     runtime.collect_garbage();
     let before = runtime.heap_bytes();
     eval(&mut runtime, source);
-    // The budget is 8 MB. Without a collection, this would be well above 20 MB.
+    // The budget is 8 MB. Without a collection, this would be well above 12 MB.
     assert!(
-        runtime.heap_bytes() < 20_000_000,
+        runtime.heap_bytes() < 12_000_000,
         "{source}: {}",
         runtime.heap_bytes()
     );
@@ -35,13 +35,13 @@ fn assert_stable(source: &str) {
 #[test]
 fn garbage_is_freed_while_a_script_runs() {
     for source in [
-        "for (i = 0; i < 2e5; i++) x = { a: i, b: { c: i } }",
-        "for (i = 0; i < 2e5; i++) x = [i, [i]]",
-        "for (i = 0; i < 2e5; i++) x = () => i",
-        "for (i = 0; i < 5e5; i++) x = 'a' + i",
-        "for (let j = 0; j < 2e5; j++) x = () => j",
+        "for (i = 0; i < 1e5; i++) x = { a: i, b: { c: i } }",
+        "for (i = 0; i < 1e5; i++) x = [i, [i]]",
+        "for (i = 0; i < 1e5; i++) x = () => i",
+        "for (i = 0; i < 3e5; i++) x = 'a' + i",
+        "for (let j = 0; j < 1e5; j++) x = () => j",
         // Memory outside the cells counts as well.
-        "for (i = 0; i < 800; i++) { x = []; for (let j = 0; j < 5e3; j++) x.push(j) }",
+        "for (i = 0; i < 400; i++) { x = []; for (let j = 0; j < 5e3; j++) x.push(j) }",
         // Cycles, and functions with their prototypes.
         "for (i = 0; i < 5e4; i++) { x = function () {}; x.prototype.self = x }",
     ] {

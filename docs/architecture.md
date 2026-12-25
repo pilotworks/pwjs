@@ -115,6 +115,7 @@ The VM stack is a contiguous region, separate from the native stack:
 │ CodeBlock          │
 │ return pc          │
 │ caller frame       │
+│ saved pc           │
 └────────────────────┘
 ```
 
@@ -142,9 +143,15 @@ ICs refer to Structures weakly so that they do not keep dead ones alive.
 
 ## Exceptions
 
-JS errors propagate as `Result<T, Throw>`. `Throw` is an empty type and the actual error value lives in the VM, which keeps the `Result` small. The interpreter looks up the handler table by pc; if there is no handler, it drops the frame and continues in the caller.
+JS errors propagate as `Result<T, Throw>`. `Throw` is an empty type and the exception itself is in the VM, which keeps the `Result` small. The interpreter looks up the handler table by pc. If there is no handler, it drops the frame and continues in the caller. If native code made the call, the `Result` goes back there first.
 
-`finally` compiles to ordinary bytecode, with a register that records how the block was left (normally, throw, return or break).
+The frame header has a slot for the current pc. The interpreter fills it in before anything that can throw or call other code, but not on fast paths. Handlers and stack traces rely on it.
+
+`finally` compiles to ordinary bytecode, once. Every way out of the protected blocks stores where to go next in a register: on to the next statement, throwing again, returning, or a `break` or `continue`.
+
+An error object records the running functions when it is created. The text of `stack` is only made when something reads it.
+
+Features that pwjs does not support yet end the script with an error that JS code cannot catch, so that scripts do not mistake them for a `TypeError` or the like.
 
 ## JIT
 

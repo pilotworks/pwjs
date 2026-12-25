@@ -6,12 +6,13 @@ use pwjs_bytecode::{CodeBlock, GlobalKind};
 use pwjs_gc::{Cell, Gc, Heap, StackBase};
 
 use crate::cells::JsString;
-use crate::error::{Error, ErrorKind, Throw};
+use crate::code::Source;
+use crate::error::{Error, Pending, Throw};
 use crate::globals::Globals;
 use crate::object::{Function, NativeFunction, Object, ObjectKind};
 use crate::property::{Attributes, Names, PropertyKey};
 use crate::rooted::RootLists;
-use crate::stack::Stack;
+use crate::stack::{Frame, Stack};
 use crate::structure::Structure;
 use crate::value::Value;
 
@@ -47,8 +48,12 @@ pub struct Vm {
     pub(crate) number_prototype: Gc<Object>,
     pub(crate) string_prototype: Gc<Object>,
     pub(crate) boolean_prototype: Gc<Object>,
+    /// The prototypes for `ErrorKind::CLASSES`.
+    pub(crate) error_prototypes: [Gc<Object>; 7],
+    /// The frame of the innermost JS function that is running.
+    pub(crate) top_frame: Option<Frame>,
     /// Set while a [`Throw`] is on its way.
-    pub(crate) error: Option<Error>,
+    pub(crate) pending: Option<Pending>,
 }
 
 /// The results of `typeof`.
@@ -121,6 +126,14 @@ impl Vm {
         let string_prototype = object(ObjectKind::Primitive(empty));
         let boolean_prototype = object(ObjectKind::Primitive(Value::FALSE));
         let global_object = object(ObjectKind::Global);
+        // All others inherit from the first one.
+        let error_prototype = object(ObjectKind::Ordinary);
+        let structure = alloc(&mut heap, Structure::root(Some(error_prototype)));
+        error_prototype.structure_for_children.set(Some(structure));
+        let mut error_prototypes = [error_prototype; 7];
+        for prototype in &mut error_prototypes[1..] {
+            *prototype = alloc(&mut heap, Object::new(structure, ObjectKind::Ordinary));
+        }
 
         let stack = Stack::new();
         let mut vm = Self {
@@ -145,7 +158,9 @@ impl Vm {
             number_prototype,
             string_prototype,
             boolean_prototype,
-            error: None,
+            error_prototypes,
+            top_frame: None,
+            pending: None,
         };
         vm.install_builtins();
         // For debugging: collect before every Nth allocation.
@@ -211,40 +226,35 @@ impl Vm {
         self.define(self.global_object, key, value, Attributes::HIDDEN);
     }
 
-    /// Records an error. The caller returns the result to the interpreter.
-    pub(crate) fn throw(&mut self, kind: ErrorKind, message: impl Into<String>) -> Throw {
-        self.error = Some(Error {
-            kind,
-            message: message.into(),
-            position: None,
-        });
-        Throw
-    }
-
     /// Runs a compiled script and returns its completion value. `source` is the
-    /// text it was compiled from.
+    /// text it was compiled from, and `name` identifies it in stack traces.
     ///
     /// # Panics
     ///
     /// Panics if `code` is malformed, which the compiler never produces.
-    pub fn run_script(&mut self, code: CodeBlock, source: &str) -> Result<Value, Error> {
+    pub fn run_script(
+        &mut self,
+        code: CodeBlock,
+        source: &str,
+        name: &str,
+    ) -> Result<Value, Error> {
         if let Err(message) = code.verify() {
             panic!("malformed bytecode: {message}");
         }
-        let result = StackBase::enter(|base| {
+        StackBase::enter(|base| {
             self.stack_base = Some(base);
-            let result = self.run_verified(code, source);
+            let result = self.run_verified(code, Source::new(name, source));
+            let result = result.map_err(|Throw| self.take_error());
             self.stack_base = None;
             result
-        });
-        result.map_err(|Throw| self.error.take().expect("a throw records its error"))
+        })
     }
 
-    fn run_verified(&mut self, code: CodeBlock, source: &str) -> Result<Value, Throw> {
+    fn run_verified(&mut self, code: CodeBlock, source: Source) -> Result<Value, Throw> {
         self.declare_globals(&code)?;
         let function = Function {
             // Constants and nested functions are in vectors until this is done.
-            code: self.without_gc(|vm| vm.load(code, &Rc::from(source))),
+            code: self.without_gc(|vm| vm.load(code, &Rc::new(source))),
             env: None,
             name: Default::default(),
         };

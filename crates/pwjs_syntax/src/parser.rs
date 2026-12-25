@@ -48,6 +48,7 @@ pub enum ParseErrorKind {
     AccessorParameters,
     InvalidForInDeclaration,
     MixedNullish,
+    NewlineAfterThrow,
     UndefinedLabel,
     ContinueLabelNotLoop,
     ReturnOutsideFunction,
@@ -99,6 +100,7 @@ impl fmt::Display for ParseError {
                 "a for-in loop declares one variable, without an initializer"
             }
             MixedNullish => "parenthesize `??` when mixing it with `&&` or `||`",
+            NewlineAfterThrow => "the value of `throw` must be on the same line",
             UndefinedLabel => "undefined label",
             ContinueLabelNotLoop => "`continue` label does not belong to a loop",
             ReturnOutsideFunction => "`return` outside a function",
@@ -464,13 +466,7 @@ impl<'a> Parser<'a> {
                 self.advance()?;
                 Ok(StmtKind::Empty)
             }
-            T::LBrace => {
-                self.advance()?;
-                let mut body = Vec::new();
-                self.parse_statements_until(&mut body, |kind| kind == T::RBrace)?;
-                self.advance()?;
-                Ok(StmtKind::Block(self.arena.alloc_slice(&body)))
-            }
+            T::LBrace => Ok(StmtKind::Block(self.parse_block()?)),
             T::Var => {
                 self.advance()?;
                 let decl = self.parse_declarators(VarKind::Var)?;
@@ -519,13 +515,67 @@ impl<'a> Parser<'a> {
             }
             // Callers that allow a declaration have handled it already.
             T::Function => Err(self.error(ParseErrorKind::FunctionInStatementPosition)),
-            T::Throw => Err(self.unsupported("throw")),
-            T::Try => Err(self.unsupported("try")),
+            T::Throw => {
+                self.advance()?;
+                // No semicolon is inserted here, as `throw` needs a value.
+                if self.current.newline_before {
+                    return Err(self.error(ParseErrorKind::NewlineAfterThrow));
+                }
+                let value = self.parse_expression()?;
+                self.expect_semicolon()?;
+                Ok(StmtKind::Throw(value))
+            }
+            T::Try => self.parse_try(),
             T::With if !self.context.strict => Err(self.unsupported("with")),
             T::Import => Err(self.unsupported("import")),
             T::Export => Err(self.unsupported("export")),
             _ => self.parse_expression_or_labeled_statement(),
         }
+    }
+
+    /// Parses statements in braces.
+    fn parse_block(&mut self) -> Result<&'a [Stmt<'a>]> {
+        self.expect(T::LBrace, "`{`")?;
+        let mut body = Vec::new();
+        self.parse_statements_until(&mut body, |kind| kind == T::RBrace)?;
+        self.advance()?;
+        Ok(self.arena.alloc_slice(&body))
+    }
+
+    fn parse_block_statement(&mut self) -> Result<Stmt<'a>> {
+        let start = self.current.span.start;
+        let kind = StmtKind::Block(self.parse_block()?);
+        let span = self.span_from(start);
+        Ok(Stmt { kind, span })
+    }
+
+    fn parse_try(&mut self) -> Result<StmtKind<'a>> {
+        self.advance()?;
+        let block = self.parse_block_statement()?;
+        let mut handler = None;
+        if self.at(T::Catch) {
+            let start = self.advance()?.span.start;
+            let mut param = None;
+            if self.eat(T::LParen)? {
+                param = Some(self.parse_binding()?);
+                self.expect(T::RParen, "`)`")?;
+            }
+            let body = self.parse_block()?;
+            let span = self.span_from(start);
+            handler = Some(Catch { param, body, span });
+        }
+        let finalizer = if self.eat(T::Finally)? {
+            Some(self.parse_block_statement()?)
+        } else if handler.is_none() {
+            return Err(self.unexpected(Some("`catch` or `finally`")));
+        } else {
+            None
+        };
+        Ok(StmtKind::Try(self.arena.alloc(Try {
+            block,
+            handler,
+            finalizer,
+        })))
     }
 
     fn parse_expression_or_labeled_statement(&mut self) -> Result<StmtKind<'a>> {

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::code::Constant;
+use crate::code::{Constant, Handler};
 use crate::op::{Op, Operand};
 
 /// A register index. May exceed what the encoding allows while compiling, see
@@ -8,7 +8,7 @@ use crate::op::{Op, Operand};
 pub type Reg = u32;
 
 /// A jump target that may not have a position yet.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Label(usize);
 
 /// Collects the instructions of one function.
@@ -17,6 +17,7 @@ pub struct Builder {
     pub code: Vec<u32>,
     pub constants: Vec<Constant>,
     pub positions: Vec<(u32, u32)>,
+    pub handlers: Vec<Handler>,
     pub ics: u32,
     /// The highest number of registers in use at once.
     pub registers: u32,
@@ -84,6 +85,24 @@ impl Builder {
     pub fn emit_at(&mut self, source: u32, op: Op, operands: &[u32]) {
         self.positions.push((self.code.len() as u32, source));
         self.emit(op, operands);
+    }
+
+    /// Returns the offset of the next instruction.
+    pub fn position(&self) -> u32 {
+        self.code.len() as u32
+    }
+
+    /// Makes the next instruction handle exceptions from everything between
+    /// `start` and `end`.
+    pub fn handle(&mut self, start: u32, end: u32, register: Reg) {
+        if start < end {
+            self.handlers.push(Handler {
+                start,
+                end,
+                target: self.position(),
+                register,
+            });
+        }
     }
 
     // Jumps

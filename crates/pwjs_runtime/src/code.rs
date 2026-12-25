@@ -1,16 +1,54 @@
 //! Bytecode in the form that the interpreter runs.
 
+use std::cell::OnceCell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use pwjs_bytecode::{CodeBlock, CodeKind, Constant, Op, Operand};
+use pwjs_bytecode::{CodeBlock, CodeKind, Constant, Handler, Op, Operand};
 use pwjs_gc::Gc;
-use pwjs_syntax::Span;
 use pwjs_syntax::ast::FunctionKind;
+use pwjs_syntax::is_line_terminator;
 
 use crate::property::PropertyKey;
 use crate::value::Value;
 use crate::vm::Vm;
+
+/// The text that code was compiled from.
+pub(crate) struct Source {
+    name: String,
+    text: String,
+    /// Where each line starts. Built when a position is needed.
+    lines: OnceCell<Vec<usize>>,
+}
+
+impl Source {
+    pub fn new(name: &str, text: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            text: text.to_owned(),
+            lines: OnceCell::new(),
+        }
+    }
+
+    /// Returns the 1-based line and column of an offset.
+    fn position(&self, offset: usize) -> (usize, usize) {
+        let lines = self.lines.get_or_init(|| {
+            let mut lines = vec![0];
+            for (i, c) in self.text.char_indices() {
+                let next = i + c.len_utf8();
+                // A CRLF pair ends the line once, at the LF.
+                let is_pair = c == '\r' && self.text[next..].starts_with('\n');
+                if is_line_terminator(c) && !is_pair {
+                    lines.push(next);
+                }
+            }
+            lines
+        });
+        let line = lines.partition_point(|start| *start <= offset);
+        let column = self.text[lines[line - 1]..offset].chars().count() + 1;
+        (line, column)
+    }
+}
 
 /// A [`CodeBlock`] whose constants are values. Has passed
 /// [`CodeBlock::verify`].
@@ -31,28 +69,32 @@ pub(crate) struct Code {
     /// For each constant that names a global variable, its index in the VM.
     pub globals: Box<[u32]>,
     pub functions: Box<[Gc<Code>]>,
+    pub handlers: Box<[Handler]>,
     positions: Box<[(u32, u32)]>,
-    source: Rc<str>,
+    source: Rc<Source>,
     /// Where the function is in the source.
     range: Range<u32>,
 }
 
 impl Code {
     pub fn source_text(&self) -> &str {
-        &self.source[self.range.start as usize..self.range.end as usize]
+        &self.source.text[self.range.start as usize..self.range.end as usize]
     }
 
     /// Returns the line and column that the instruction at `pc` comes from.
     pub fn position(&self, pc: u32) -> Option<(usize, usize)> {
         let index = self.positions.binary_search_by_key(&pc, |p| p.0).ok()?;
-        let start = self.positions[index].1;
-        Some(Span { start, end: start }.line_column(&self.source))
+        Some(self.source.position(self.positions[index].1 as usize))
+    }
+
+    pub fn source_name(&self) -> &str {
+        &self.source.name
     }
 }
 
 impl Vm {
     /// Prepares `block` for running. It must have passed [`CodeBlock::verify`].
-    pub(crate) fn load(&mut self, block: CodeBlock, source: &Rc<str>) -> Gc<Code> {
+    pub(crate) fn load(&mut self, block: CodeBlock, source: &Rc<Source>) -> Gc<Code> {
         let kind = match block.kind {
             CodeKind::Script => None,
             CodeKind::Function(kind) => Some(kind),
@@ -102,6 +144,7 @@ impl Vm {
             keys: keys.into(),
             globals: globals.into(),
             functions,
+            handlers: block.handlers.into(),
             positions: block.positions.into(),
             source: source.clone(),
             range: block.source,

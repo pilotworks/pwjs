@@ -432,6 +432,35 @@ fn optional_chains_share_one_exit() {
 }
 
 #[test]
+fn try_and_catch() {
+    assert_function(
+        "(a) => { try { a() } catch (e) { return e } }",
+        &[
+            "Call r1, r0, r0, 0, ic0",
+            "Jump -> 7",
+            "Move r2, r1",
+            "Return r2",
+            "ReturnUndefined",
+            "handler 0..3 -> 5, r1",
+        ],
+    );
+}
+
+#[test]
+fn finally_is_compiled_once() {
+    let source =
+        "(a) => { for (;;) { try { if (a) break; if (a) continue; return 1 } finally { a() } } }";
+    let code = compile(source);
+    assert_eq!(count(&code.functions[0], Op::Call), 1);
+    assert_eq!(count(&code.functions[0], Op::Throw), 1);
+    // Through both blocks.
+    let source = "() => { try { try { return 1 } finally { 2 } } finally { 3 } }";
+    let handlers = compile(source).functions.remove(0).handlers;
+    assert_eq!(handlers.len(), 2);
+    assert!(handlers[1].start <= handlers[0].start && handlers[0].end < handlers[1].end);
+}
+
+#[test]
 fn for_in_loops() {
     assert_function(
         "(o) => { for (let k in o) k }",
@@ -456,6 +485,8 @@ fn deep_nesting_and_long_chains() {
         ("a=", "a", ""),
         ("!", "a", ""),
         ("{let a;", "", "}"),
+        ("try{", "", "}catch(a){}finally{}"),
+        ("try{}finally{", "", "}"),
         ("if(a);else ", ";", ""),
         ("for(let a;;)", ";", ""),
         ("a=>", "a", ""),

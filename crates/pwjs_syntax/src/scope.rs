@@ -27,6 +27,8 @@ pub enum ScopeKind {
     /// needs its own copy of the captured bindings.
     For,
     Switch,
+    /// The parameter and body of a `catch`.
+    Catch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +52,7 @@ pub enum BindingKind {
     Function,
     Let,
     Const,
+    CatchParam,
     /// The implicit `arguments` object, also when `var arguments` names it.
     Arguments,
     /// The value of `this` in a function, if anything uses it. Its name is
@@ -279,8 +282,11 @@ impl<'a> Analyzer<'a> {
     fn declare_var(&mut self, name: Ident<'a>) -> Result<()> {
         let mut scope = self.current;
         while !self.holds_vars(scope) {
-            if self.declared(scope, name.name).is_some() {
-                return Err(redeclaration(name));
+            match self.declared(scope, name.name) {
+                // Allowed by Annex B. An initializer assigns the parameter, not
+                // the variable that this declares.
+                None | Some(BindingKind::CatchParam) => {}
+                Some(_) => return Err(redeclaration(name)),
             }
             scope = self.parent(scope);
         }
@@ -383,7 +389,10 @@ impl<'a> Analyzer<'a> {
             | StmtKind::Break(_)
             | StmtKind::Continue(_)
             | StmtKind::Return(None) => Ok(()),
-            StmtKind::Expr(expr) | StmtKind::Return(Some(expr)) => self.visit_expr(&expr),
+            StmtKind::Expr(expr) | StmtKind::Return(Some(expr)) | StmtKind::Throw(expr) => {
+                self.visit_expr(&expr)
+            }
+            StmtKind::Try(try_) => self.visit_try(try_),
             StmtKind::Var(decl) => self.visit_var_decl(&decl),
             StmtKind::Function(function) => {
                 self.refer(function.name.expect("declarations have a name"));
@@ -444,6 +453,28 @@ impl<'a> Analyzer<'a> {
                 })
             }
             StmtKind::Labeled { body, .. } => self.visit_stmt(body),
+        }
+    }
+
+    fn visit_try(&mut self, try_: &Try<'a>) -> Result<()> {
+        self.visit_stmt(&try_.block)?;
+        if let Some(Catch { param, body, span }) = &try_.handler {
+            if param.is_none() && !declares_lexically(body) {
+                self.visit_stmts(body)?;
+            } else {
+                self.in_scope(ScopeKind::Catch, *span, |a| {
+                    if let Some(param) = param {
+                        a.add_binding(a.current, param.name, BindingKind::CatchParam);
+                        a.refer(*param);
+                    }
+                    a.hoist(body)?;
+                    a.visit_stmts(body)
+                })?;
+            }
+        }
+        match &try_.finalizer {
+            Some(finalizer) => self.visit_stmt(finalizer),
+            None => Ok(()),
         }
     }
 

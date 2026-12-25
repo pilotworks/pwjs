@@ -2,7 +2,7 @@
 
 pwjs is a JavaScript engine written in Rust, modeled on the architecture of JavaScriptCore.
 
-**Status: M3 is in progress. Scripts run with objects, arrays, basic builtins and GC, but without exceptions.** Update this line at each new milestone.
+**Status: M3 is in progress. Scripts run with objects, arrays, exceptions, basic builtins and GC. The test262 runner is missing.** Update this line at each new milestone.
 
 ## Read before changing things
 
@@ -37,7 +37,7 @@ Breaking any of these is a bug, even if the tests still pass:
 4. **Do not keep a `Value` or `Gc<T>` in a `Vec`, `Box` or `HashMap`** outside the GC heap, unless the container is registered as a root. The GC cannot see them. Use `RootedVec`.
 5. **Never create a `&mut` to an object in the GC heap.** Use `Cell` or `UnsafeCell`.
 6. **The bit patterns of `Value` appear only in the `value` module and `pwjs_jit`.** Everything else uses the API.
-7. **JS errors are `Result<_, Throw>`, not `panic!`.** Panics are only for engine bugs.
+7. **JS errors are `Result<_, Throw>`, not `panic!`.** In the interpreter, everything that can throw or run JS goes through `check!`, which saves the pc. Panics are only for engine bugs.
 8. **ICs are the only source of type feedback.**
 
 ## Code conventions

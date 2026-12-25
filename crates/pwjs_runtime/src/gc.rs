@@ -6,6 +6,7 @@ use pwjs_gc::{Cell, Gc, Trace, Tracer};
 use crate::cells::{Accessor, Environment, JsString, KeyIterator};
 use crate::code::Code;
 use crate::elements::Elements;
+use crate::error::Pending;
 use crate::globals::Globals;
 use crate::object::{Object, ObjectKind};
 use crate::property::{Descriptor, PropertyKey, Slot};
@@ -70,10 +71,16 @@ impl Vm {
             number_prototype,
             string_prototype,
             boolean_prototype,
-            error: _,
+            pending: exception,
+            top_frame: _,
+            error_prototypes,
         } = self;
         let trace_roots = |tracer: &mut Tracer<'_>| {
             pending.trace(tracer);
+            if let Some(Pending::Exception(value, _)) = exception {
+                value.trace(tracer);
+            }
+            error_prototypes[..].trace(tracer);
             if let Some(base) = stack_base {
                 tracer.mark_native_stack(*base);
             }
@@ -233,6 +240,11 @@ unsafe impl Trace for Object {
             }
             ObjectKind::Arguments(mapped) => mapped.env.trace(tracer),
             ObjectKind::Primitive(value) => value.trace(tracer),
+            ObjectKind::Error(data) => {
+                for entry in data.trace.borrow().iter() {
+                    entry.code.trace(tracer);
+                }
+            }
         }
     }
 }

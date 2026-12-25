@@ -14,6 +14,7 @@ fn describe(tree: &ScopeTree<'_>) -> String {
             ScopeKind::Block => "block",
             ScopeKind::For => "for",
             ScopeKind::Switch => "switch",
+            ScopeKind::Catch => "catch",
         });
         for id in &scope.bindings {
             let binding = tree.binding(*id);
@@ -25,6 +26,7 @@ fn describe(tree: &ScopeTree<'_>) -> String {
                 BindingKind::Const => "const",
                 BindingKind::Arguments => "arguments",
                 BindingKind::This => "this",
+                BindingKind::CatchParam => "catch",
                 BindingKind::FunctionName => "name",
             };
             let star = if binding.captured { "*" } else { "" };
@@ -302,6 +304,25 @@ fn for_in_scopes() {
 }
 
 #[test]
+fn catch_scopes() {
+    assert_scopes(
+        "try { let a } catch (e) { let b; () => e } finally { let c }",
+        &[
+            "script",
+            "block a:let",
+            "catch e:catch* b:let",
+            "arrow",
+            "block c:let",
+        ],
+    );
+    assert_scopes(
+        "try {} catch (e) { var e = 1 }",
+        &["script e:var", "catch e:catch"],
+    );
+    assert_scopes("try {} catch { a }", &["script"]);
+}
+
+#[test]
 fn conflicting_declarations() {
     for source in [
         "let a; let a",
@@ -321,6 +342,8 @@ fn conflicting_declarations() {
         "for (let a, a;;) ;",
         "for (let a;;) var a",
         "for (let a in b) { var a }",
+        "try {} catch (a) { let a }",
+        "try {} catch (a) { function a() {} }",
         "for (let a;;) { { var a } }",
         "switch (1) { case 1: let a; case 2: let a }",
         "switch (1) { case 1: let a; case 2: var a }",

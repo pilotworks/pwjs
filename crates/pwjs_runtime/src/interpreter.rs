@@ -2,14 +2,14 @@
 
 use std::cell::RefCell;
 
-use pwjs_bytecode::Op;
+use pwjs_bytecode::{Handler, Op};
 use pwjs_gc::Gc;
 use pwjs_syntax::ast::FunctionKind;
 
 use crate::cells::{Accessor, Environment, JsString};
 use crate::code::Code;
 use crate::convert::to_boolean;
-use crate::error::{ErrorKind, Throw};
+use crate::error::{ErrorKind, Pending, Throw};
 use crate::object::{Function, MappedArguments, Object, ObjectKind, accessor};
 use crate::operators::{is_nullish, strict_equals};
 use crate::property::{Attributes, PropertyKey};
@@ -31,7 +31,7 @@ impl Vm {
         args: &[Value],
         constructs: bool,
     ) -> Result<Value, Throw> {
-        let bottom = self.stack_top;
+        let (bottom, caller) = (self.stack_top, self.top_frame);
         let code = function.as_function().expect("the caller checked").code;
         let result = self.run(Call {
             function,
@@ -40,19 +40,20 @@ impl Vm {
             args,
             constructs,
         });
-        self.stack_top = bottom;
+        (self.stack_top, self.top_frame) = (bottom, caller);
         result
     }
 
     fn run(&mut self, call: Call<'_>) -> Result<Value, Throw> {
         let mut code = call.code;
         // SAFETY: `stack_top` is always the end of the last frame.
-        let first = unsafe { self.stack.push(self.stack_top, call, None) };
+        let first = unsafe { self.stack.push(self.stack_top, call, self.top_frame, None) };
         let Some(mut frame) = first else {
             return Err(self.throw_stack_overflow());
         };
         // SAFETY: `frame` was just pushed.
         self.stack_top = unsafe { frame.end() };
+        self.top_frame = Some(frame);
         let mut words = code.words.as_ptr();
         // The next word to read.
         let mut pc: u32 = 0;
@@ -93,14 +94,31 @@ impl Vm {
                 (a, b, c) = (first >> 16, second & 0xFFFF, second >> 16);
             }
 
-            // Unwraps a result, or leaves with the position of the instruction.
+            // Unwraps a result, or continues with an exception handler. Everything
+            // that can throw or run other JS code goes through here, which makes
+            // the position of this function known.
             macro_rules! check {
-                ($result:expr) => {
+                ($result:expr) => {{
+                    // SAFETY: `frame` is on the stack.
+                    unsafe { frame.save_pc(start) };
                     match $result {
                         Ok(value) => value,
-                        Err(Throw) => return Err(self.locate_error(&code, start)),
+                        Err(Throw) => {
+                            let Some((handler_frame, handler, exception)) = self.unwind(frame)
+                            else {
+                                return Err(Throw);
+                            };
+                            frame = handler_frame;
+                            // SAFETY: the frame is still on the stack.
+                            (code, self.stack_top) = unsafe { (frame.code(), frame.end()) };
+                            self.top_frame = Some(frame);
+                            words = code.words.as_ptr();
+                            pc = handler.target;
+                            set!(handler.register, exception);
+                            continue;
+                        }
                     }
-                };
+                }};
             }
             // `$int` and `$float` are the fast paths. An int32 path that
             // overflows gives `None`.
@@ -157,7 +175,9 @@ impl Vm {
                     let Some(to) = (unsafe { frame.return_to() }) else {
                         return Ok(value);
                     };
-                    frame = to.frame;
+                    // SAFETY: every other frame has a caller.
+                    frame = unsafe { frame.caller() }.expect("the frame has a caller");
+                    self.top_frame = Some(frame);
                     // SAFETY: the caller is still on the stack below.
                     (code, self.stack_top) = unsafe { (frame.code(), frame.end()) };
                     words = code.words.as_ptr();
@@ -170,10 +190,12 @@ impl Vm {
             macro_rules! enter {
                 ($call:expr) => {{
                     let call: Call<'_> = $call;
-                    let dst = a;
-                    let return_to = ReturnTo { frame, pc, dst };
+                    let return_to = Some(ReturnTo { pc, dst: a });
                     // SAFETY: `frame` is the top of the stack.
-                    let pushed = unsafe { self.stack.push(frame.end(), call, Some(return_to)) };
+                    let pushed = unsafe {
+                        frame.save_pc(start);
+                        self.stack.push(frame.end(), call, Some(frame), return_to)
+                    };
                     let Some(pushed) = pushed else {
                         check!(Err(self.throw_stack_overflow()))
                     };
@@ -183,6 +205,7 @@ impl Vm {
                     pc = 0;
                     // SAFETY: `frame` was just pushed.
                     self.stack_top = unsafe { frame.end() };
+                    self.top_frame = Some(frame);
                 }};
             }
             macro_rules! call {
@@ -569,6 +592,10 @@ impl Vm {
                         _ => set!(a, check!(self.construct(callee, args))),
                     }
                 }
+                Op::Throw => {
+                    let value = get!(a);
+                    check!(Err(self.throw_value(value)));
+                }
                 Op::Return => return_!(get!(a)),
                 Op::ReturnUndefined => return_!(Value::UNDEFINED),
             }
@@ -724,16 +751,29 @@ impl Vm {
         Err(self.throw(ErrorKind::TypeError, message))
     }
 
-    /// Adds the position of the instruction at `pc` to the current error, unless
-    /// a function it called did that already.
+    /// Finds the handler for the pending exception, starting at `frame`. Returns
+    /// it with its frame and the exception, or `None` if native code has to deal
+    /// with the exception first.
     #[cold]
-    fn locate_error(&mut self, code: &Code, pc: u32) -> Throw {
-        if let Some(error) = &mut self.error
-            && error.position.is_none()
-        {
-            error.position = code.position(pc);
+    fn unwind(&mut self, frame: Frame) -> Option<(Frame, Handler, Value)> {
+        let Some(Pending::Exception(exception, _)) = self.pending else {
+            return None;
+        };
+        let mut frame = frame;
+        loop {
+            // SAFETY: the frame and its callers are on the stack.
+            let (code, pc) = unsafe { (frame.code(), frame.saved_pc()) };
+            let covers = |handler: &&Handler| (handler.start..handler.end).contains(&pc);
+            if let Some(handler) = code.handlers.iter().find(covers) {
+                self.pending = None;
+                return Some((frame, *handler, exception));
+            }
+            // SAFETY: as above.
+            unsafe {
+                frame.return_to()?;
+                frame = frame.caller()?;
+            }
         }
-        Throw
     }
 
     #[cold]

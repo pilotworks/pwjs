@@ -11,6 +11,7 @@ use crate::cells::{Accessor, Environment, JsString, KeyIterator};
 use crate::code::Code;
 use crate::elements::Elements;
 use crate::error::{ErrorKind, Throw};
+use crate::errors::ErrorData;
 use crate::operators::same_value;
 use crate::property::{Attributes, Descriptor, PropertyKey, Slot};
 use crate::rooted::RootedVec;
@@ -30,9 +31,10 @@ pub struct Object {
     pub(crate) is_extensible: Cell<bool>,
     /// The structure of objects that have this one as their prototype.
     pub(crate) structure_for_children: Cell<Option<Gc<Structure>>>,
-    /// Whether `length`, `name` and `prototype` of a function still have to be
-    /// created. Most functions never need them.
-    is_incomplete: Cell<bool>,
+    /// Whether some properties still have to be created: `length`, `name` and
+    /// `prototype` of a function, or `stack` of an error. Most of these are never
+    /// needed.
+    pub(crate) is_incomplete: Cell<bool>,
     pub(crate) kind: ObjectKind,
 }
 
@@ -43,6 +45,7 @@ pub(crate) enum ObjectKind {
     Bound(BoundFunction),
     Array(ArrayLength),
     Arguments(MappedArguments),
+    Error(ErrorData),
     /// The object form of a string, number or boolean.
     Primitive(Value),
     /// The global object. Its properties are in `Vm::globals`.
@@ -110,9 +113,12 @@ pub(crate) struct NativeFunction {
 
 impl Object {
     pub(crate) fn new(structure: Gc<Structure>, kind: ObjectKind) -> Self {
-        let is_function = matches!(
+        let is_incomplete = matches!(
             kind,
-            ObjectKind::Function(_) | ObjectKind::Native(_) | ObjectKind::Bound(_)
+            ObjectKind::Function(_)
+                | ObjectKind::Native(_)
+                | ObjectKind::Bound(_)
+                | ObjectKind::Error(_)
         );
         Self {
             structure: Cell::new(structure),
@@ -120,7 +126,7 @@ impl Object {
             elements: RefCell::default(),
             is_extensible: Cell::new(true),
             structure_for_children: Cell::new(None),
-            is_incomplete: Cell::new(is_function),
+            is_incomplete: Cell::new(is_incomplete),
             kind,
         }
     }
@@ -190,10 +196,15 @@ impl Vm {
         self.alloc(Object::new(structure, ObjectKind::Ordinary))
     }
 
-    /// Creates the properties that every function starts with.
+    /// Creates the properties that were put off, see `Object::is_incomplete`.
     #[cold]
-    fn complete_function(&mut self, object: Gc<Object>) {
+    fn complete(&mut self, object: Gc<Object>) {
         object.is_incomplete.set(false);
+        if let ObjectKind::Error(data) = &object.kind {
+            let stack = self.new_string_from(&data.stack());
+            self.define(object, self.names.stack, stack, Attributes::HIDDEN);
+            return;
+        }
         if let ObjectKind::Bound(bound) = &object.kind {
             let attributes = Attributes::CONFIGURABLE;
             self.define(object, self.names.length, bound.length, attributes);
@@ -233,7 +244,7 @@ impl Vm {
     /// <https://tc39.es/ecma262/#sec-ordinarygetownproperty>
     pub(crate) fn own_property(&mut self, object: Gc<Object>, key: PropertyKey) -> Option<Slot> {
         if object.is_incomplete.get() {
-            self.complete_function(object);
+            self.complete(object);
         }
         if let ObjectKind::Primitive(value) = object.kind
             && let Some(slot) = self.string_property(value, key)
@@ -302,7 +313,7 @@ impl Vm {
         attributes: Attributes,
     ) {
         if object.is_incomplete.get() {
-            self.complete_function(object);
+            self.complete(object);
         }
         if let PropertyKey::Index(index) = key {
             match &object.kind {
@@ -456,7 +467,7 @@ impl Vm {
     /// <https://tc39.es/ecma262/#sec-ordinaryownpropertykeys>
     pub(crate) fn own_keys(&mut self, object: Gc<Object>) -> RootedVec<PropertyKey> {
         if object.is_incomplete.get() {
-            self.complete_function(object);
+            self.complete(object);
         }
         let list = RootedVec::new(self);
         let mut keys = Vec::new();

@@ -28,7 +28,7 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | `this`, `new`, prototypes | M2 | 🟡 | no `new.target` yet; not checked with test262 yet |
 | Optional chaining, `??`, logical assignment | M2 | 🟡 | not checked with test262 yet |
 | `for...in` | M2 | 🟡 | not checked with test262 yet |
-| `try`/`catch`/`finally` | M3 | ⬜ | |
+| `throw`, `try`/`catch`/`finally` | M3 | 🟡 | not checked with test262 yet |
 | Destructuring, spread, rest | M4 | ⬜ | |
 | Template literals, tagged templates | M4 | ⬜ | |
 | Classes, private members, static blocks | M4 | ⬜ | |
@@ -47,7 +47,7 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 |---|---|---|---|
 | `Object`, `Function` | M2–M4 | 🟡 | missing `Object.fromEntries`, `Object.groupBy`, `Symbol`-related parts and creating functions from strings |
 | `Array` | M2–M4 | 🟡 | missing iterators, `from`, `flat`, `flatMap`, `copyWithin`, `toSorted`, `toReversed`, `toSpliced`, `with` and `Symbol.species` |
-| `Error`, `AggregateError`, `cause` | M3 | ⬜ | |
+| `Error` and its subclasses, `cause` | M3 | 🟡 | `AggregateError` needs iterators, so it comes with M4 |
 | `String`, `Symbol` | M4 | ⬜ | `normalize` needs Unicode data |
 | `Number`, `Math` | M4 | ⬜ | print doubles in their shortest form |
 | `JSON` | M4 | ⬜ | |
@@ -82,7 +82,7 @@ Standardization status and V8/JSC support change quickly for this group. Check t
 | Topic | V8 | JSC | pwjs plan |
 |---|---|---|---|
 | Proper tail calls in strict mode | no | yes | follow the spec, revisit if it hinders debugging |
-| `error.stack` format | V8 style | JSC style | V8 style, because many tools parse it |
+| `error.stack` format | V8 style | JSC style | V8 style, because many tools parse it. Has no entries for native functions |
 | `Error.captureStackTrace` | yes | yes | yes |
 | Order of global functions and `var`s in `for...in` | as in the source | not checked | functions first, as in the spec |
 

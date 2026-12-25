@@ -267,6 +267,34 @@ fn for_in_loops() {
 }
 
 #[test]
+fn throw_and_try() {
+    assert_trees(&[
+        ("throw a, b", "(throw (, a b))"),
+        ("try { a } catch (e) { b }", "(try (block a) (catch e b))"),
+        (
+            "try {} catch {} finally { a }",
+            "(try (block) (catch _) (finally (block a)))",
+        ),
+        ("try {} finally {} a", "(try (block) (finally (block)))\na"),
+    ]);
+    assert_errors(NewlineAfterThrow, &["throw\na"]);
+    assert_unexpected(&[
+        ("throw", ""),
+        ("try {}", ""),
+        ("try a; catch {}", "a"),
+        ("try {} catch () {}", ")"),
+        ("try {} catch (a, b) {}", ","),
+        ("try {} finally {} catch {}", "catch"),
+        ("catch {}", "catch"),
+    ]);
+    assert_errors(
+        EvalOrArgumentsInStrictMode,
+        &["'use strict'; try {} catch (eval) {}"],
+    );
+    assert_errors(Unsupported("destructuring"), &["try {} catch ({ a }) {}"]);
+}
+
+#[test]
 fn new_expressions() {
     assert_trees(&[
         ("new A", "(new A)"),
@@ -668,8 +696,6 @@ fn syntax_for_later_milestones_is_reported_as_unsupported() {
         ("let[a] = b", "destructuring"),
         ("class A {}", "classes"),
         ("(class {})", "classes"),
-        ("throw a", "throw"),
-        ("try {} finally {}", "try"),
         ("with (a) b", "with"),
         ("/a/g", "regular expressions"),
         ("a = /=/", "regular expressions"),
@@ -749,6 +775,8 @@ fn deep_nesting_is_an_error() {
         ("a**", "a", ""),
         ("!", "a", ""),
         ("{", "", "}"),
+        ("try{", "", "}catch(a){}finally{}"),
+        ("try{}catch(a){", "", "}"),
         ("if(a);else ", ";", ""),
         ("while(a)", ";", ""),
         ("a=>", "a", ""),
@@ -856,6 +884,10 @@ fn arbitrary_tokens_do_not_panic() {
         "??",
         "??=",
         "||",
+        "try",
+        "catch",
+        "finally",
+        "throw",
     ];
     let mut state: u32 = 1;
     for _ in 0..100_000 {
