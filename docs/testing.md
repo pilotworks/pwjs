@@ -158,3 +158,25 @@ Measured on 2026-12-25 on the same machine, with 5 runs each. `before` is commit
 | strings | 26 | 28 | 30 | 18 | 16 | 0.94x | 0.87x | 1.46x | 1.66x |
 | tree | 46 | 33 | 73 | 62 | 23 | 1.39x | 0.64x | 0.75x | 2.04x |
 | geometric mean |  |  |  |  |  | 1.29x | 0.66x | 0.89x | 2.24x |
+
+### Allocation in machine code
+
+Measured on 2026-12-25 on the same machine, with 5 runs each. `before` is commit `87882fa`, `now` is `dc38ed0`, and `nojit` is that with `PWJS_JIT=0`.
+
+| Program | before | now | nojit | jsc-nojit | jsc | now speed | nojit speed | jsc-nojit speed | jsc speed |
+|---|---|---|---|---|---|---|---|---|---|
+| allocation | 578 | 147 | 540 | 355 | 29 | 3.92x | 1.07x | 1.63x | 20.02x |
+| arrays | 30 | 30 | 57 | 45 | 20 | 1.02x | 0.54x | 0.68x | 1.54x |
+| closures | 22 | 21 | 34 | 35 | 20 | 1.01x | 0.64x | 0.62x | 1.09x |
+| fib | 32 | 31 | 115 | 73 | 15 | 1.00x | 0.27x | 0.43x | 2.12x |
+| garbage | 264 | 182 | 259 | 159 | 53 | 1.45x | 1.02x | 1.66x | 4.98x |
+| inlining | 243 | 237 | 673 | 568 | 40 | 1.03x | 0.36x | 0.43x | 6.02x |
+| nbody | 33 | 32 | 69 | 62 | 17 | 1.04x | 0.48x | 0.54x | 1.93x |
+| numeric | 54 | 54 | 268 | 217 | 49 | 1.00x | 0.20x | 0.25x | 1.12x |
+| polymorphic | 22 | 21 | 45 | 46 | 18 | 1.04x | 0.48x | 0.47x | 1.21x |
+| properties | 14 | 13 | 40 | 33 | 14 | 1.02x | 0.34x | 0.41x | 0.97x |
+| regexp | 22 | 22 | 24 | 10 | 11 | 1.01x | 0.94x | 2.16x | 2.04x |
+| sort | 42 | 42 | 44 | 27 | 22 | 1.01x | 0.96x | 1.57x | 1.93x |
+| strings | 26 | 26 | 28 | 17 | 15 | 1.02x | 0.92x | 1.55x | 1.80x |
+| tree | 34 | 32 | 71 | 61 | 22 | 1.06x | 0.47x | 0.55x | 1.51x |
+| geometric mean |  |  |  |  |  | 1.15x | 0.55x | 0.74x | 2.19x |

@@ -1,0 +1,7 @@
+literals 3239100 3239100
+many_properties 1974000abcdefghijk 1974000abcdefghijk
+not_extensible 2601 2601
+becomes_prototype 597 597
+inline_literal 1626990 1626990
+deletes 729000 729000
+proto_literal 1439100 1439100

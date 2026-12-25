@@ -245,3 +245,26 @@ fn buffers_count_as_garbage() {
         20_000_000,
     );
 }
+
+#[test]
+fn old_objects_get_new_ones_from_machine_code() {
+    let mut runtime = Runtime::new();
+    // There have to be many objects between two collections, so that machine code allocates
+    // them until one is due.
+    runtime.set_gc_stress(None);
+    let source = "
+        function Node(value, next) { this.value = value; this.next = next; }
+        function run() {
+            const old = { list: null, last: null };
+            for (let i = 0; i < 300000; i++) {
+                old.list = { value: i, next: i & 63 ? old.list : null };
+                old.last = new Node(i, i & 63 ? old.last : null);
+            }
+            let sum = 0;
+            for (let node = old.list; node; node = node.next) sum += node.value;
+            for (let node = old.last; node; node = node.next) sum -= node.value;
+            return [sum, old.list.value, old.last.value].join();
+        }
+        run()";
+    assert_eq!(eval(&mut runtime, source), "0,299999,299999");
+}

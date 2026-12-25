@@ -29,11 +29,13 @@ macro_rules! scripts {
 }
 
 scripts! {
-    allocation,
     calls,
     inline_caches,
     inlining,
+    instances,
     loops,
+    object_lists,
+    object_literals,
     ropes,
     proxy,
     regexp,

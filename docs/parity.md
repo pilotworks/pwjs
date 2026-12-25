@@ -135,5 +135,6 @@ Each update adds a row, including the commit of the test262 suite because the nu
 | 2026-12-25 | end of M4 | `3bdf15a6` | 103,970 | 44,952 (43.2%) | 27 | 3,041 | 55,950 |
 | 2026-12-25 | end of M7, with the JIT parts of M8 to M10; the same with `PWJS_JIT=0` and `1` | `3bdf15a6` | 103,970 | 81,062 (78.0%) | 25 | 126 | 22,757 |
 | 2026-12-25 | calls in machine code and inlining, `87882fa`; the same with `PWJS_JIT=0` and `1` | `3bdf15a6` | 103,970 | 81,062 (78.0%) | 25 | 126 | 22,757 |
+| 2026-12-25 | allocation in machine code, `dc38ed0`; the same with `PWJS_JIT=0` and `1` | `3bdf15a6` | 103,970 | 81,062 (78.0%) | 25 | 126 | 22,757 |
 
 Report the pass rate over all tests, skipped ones included, so that skipping tests does not improve the number.

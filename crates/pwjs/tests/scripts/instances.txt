@@ -1,0 +1,10 @@
+classes 1623601 1623601
+functions 1617499 1617499
+new_prototype 24300 24300
+setters 3300 3300
+frozen_prototype 5700 5700
+throws at 16011280800 at 16011280800
+without_new 300 300
+target 29400 29400
+fields 4200 4200
+nested 979300 979300

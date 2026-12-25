@@ -61,7 +61,9 @@ Object
   └─ elements     → storage for indexed elements
 ```
 
-For now all named properties are in one vector. Inline slots come with M7.
+Six properties fit into the cell, in the place where other kinds of objects keep their own data, such as the entries of a `Map`. Only ordinary objects have this room. An object with more properties moves all of them to memory of its own. Either way, the object has the address of its slots, so reading a property works the same.
+
+Big variants of `ObjectKind` belong into a box, as they would make every object bigger. A test checks the size.
 
 Functions are objects as well. Their `length`, `name` and `prototype` are only created once something looks at the properties of the function, since most closures never need them.
 
@@ -180,13 +182,15 @@ Machine code keeps nothing outside of the frame between two instructions. Where 
 
 A call creates a frame just like the interpreter does, and then jumps to the code of the callee. A return jumps to the entry after the call. So JS calls do not use the native stack here either, and any frame can go on in either tier. When machine code returns to the interpreter, another function can be at the top of the stack than the one it was entered with, so the interpreter always looks at the current frame. Machine code does the common calls by itself. A helper covers `new`, functions of the engine and calls with more arguments than parameters.
 
+Machine code creates ordinary objects by itself: it takes a cell from the free list and copies the image of an empty object into it. It also adds properties, if the inline cache knows the next structure and the property fits into the cell. When a collection is due, the free list is empty or the GC runs in stress mode, a helper takes over. See `objects.rs` in `pwjs_jit`.
+
 Helpers can allocate, collect garbage, run JS and throw. Before that, the position of the instruction goes into the frame. After an exception, machine code returns `THROWN`, and the interpreter looks for the handler.
 
 A function is compiled once its calls and rounds of loops add up to 100. `PWJS_JIT` sets another number, where 1 compiles everything at once and 0 turns the JIT off.
 
 ### Tier 3: optimizing
 
-Works on one loop at a time, once it has run 1000 rounds in baseline code, and only if it can translate every instruction in it. Object literals and `new` are among those it cannot. Calls and `throw` that never ran do not count: reaching one leaves the loop.
+Works on one loop at a time, once it has run 1000 rounds in baseline code, and only if it can translate every instruction in it. Array literals and closures are among those it cannot. Calls and `throw` that never ran do not count: reaching one leaves the loop.
 
 1. Look at what the registers of the frame hold right now, and guess that their types stay like that.
 2. Find the types of all other values by following the code until nothing changes.
@@ -194,7 +198,7 @@ Works on one loop at a time, once it has run 1000 rounds in baseline code, and o
 
 Every check that fails leads to code that puts the numbers back into the frame and returns to the interpreter, just like in tier 2. This works at any instruction, as each one checks everything before it changes anything. The next version of the loop also covers the types that did not fit, and calculates with doubles where an int32 overflowed. After too many failures, the loop stays in tier 2.
 
-**Inlining.** If a call always led to the same small function, its instructions become a part of the loop, behind a check that the callee still has that code. This works for calls in inlined functions too, up to three levels. The registers of the function are where they would be in a real frame, right after the frame of its caller. The code writes `this` and the callee into the header, but leaves out the rest. When a check fails, it completes the headers of all frames up to there, so the interpreter finds the stack that ordinary calls would have left. The same happens before calls of functions of the engine, for stack traces and the GC. The cell of the loop's function keeps the inlined functions alive.
+**Inlining.** If a call always led to the same small function, its instructions become a part of the loop, behind a check that the callee still has that code. This works for calls in inlined functions too, up to three levels. The registers of the function are where they would be in a real frame, right after the frame of its caller. The code writes `this` and the callee into the header, but leaves out the rest. `new` works the same way, if the function creates `this` itself, which leaves out derived classes. The cache of the call remembers where such functions keep their `prototype`. When a check fails, it completes the headers of all frames up to there, so the interpreter finds the stack that ordinary calls would have left. The same happens before calls of functions of the engine and before allocating with a helper, for stack traces and the GC. The cell of the loop's function keeps the inlined functions alive.
 
 A loop stays in tier 2 if it calls functions that are too big or that contain loops, recursion, `try`, `arguments` or closures, or if one call leads to different functions.
 
