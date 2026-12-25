@@ -460,8 +460,7 @@ impl Vm {
                 create(vm, now.to_plain_time())
             }),
             ("timeZoneId", 0, |vm, _, _| {
-                let zone = temporal::Temporal::local_now().time_zone();
-                text(vm, zone.and_then(|zone| zone.identifier()))
+                text(vm, system_zone().identifier())
             }),
             ("zonedDateTimeISO", 0, |vm, _, args| {
                 let now = zoned_now(vm, arg(args, 0))?;
@@ -484,14 +483,29 @@ impl Vm {
 
 fn zoned_now(vm: &mut Vm, zone: Value) -> Result<ZonedDateTime> {
     let zone = if zone.is_undefined() {
-        None
+        system_zone()
     } else {
-        Some(to_time_zone(vm, zone)?)
+        to_time_zone(vm, zone)?
     };
-    check(
-        vm,
-        temporal::Temporal::local_now().zoned_date_time_iso(zone),
-    )
+    let now = temporal::Temporal::local_now();
+    check(vm, now.zoned_date_time_iso(Some(zone)))
+}
+
+/// <https://tc39.es/ecma262/#sec-systemtimezoneidentifier>
+pub(crate) fn system_zone() -> TimeZone {
+    let zone = temporal::Temporal::local_now().time_zone();
+    zone.map_or_else(|_| TimeZone::utc(), with_primary_utc)
+}
+
+/// Calls all names of UTC the same, as the spec asks for. Linux often has `Etc/UTC`.
+fn with_primary_utc(zone: TimeZone) -> TimeZone {
+    let name = zone.identifier().unwrap_or_default();
+    match name.strip_prefix("Etc/").unwrap_or(&name) {
+        "UTC" | "UCT" | "Universal" | "Zulu" | "GMT" | "GMT0" | "GMT+0" | "GMT-0" | "Greenwich" => {
+            TimeZone::utc()
+        }
+        _ => zone,
+    }
 }
 
 /// What a class has besides its constructor.
@@ -1188,5 +1202,23 @@ impl ToText for ZonedDateTime {
         let rounding = time_text_options(vm, options, precision)?;
         let zone = option(vm, options, "timeZoneName")?.unwrap_or(DisplayTimeZone::Auto);
         text(vm, value.to_ixdtf_string(offset, zone, calendar, rounding))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_of_utc() {
+        let name = |name| {
+            let zone = TimeZone::try_from_identifier_str(name).unwrap();
+            with_primary_utc(zone).identifier().unwrap()
+        };
+        for alias in ["UTC", "Etc/UTC", "Etc/GMT", "GMT", "Etc/UCT"] {
+            assert_eq!(name(alias), "UTC", "{alias}");
+        }
+        assert_eq!(name("Europe/London"), "Europe/London");
+        assert_eq!(name("+00:00"), "+00:00");
     }
 }

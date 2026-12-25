@@ -76,7 +76,7 @@ Standardization status and V8/JSC support change quickly for this group. Check t
 | `Uint8Array` to and from base64 and hex | after M6 | ✅ |
 | `using`, `await using` | after M6 | ✅ |
 | `Temporal` | after M6 | ✅ with the calendars of ICU4X |
-| `Intl` (ECMA-402) | after M6 | 🟡 all classes, as the feature `intl` of the crate. Ten tests fail because of gaps in ICU4X, see [D-09](decisions.md) |
+| `Intl` (ECMA-402) | after M6 | 🟡 all classes, as the feature `intl` of the crate. Nine tests fail because of gaps in ICU4X, see [D-09](decisions.md) |
 | Decorators | unscheduled | ⬜ |
 
 ## Differences between V8 and JSC
@@ -138,5 +138,6 @@ Each update adds a row, including the commit of the test262 suite because the nu
 | 2026-12-25 | allocation in machine code, `dc38ed0`; the same with `PWJS_JIT=0` and `1` | `3bdf15a6` | 103,970 | 81,062 (78.0%) | 25 | 126 | 22,757 |
 | 2026-12-25 | the optimizing JIT with SSA, `42bf96e`; the same with `PWJS_JIT=0` and `1` | `3bdf15a6` | 103,970 | 81,062 (78.0%) | 25 | 126 | 22,757 |
 | 2026-12-25 | small features after M6, and arrays in the optimizing JIT, `86a9f1e`; the same with `PWJS_JIT=0` and `1`. Two of the failures are fixed since | `3bdf15a6` | 103,970 | 82,306 (79.2%) | 27 | 126 | 21,511 |
+| 2026-12-25 | `Temporal`, `Intl`, several realms and `Atomics.waitAsync`, `cef09a9`; the same with `PWJS_JIT=0` and `1` | `3bdf15a6` | 103,970 | 98,904 (95.1%) | 43 | 224 | 4,799 |
 
 Report the pass rate over all tests, skipped ones included, so that skipping tests does not improve the number.

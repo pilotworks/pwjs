@@ -11,7 +11,6 @@ test/built-ins/RegExp/unicodeSets/class-string-disjunction-ignorecase.js: a limi
 test/built-ins/RegExp/unicodeSets/property-escape-complement-ignorecase.js: a limit of the RegExp engine, see D-08
 test/built-ins/RegExp/unicodeSets/property-escape-ignorecase-simple-case-folding.js: a limit of the RegExp engine, see D-08
 test/intl402/Collator/usage-de.js: ICU4X has no collation for searching, see D-09
-test/intl402/DateTimeFormat/prototype/format/numbering-system.js: ICU4X writes hours with one digit in this numbering system
 test/intl402/DisplayNames/prototype/of/type-language-valid.js: ICU4X has no languages with more than three letters, see D-09
 test/intl402/Intl/getCanonicalLocales/non-iana-canon.js: ICU4X has no languages with more than three letters, see D-09
 test/intl402/Locale/constructor-non-iana-canon.js: ICU4X has no languages with more than three letters, see D-09

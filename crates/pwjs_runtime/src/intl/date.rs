@@ -171,10 +171,7 @@ impl DateTimeFormat {
         let zone = match (zone, zone_name) {
             (Some(zone), _) => zone,
             (None, Some(name)) => parse_zone(vm, &name)?,
-            (None, None) => {
-                let zone = temporal::Temporal::local_now().time_zone();
-                zone.unwrap_or_else(|_| temporal::TimeZone::utc())
-            }
+            (None, None) => crate::temporal::system_zone(),
         };
 
         let texts = ["narrow", "short", "long"];
