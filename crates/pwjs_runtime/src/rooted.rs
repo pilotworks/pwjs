@@ -27,6 +27,10 @@ impl<T: Trace + Copy + 'static> RootedVec<T> {
         self.0.borrow_mut().extend_from_slice(values);
     }
 
+    pub fn truncate(&self, length: usize) {
+        self.0.borrow_mut().truncate(length);
+    }
+
     pub fn len(&self) -> usize {
         self.0.borrow().len()
     }

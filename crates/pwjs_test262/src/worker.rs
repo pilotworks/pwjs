@@ -74,25 +74,18 @@ fn run_test(
 
 /// The globals of the standard that pwjs does not have yet. Remove them from here
 /// once they exist.
-const MISSING_GLOBALS: [&str; 18] = [
+const MISSING_GLOBALS: [&str; 11] = [
     "AggregateError",
     "ArrayBuffer",
-    "BigInt",
     "DataView",
-    "Date",
     "Float64Array",
     "Int32Array",
     "Int8Array",
-    "Iterator",
-    "JSON",
-    "Map",
     "Promise",
     "Proxy",
     "Reflect",
     "RegExp",
-    "Set",
     "Uint8Array",
-    "WeakMap",
 ];
 
 /// Returns the name if a test ended because one of [`MISSING_GLOBALS`] is missing.

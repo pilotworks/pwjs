@@ -5,7 +5,7 @@ use std::fmt::Write;
 use pwjs_gc::Gc;
 use pwjs_syntax::{is_line_terminator, is_whitespace, parse_power_of_two_radix};
 
-use crate::cells::{JsString, Symbol};
+use crate::cells::{JsBigInt, JsString, Symbol};
 use crate::error::{ErrorKind, Throw};
 use crate::object::{Object, is_callable};
 use crate::property::PropertyKey;
@@ -22,6 +22,8 @@ pub(crate) fn to_boolean(value: Value) -> bool {
         n != 0.0 && !n.is_nan()
     } else if let Some(string) = value.downcast::<JsString>() {
         !string.units().is_empty()
+    } else if let Some(bigint) = value.downcast::<JsBigInt>() {
+        bigint.0 != num_bigint::BigInt::ZERO
     } else {
         value.is_cell()
     }
@@ -143,6 +145,16 @@ impl Vm {
             let message = "`Symbol.toPrimitive` returned an object";
             return Err(self.throw(ErrorKind::TypeError, message));
         }
+        self.ordinary_to_primitive(object, hint)
+    }
+
+    /// <https://tc39.es/ecma262/#sec-ordinarytoprimitive>
+    pub(crate) fn ordinary_to_primitive(
+        &mut self,
+        object: Gc<Object>,
+        hint: Hint,
+    ) -> Result<Value, Throw> {
+        let value = Value::from_cell(object);
         let mut methods = [self.names.value_of, self.names.to_string];
         if hint == Hint::String {
             methods.reverse();
@@ -192,6 +204,9 @@ impl Vm {
         } else if value.downcast::<Symbol>().is_some() {
             let message = "cannot convert a symbol to a number";
             Err(self.throw(ErrorKind::TypeError, message))
+        } else if value.downcast::<JsBigInt>().is_some() {
+            let message = "cannot convert a BigInt to a number, except with `Number`";
+            Err(self.throw(ErrorKind::TypeError, message))
         } else {
             let primitive = self.to_primitive(value, Hint::Number)?;
             self.to_number(primitive)
@@ -226,6 +241,8 @@ impl Vm {
         } else if value.downcast::<Symbol>().is_some() {
             let message = "cannot convert a symbol to a string";
             return Err(self.throw(ErrorKind::TypeError, message));
+        } else if let Some(bigint) = value.downcast::<JsBigInt>() {
+            out.extend(bigint.0.to_string().encode_utf16());
         } else if value.is_cell() {
             let primitive = self.to_primitive(value, Hint::String)?;
             return self.append_string(primitive, out);

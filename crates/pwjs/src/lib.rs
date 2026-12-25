@@ -15,7 +15,7 @@
 use std::fmt;
 
 use pwjs_bytecode::{CompileErrorKind, compile_script};
-use pwjs_runtime::{JsString, Object, Symbol, Vm};
+use pwjs_runtime::{JsBigInt, JsString, Object, Symbol, Vm};
 use pwjs_syntax::scope::analyze_scopes;
 use pwjs_syntax::{Arena, ParseErrorKind, Span, parse_script};
 
@@ -109,6 +109,8 @@ pub enum Value {
     Null,
     Bool(bool),
     Number(f64),
+    /// In base 10.
+    BigInt(String),
     /// Lone surrogates are replaced with U+FFFD.
     String(String),
     Symbol {
@@ -133,6 +135,8 @@ impl Value {
             Self::Null
         } else if let Some(string) = value.downcast::<JsString>() {
             Self::String(string.to_string_lossy())
+        } else if let Some(bigint) = value.downcast::<JsBigInt>() {
+            Self::BigInt(bigint.to_decimal())
         } else if let Some(symbol) = value.downcast::<Symbol>() {
             let description = symbol.description();
             Self::Symbol { description }
@@ -154,7 +158,7 @@ impl fmt::Display for Value {
             Self::Null => f.write_str("null"),
             Self::Bool(b) => b.fmt(f),
             Self::Number(n) => f.write_str(&pwjs_runtime::number_to_string(*n)),
-            Self::String(string) => f.write_str(string),
+            Self::BigInt(digits) | Self::String(digits) => f.write_str(digits),
             Self::Symbol { description } => {
                 write!(f, "Symbol({})", description.as_deref().unwrap_or_default())
             }

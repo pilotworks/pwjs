@@ -5,8 +5,9 @@ use std::cmp::Ordering;
 
 use pwjs_bytecode::Op;
 
-use crate::cells::{JsString, Symbol};
-use crate::convert::{Hint, to_boolean};
+use crate::bigints::{Numeric, compare_with_number, string_to_bigint};
+use crate::cells::{JsBigInt, JsString, Symbol};
+use crate::convert::{Hint, f64_to_int32, to_boolean};
 use crate::error::{ErrorKind, Throw};
 use crate::object::Object;
 use crate::value::Value;
@@ -25,7 +26,10 @@ pub(crate) fn strict_equals(a: Value, b: Value) -> bool {
     }
     match (a.downcast::<JsString>(), b.downcast::<JsString>()) {
         (Some(a), Some(b)) => a.units() == b.units(),
-        _ => false,
+        _ => match (a.downcast::<JsBigInt>(), b.downcast::<JsBigInt>()) {
+            (Some(a), Some(b)) => a.0 == b.0,
+            _ => false,
+        },
     }
 }
 
@@ -47,7 +51,7 @@ impl Vm {
     /// Applies any of the binary operators.
     #[cold]
     pub(crate) fn binary(&mut self, op: Op, a: Value, b: Value) -> Result<Value, Throw> {
-        let number = match op {
+        match op {
             Op::Add => return self.add(a, b),
             Op::StrictEq => return Ok(Value::from_bool(strict_equals(a, b))),
             Op::StrictNotEq => return Ok(Value::from_bool(!strict_equals(a, b))),
@@ -73,28 +77,19 @@ impl Vm {
                 let found = self.find_property(object, key).is_some();
                 return Ok(Value::from_bool(found));
             }
-            Op::Shl => self.to_int32(a)?.wrapping_shl(self.to_int32(b)? as u32),
-            Op::Shr => self.to_int32(a)?.wrapping_shr(self.to_int32(b)? as u32),
-            Op::UShr => {
-                let shifted = (self.to_int32(a)? as u32).wrapping_shr(self.to_int32(b)? as u32);
-                return Ok(Value::from_f64(f64::from(shifted)));
-            }
-            Op::BitAnd => self.to_int32(a)? & self.to_int32(b)?,
-            Op::BitOr => self.to_int32(a)? | self.to_int32(b)?,
-            Op::BitXor => self.to_int32(a)? ^ self.to_int32(b)?,
-            _ => {
-                let (a, b) = (self.to_number(a)?, self.to_number(b)?);
-                return Ok(Value::from_f64(match op {
-                    Op::Sub => a - b,
-                    Op::Mul => a * b,
-                    Op::Div => a / b,
-                    Op::Rem => a % b,
-                    Op::Exp => exponentiate(a, b),
-                    _ => unreachable!("{op:?} is not a binary operator"),
-                }));
-            }
-        };
-        Ok(Value::from_i32(number))
+            _ => {}
+        }
+        match (self.to_numeric(a)?, self.to_numeric(b)?) {
+            (Numeric::Number(a), Numeric::Number(b)) => Ok(number_binary(op, a, b)),
+            (Numeric::BigInt(a), Numeric::BigInt(b)) => self.bigint_binary(op, &a.0, &b.0),
+            _ => Err(self.throw_mixed()),
+        }
+    }
+
+    #[cold]
+    fn throw_mixed(&mut self) -> Throw {
+        let message = "cannot mix BigInts and other types, convert them first";
+        self.throw(ErrorKind::TypeError, message)
     }
 
     /// Applies any of the unary operators.
@@ -103,15 +98,20 @@ impl Vm {
         if op == Op::Not {
             return Ok(Value::from_bool(!to_boolean(value)));
         }
-        if op == Op::BitNot {
-            return self.to_int32(value).map(|int| Value::from_i32(!int));
+        if op == Op::ToNumber {
+            return self.to_number(value).map(Value::from_f64);
         }
-        let n = self.to_number(value)?;
+        let n = match self.to_numeric(value)? {
+            Numeric::Number(n) => n,
+            Numeric::BigInt(bigint) if op == Op::ToNumeric => return Ok(Value::from_cell(bigint)),
+            Numeric::BigInt(bigint) => return self.bigint_unary(op, &bigint.0),
+        };
         Ok(Value::from_f64(match op {
             Op::Negate => -n,
             Op::Increment => n + 1.0,
             Op::Decrement => n - 1.0,
-            Op::ToNumber | Op::ToNumeric => n,
+            Op::ToNumeric => n,
+            Op::BitNot => return Ok(Value::from_i32(!f64_to_int32(n))),
             _ => unreachable!("{op:?} is not a unary operator"),
         }))
     }
@@ -128,7 +128,11 @@ impl Vm {
         let a = self.to_primitive(a, Hint::Default)?;
         let b = self.to_primitive(b, Hint::Default)?;
         if a.downcast::<JsString>().is_none() && b.downcast::<JsString>().is_none() {
-            return Ok(Value::from_f64(self.to_number(a)? + self.to_number(b)?));
+            return match (self.to_numeric(a)?, self.to_numeric(b)?) {
+                (Numeric::Number(a), Numeric::Number(b)) => Ok(Value::from_f64(a + b)),
+                (Numeric::BigInt(a), Numeric::BigInt(b)) => self.bigint_binary(Op::Add, &a.0, &b.0),
+                _ => Err(self.throw_mixed()),
+            };
         }
         let mut units = Vec::new();
         self.append_string(a, &mut units)?;
@@ -146,7 +150,8 @@ impl Vm {
         let same_type = (a_string.is_some() && b_string.is_some())
             || (is_object(a) && is_object(b))
             || (a.is_number() && b.is_number())
-            || (a.as_bool().is_some() && b.as_bool().is_some());
+            || (a.as_bool().is_some() && b.as_bool().is_some())
+            || (a.downcast::<JsBigInt>().is_some() && b.downcast::<JsBigInt>().is_some());
         if same_type {
             return Ok(strict_equals(a, b));
         }
@@ -157,6 +162,17 @@ impl Vm {
         }
         if a.downcast::<Symbol>().is_some() || b.downcast::<Symbol>().is_some() {
             return Ok(a == b);
+        }
+        for (bigint, other) in [(a, b), (b, a)] {
+            let Some(bigint) = bigint.downcast::<JsBigInt>() else {
+                continue;
+            };
+            return Ok(if let Some(string) = other.downcast::<JsString>() {
+                string_to_bigint(string.units()).is_some_and(|other| other == bigint.0)
+            } else {
+                let other = self.to_number(other)?;
+                compare_with_number(&bigint.0, other) == Some(Ordering::Equal)
+            });
         }
         // Everything that is left compares as numbers.
         Ok(self.to_number(a)? == self.to_number(b)?)
@@ -172,10 +188,46 @@ impl Vm {
         let b = self.to_primitive(b, Hint::Number)?;
         let ordering = match (a.downcast::<JsString>(), b.downcast::<JsString>()) {
             (Some(a), Some(b)) => Some(a.units().cmp(b.units())),
-            _ => self.to_number(a)?.partial_cmp(&self.to_number(b)?),
+            (Some(a), None) if let Some(b) = b.downcast::<JsBigInt>() => {
+                string_to_bigint(a.units()).map(|a| a.cmp(&b.0))
+            }
+            (None, Some(b)) if let Some(a) = a.downcast::<JsBigInt>() => {
+                string_to_bigint(b.units()).map(|b| a.0.cmp(&b))
+            }
+            _ => match (self.to_numeric(a)?, self.to_numeric(b)?) {
+                (Numeric::Number(a), Numeric::Number(b)) => a.partial_cmp(&b),
+                (Numeric::BigInt(a), Numeric::BigInt(b)) => Some(a.0.cmp(&b.0)),
+                (Numeric::BigInt(a), Numeric::Number(b)) => compare_with_number(&a.0, b),
+                (Numeric::Number(a), Numeric::BigInt(b)) => {
+                    compare_with_number(&b.0, a).map(Ordering::reverse)
+                }
+            },
         };
         Ok(Value::from_bool(ordering.is_some_and(accept)))
     }
+}
+
+/// Applies an arithmetic operator to two numbers.
+fn number_binary(op: Op, a: f64, b: f64) -> Value {
+    let (x, y) = (f64_to_int32(a), f64_to_int32(b));
+    Value::from_i32(match op {
+        Op::Shl => x.wrapping_shl(y as u32),
+        Op::Shr => x.wrapping_shr(y as u32),
+        Op::BitAnd => x & y,
+        Op::BitOr => x | y,
+        Op::BitXor => x ^ y,
+        _ => {
+            return Value::from_f64(match op {
+                Op::UShr => f64::from((x as u32).wrapping_shr(y as u32)),
+                Op::Sub => a - b,
+                Op::Mul => a * b,
+                Op::Div => a / b,
+                Op::Rem => a % b,
+                Op::Exp => exponentiate(a, b),
+                _ => unreachable!("{op:?} is not a binary operator"),
+            });
+        }
+    })
 }
 
 /// <https://tc39.es/ecma262/#sec-numeric-types-number-exponentiate>

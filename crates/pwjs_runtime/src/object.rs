@@ -8,19 +8,21 @@ use pwjs_gc::Gc;
 use pwjs_syntax::ast::FunctionKind;
 use pwjs_syntax::stack;
 
-use crate::cells::{Accessor, Environment, JsString, KeyIterator, Symbol};
+use crate::cells::{Accessor, Environment, JsBigInt, JsString, KeyIterator, Symbol};
 use crate::code::Code;
+use crate::collections::{MapIterator, Table, WeakTable};
 use crate::convert::to_boolean;
 use crate::elements::Elements;
 use crate::error::{ErrorKind, Throw};
 use crate::errors::ErrorData;
-use crate::iterators::{ArrayIterator, StringIterator};
+use crate::iterator_helpers::IteratorHelper;
+use crate::iterators::{ArrayIterator, Iterator, StringIterator};
 use crate::operators::{is_nullish, same_value};
 use crate::property::{Attributes, Descriptor, PropertyKey, Slot};
 use crate::rooted::RootedVec;
 use crate::structure::Structure;
 use crate::value::Value;
-use crate::vm::Vm;
+use crate::vm::{Proto, Vm};
 
 pub struct Object {
     pub(crate) structure: Cell<Gc<Structure>>,
@@ -49,6 +51,18 @@ pub(crate) enum ObjectKind {
     Primitive(Value),
     ArrayIterator(ArrayIterator),
     StringIterator(StringIterator),
+    Map(Table),
+    Set(Table),
+    MapIterator(MapIterator),
+    WeakMap(Gc<WeakTable>),
+    WeakSet(Gc<WeakTable>),
+    /// The time in milliseconds since 1970, or NaN.
+    Date(Cell<f64>),
+    IteratorHelper(Box<IteratorHelper>),
+    /// An iterator that does not inherit from `Iterator.prototype`.
+    WrappedIterator(Iterator),
+    /// The result of `JSON.rawJSON`.
+    RawJson,
     /// The global object. Its properties are in `Vm::globals`.
     Global,
 }
@@ -165,7 +179,11 @@ impl Object {
 
     /// Returns how much memory the properties take up.
     pub(crate) fn storage_bytes(&self) -> usize {
-        self.slots.borrow().len() * size_of::<Value>() + self.elements.borrow().bytes()
+        let own = match &self.kind {
+            ObjectKind::Map(table) | ObjectKind::Set(table) => table.bytes(),
+            _ => 0,
+        };
+        own + self.slots.borrow().len() * size_of::<Value>() + self.elements.borrow().bytes()
     }
 
     pub(crate) fn as_function(&self) -> Option<&Function> {
@@ -576,6 +594,63 @@ impl Vm {
     }
 }
 
+/// The internal methods in the form that works for every kind of object. The ones above are
+/// for objects that are known to be ordinary enough.
+impl Vm {
+    /// <https://tc39.es/ecma262/#table-essential-internal-methods>
+    pub(crate) fn get_own_property(
+        &mut self,
+        object: Gc<Object>,
+        key: PropertyKey,
+    ) -> Result<Option<Slot>, Throw> {
+        Ok(self.own_property(object, key))
+    }
+
+    pub(crate) fn delete_property(
+        &mut self,
+        object: Gc<Object>,
+        key: PropertyKey,
+    ) -> Result<bool, Throw> {
+        Ok(self.delete(object, key))
+    }
+
+    pub(crate) fn get_prototype_of(
+        &mut self,
+        object: Gc<Object>,
+    ) -> Result<Option<Gc<Object>>, Throw> {
+        Ok(object.prototype())
+    }
+
+    /// <https://tc39.es/ecma262/#sec-createdataproperty>
+    pub(crate) fn create_data_property(
+        &mut self,
+        object: Gc<Object>,
+        key: PropertyKey,
+        value: Value,
+    ) -> Result<bool, Throw> {
+        Ok(self.define_own_property(object, key, Descriptor::of_data(value)))
+    }
+
+    /// Returns the keys that `Object.keys` lists.
+    /// <https://tc39.es/ecma262/#sec-enumerableownproperties>
+    pub(crate) fn enumerable_keys(
+        &mut self,
+        object: Gc<Object>,
+    ) -> Result<RootedVec<PropertyKey>, Throw> {
+        let result = RootedVec::new(self);
+        for key in self.own_keys(object) {
+            if key.is_symbol() {
+                continue;
+            }
+            let slot = self.get_own_property(object, key)?;
+            if slot.is_some_and(|slot| slot.attributes.has(Attributes::ENUMERABLE)) {
+                result.push(key);
+            }
+        }
+        Ok(result)
+    }
+}
+
 /// Operations that follow the prototype chain or run JS
 impl Vm {
     /// Finds a property on `object` or its prototype chain.
@@ -727,6 +802,8 @@ impl Vm {
             Some(self.string_prototype)
         } else if value.downcast::<Symbol>().is_some() {
             Some(self.symbol_prototype)
+        } else if value.downcast::<JsBigInt>().is_some() {
+            Some(self.proto(Proto::BigInt))
         } else {
             None
         }
@@ -864,7 +941,17 @@ impl Vm {
         this: Value,
         default: Gc<Object>,
     ) -> Result<Gc<Object>, Throw> {
-        match self.take_new_target(this) {
+        let new_target = self.take_new_target(this);
+        self.prototype_for(new_target, default)
+    }
+
+    /// Like [`Self::instance_prototype`], with the result of [`Self::take_new_target`].
+    pub(crate) fn prototype_for(
+        &mut self,
+        new_target: Option<Gc<Object>>,
+        default: Gc<Object>,
+    ) -> Result<Gc<Object>, Throw> {
+        match new_target {
             Some(new_target) => self.prototype_from(Value::from_cell(new_target), default),
             None => Ok(default),
         }

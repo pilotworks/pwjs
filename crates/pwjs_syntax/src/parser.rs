@@ -2227,10 +2227,17 @@ impl<'a> Parser<'a> {
                     _ => unreachable!("these tokens carry a value"),
                 }
             }
-            T::BigInt => Err(self.unsupported("BigInt")),
+            T::BigInt => Ok(PropertyKey::BigInt(self.parse_bigint()?)),
             T::PrivateIdentifier => Err(self.unexpected(None)),
             _ => Err(self.unexpected(Some("a property name"))),
         }
+    }
+
+    fn parse_bigint(&mut self) -> Result<&'a str> {
+        let TokenValue::BigInt(text) = self.advance()?.value else {
+            unreachable!("BigInt tokens carry their digits");
+        };
+        Ok(self.alloc_name(text))
     }
 
     /// Rejects literals such as `010` and `'\1'` in strict mode.
@@ -2288,7 +2295,7 @@ impl<'a> Parser<'a> {
                 self.lexer.relex_regexp(&self.current)?;
                 return Err(self.unsupported("regular expressions"));
             }
-            T::BigInt => return Err(self.unsupported("BigInt")),
+            T::BigInt => ExprKind::BigInt(self.parse_bigint()?),
             T::TemplateNoSubstitution | T::TemplateHead => self.with_in(Self::parse_template)?,
             T::LBrace => self.with_in(Self::parse_object)?,
             T::LBracket => self.with_in(Self::parse_array)?,

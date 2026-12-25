@@ -454,6 +454,8 @@ pub enum ExprKind<'a> {
     Null,
     Bool(bool),
     Number(f64),
+    /// The text without the `n` and separators.
+    BigInt(&'a str),
     String(&'a [u16]),
     Ident(&'a str),
     /// Kept because parentheses are visible to a few early errors.
@@ -605,6 +607,8 @@ pub enum PropertyKey<'a> {
     Name(&'a str),
     String(&'a [u16]),
     Number(f64),
+    /// The text, as in [`ExprKind::BigInt`].
+    BigInt(&'a str),
     Computed(&'a Expr<'a>),
 }
 

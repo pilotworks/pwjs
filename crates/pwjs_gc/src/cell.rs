@@ -33,6 +33,13 @@ pub unsafe trait Cell: Trace + 'static {
     /// `trace` leaves out on purpose. Runs once marking is complete.
     fn clear_weak(&self, _tracer: &Tracer<'_>) {}
 
+    /// Whether [`Self::trace_ephemerons`] does anything.
+    const HAS_EPHEMERONS: bool = false;
+
+    /// Reports pointers that only count if certain other cells are marked. Runs again
+    /// whenever more cells were marked.
+    fn trace_ephemerons(&self, _tracer: &mut Tracer<'_>) {}
+
     /// How much memory outside the heap belongs to this cell, roughly.
     fn extra_bytes(&self) -> usize {
         0
@@ -46,6 +53,7 @@ pub(crate) const FREE: u8 = u8::MAX;
 pub(crate) struct CellInfo {
     pub trace: unsafe fn(NonNull<Header>, &mut Tracer<'_>),
     pub clear_weak: Option<unsafe fn(NonNull<Header>, &Tracer<'_>)>,
+    pub trace_ephemerons: Option<unsafe fn(NonNull<Header>, &mut Tracer<'_>)>,
     pub extra_bytes: unsafe fn(NonNull<Header>) -> usize,
     pub drop: unsafe fn(NonNull<Header>),
 }
@@ -75,6 +83,16 @@ impl<T: Cell> GcBox<T> {
                 unsafe { cell.cast::<Self>().as_ref() }
                     .value
                     .clear_weak(tracer);
+            })
+        } else {
+            None
+        },
+        trace_ephemerons: if T::HAS_EPHEMERONS {
+            Some(|cell, tracer| {
+                // SAFETY: as above.
+                unsafe { cell.cast::<Self>().as_ref() }
+                    .value
+                    .trace_ephemerons(tracer);
             })
         } else {
             None

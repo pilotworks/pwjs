@@ -9,6 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+chrono.workspace = true
+iana-time-zone.workspace = true
+num-bigint.workspace = true
 pwjs_bytecode.workspace = true
 pwjs_gc.workspace = true
 pwjs_syntax.workspace = true

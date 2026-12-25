@@ -118,6 +118,8 @@ fn every_kind_of_object_survives() {
         var proto = Object.create({ inherited: { v: 6 } });
         var named = { ['computed' + 1]: () => 1 };
         let lexical = { v: 7 };
+        var map = new Map([[{ k: 1 }, { v: 1 }]]), set = new Set([['s']]), big = 2n ** 80n;
+        var entries = map.entries(), lazy = [{ v: 2 }].values().map(o => o.v);
         class Base { m() { return { v: 8 } } }
         class Class extends Base {
             ['f' + 1] = { v: 9 };
@@ -130,8 +132,32 @@ fn every_kind_of_object_survives() {
     let check = "
         '' + args[0].v + args[1].v + bound({ v: 3 }) + getter.x + wrapped + frozen[0].v
            + sparse[1e6].v + proto.inherited.v + named.computed1.name + lexical.v + typeof host
-           + new Class().f1.v + new Class().r";
-    assert_eq!(eval(&mut runtime, check), "1263text456computed17function98");
+           + new Class().f1.v + new Class().r
+           + [...map.keys()][0].k + entries.next().value[1].v + [...set][0][0] + lazy.next().value
+           + big";
+    assert_eq!(
+        eval(&mut runtime, check),
+        "1263text456computed17function9811s21208925819614629174706176"
+    );
+}
+
+#[test]
+fn weak_collections_let_go_of_their_entries() {
+    let mut runtime = Runtime::new();
+    let source = "
+        var map = new WeakMap(), keep = {}, chain = {};
+        // The first key leads to the second one, which is only reachable that way.
+        (function () { var next = {}; map.set(chain, next); map.set(next, { v: 'end' }) })();
+        map.set(keep, { v: 'kept' });
+        (function () { for (var i = 0; i < 1000; i++) map.set({}, new Array(1000).fill(i)) })();
+        // A value that leads to its own key does not keep it alive.
+        (function () { for (var i = 0; i < 1000; i++) { let k = {}; map.set(k, [k, new Array(1000).fill(i)]) } })()";
+    runtime.set_gc_stress(None);
+    eval(&mut runtime, source);
+    runtime.collect_garbage();
+    assert!(runtime.heap_bytes() < 2_000_000, "{}", runtime.heap_bytes());
+    let check = "map.get(keep).v + map.get(map.get(chain)).v";
+    assert_eq!(eval(&mut runtime, check), "keptend");
 }
 
 #[test]

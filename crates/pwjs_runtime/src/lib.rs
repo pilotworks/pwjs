@@ -6,18 +6,23 @@
 )]
 
 mod arrays;
+mod bigints;
 mod builtins;
 mod cells;
 mod classes;
 mod code;
+mod collections;
 mod convert;
+mod dates;
 mod elements;
 mod error;
 mod errors;
 mod gc;
 mod globals;
 mod interpreter;
+mod iterator_helpers;
 mod iterators;
+mod json;
 mod math;
 mod number_format;
 mod numbers;
@@ -33,7 +38,7 @@ mod uri;
 pub mod value;
 mod vm;
 
-pub use cells::{JsString, Symbol};
+pub use cells::{JsBigInt, JsString, Symbol};
 pub use convert::number_to_string;
 pub use error::{Error, ErrorKind, Throw};
 pub use object::Object;

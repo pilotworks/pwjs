@@ -9,7 +9,7 @@ use crate::value::Value;
 use crate::vm::Vm;
 
 /// 2^53 - 1
-const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+pub(crate) const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 impl Vm {
     /// `Number` must exist already.

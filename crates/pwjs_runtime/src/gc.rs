@@ -3,8 +3,9 @@
 
 use pwjs_gc::{Cell, Gc, Trace, Tracer};
 
-use crate::cells::{Accessor, Environment, JsString, KeyIterator, Symbol};
+use crate::cells::{Accessor, Environment, JsBigInt, JsString, KeyIterator, Symbol};
 use crate::code::Code;
+use crate::collections::WeakTable;
 use crate::elements::Elements;
 use crate::error::Pending;
 use crate::globals::Globals;
@@ -80,6 +81,7 @@ impl Vm {
             array_values,
             string_iterator_prototype,
             native_new_target,
+            protos,
             pending: exception,
             random_state: _,
             top_frame: _,
@@ -109,6 +111,7 @@ impl Vm {
             }
             array_class.trace(tracer);
             native_new_target.trace(tracer);
+            protos[..].trace(tracer);
             joining.trace(tracer);
             for object in [
                 global_object,
@@ -205,6 +208,16 @@ unsafe impl Trace for Symbol {
     }
 }
 
+// SAFETY: a number holds nothing.
+unsafe impl Trace for JsBigInt {
+    fn trace(&self, _: &mut Tracer<'_>) {}
+}
+
+// SAFETY: `trace_ephemerons` reports the values, and `clear_weak` drops the keys.
+unsafe impl Trace for WeakTable {
+    fn trace(&self, _: &mut Tracer<'_>) {}
+}
+
 // SAFETY: reports both functions.
 unsafe impl Trace for Accessor {
     fn trace(&self, tracer: &mut Tracer<'_>) {
@@ -258,6 +271,8 @@ unsafe impl Trace for Object {
         match &self.kind {
             ObjectKind::Ordinary
             | ObjectKind::Array(_)
+            | ObjectKind::Date(_)
+            | ObjectKind::RawJson
             | ObjectKind::Global
             // These come from the engine or the host API, which gives them no
             // way to hold on to values.
@@ -281,6 +296,11 @@ unsafe impl Trace for Object {
             ObjectKind::Primitive(value) => value.trace(tracer),
             ObjectKind::ArrayIterator(iterator) => iterator.object.get().trace(tracer),
             ObjectKind::StringIterator(iterator) => iterator.string.trace(tracer),
+            ObjectKind::Map(table) | ObjectKind::Set(table) => table.trace(tracer),
+            ObjectKind::MapIterator(iterator) => iterator.object.get().trace(tracer),
+            ObjectKind::WeakMap(table) | ObjectKind::WeakSet(table) => table.trace(tracer),
+            ObjectKind::IteratorHelper(helper) => helper.trace(tracer),
+            ObjectKind::WrappedIterator(iterator) => iterator.trace(tracer),
             ObjectKind::Error(data) => {
                 for entry in data.trace.borrow().iter() {
                     entry.code.trace(tracer);

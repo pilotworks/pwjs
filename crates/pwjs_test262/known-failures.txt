@@ -2,10 +2,6 @@
 # --update` adds new failures as `unclassified` and removes tests that pass by now.
 #
 # A test that fails in one mode only has `(strict)` or `(sloppy)` after its path.
-test/built-ins/Boolean/prototype/valueOf/S15.6.4.3_A2_T3.js: needs Date, M4
-test/built-ins/Function/prototype/bind/15.3.4.5-2-7.js: needs JSON, M4
-test/built-ins/Object/create/15.2.3.5-4-297.js: needs Date, M4
-test/built-ins/Object/defineProperty/15.2.3.6-4-591.js: needs Date, M4
 test/built-ins/Object/getOwnPropertyNames/15.2.3.4-4-1.js: needs JSON, M4
 test/built-ins/Object/seal/seal-bigint64array.js: needs typed arrays, M6
 test/built-ins/Object/seal/seal-biguint64array.js: needs typed arrays, M6
@@ -14,11 +10,9 @@ test/built-ins/Object/seal/seal-int16array.js: needs typed arrays, M6
 test/built-ins/Object/seal/seal-uint16array.js: needs typed arrays, M6
 test/built-ins/Object/seal/seal-uint32array.js: needs typed arrays, M6
 test/built-ins/Object/seal/seal-uint8clampedarray.js: needs typed arrays, M6
-test/built-ins/Object/seal/seal-weakset.js: needs WeakSet, M4
 test/built-ins/Symbol/prototype/description/this-val-non-symbol.js: needs Proxy, M6
 test/language/expressions/class/elements/private-getter-is-not-a-own-property.js: needs `__lookupGetter__` and `__lookupSetter__`, M4
 test/language/expressions/class/elements/private-setter-is-not-a-own-property.js: needs `__lookupGetter__` and `__lookupSetter__`, M4
-test/language/expressions/property-accessors/S11.2.1_A4_T1.js: needs Date, M4
 test/language/expressions/typeof/built-in-ordinary-objects-no-call.js: needs Reflect, M6
 test/language/identifier-resolution/assign-to-global-undefined.js: finds out that the variable does not exist only after evaluating the value
 test/language/statements/class/elements/private-getter-is-not-a-own-property.js: needs `__lookupGetter__` and `__lookupSetter__`, M4

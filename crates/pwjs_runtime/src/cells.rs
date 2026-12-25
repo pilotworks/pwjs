@@ -2,9 +2,11 @@
 
 use std::cell::Cell as StdCell;
 
+use num_bigint::BigInt;
 use pwjs_gc::{Cell, Gc, Tracer};
 
 use crate::code::Code;
+use crate::collections::WeakTable;
 use crate::object::Object;
 use crate::property::PropertyKey;
 use crate::structure::Structure;
@@ -61,6 +63,16 @@ impl Symbol {
         }
         text.push(u16::from(b')'));
         text
+    }
+}
+
+/// <https://tc39.es/ecma262/#sec-ecmascript-language-types-bigint-type>
+pub struct JsBigInt(pub(crate) BigInt);
+
+impl JsBigInt {
+    /// Returns the number in base 10.
+    pub fn to_decimal(&self) -> String {
+        self.0.to_string()
     }
 }
 
@@ -161,4 +173,25 @@ cells! {
         }
     }
     Symbol = 7 {}
+    JsBigInt = 8 {
+        fn extra_bytes(&self) -> usize {
+            self.0.bits() as usize / 8
+        }
+    }
+    WeakTable = 9 {
+        const HAS_WEAK: bool = true;
+        const HAS_EPHEMERONS: bool = true;
+
+        fn clear_weak(&self, tracer: &Tracer<'_>) {
+            self.clear_dead(tracer);
+        }
+
+        fn trace_ephemerons(&self, tracer: &mut Tracer<'_>) {
+            self.trace_values(tracer);
+        }
+
+        fn extra_bytes(&self) -> usize {
+            self.bytes()
+        }
+    }
 }

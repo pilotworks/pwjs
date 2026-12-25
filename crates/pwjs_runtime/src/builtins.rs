@@ -4,6 +4,7 @@
 use pwjs_gc::Gc;
 
 use crate::arrays::{ARRAY_METHODS, array_constructor, array_is_array, array_of};
+use crate::bigints::Numeric;
 use crate::cells::{Accessor, JsString, Symbol};
 use crate::convert::to_boolean;
 use crate::error::{ErrorKind, Throw};
@@ -199,6 +200,11 @@ impl Vm {
         self.install_number_functions();
         self.install_math();
         self.install_uri_functions();
+        self.install_bigint();
+        self.install_collections();
+        self.install_date();
+        self.install_iterator_helpers();
+        self.install_json();
     }
 
     pub(crate) fn new_native(&mut self, function: NativeFunction) -> Gc<Object> {
@@ -585,12 +591,12 @@ fn object_freeze(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     restrict(vm, arg(args, 0), true)
 }
 
-/// <https://tc39.es/ecma262/#sec-setintegritylevel>
 /// Makes all properties of an object read-only, which is new and ordinary.
 pub(crate) fn freeze(vm: &mut Vm, object: Gc<Object>) {
     restrict(vm, Value::from_cell(object), true).expect("ordinary objects can be frozen");
 }
 
+/// <https://tc39.es/ecma262/#sec-setintegritylevel>
 fn restrict(vm: &mut Vm, target: Value, freeze: bool) -> Result {
     let Some(object) = target.downcast::<Object>() else {
         return Ok(target);
@@ -716,7 +722,16 @@ pub(crate) fn object_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result 
             | ObjectKind::Ordinary
             | ObjectKind::ArrayIterator(_)
             | ObjectKind::StringIterator(_)
+            | ObjectKind::Map(_)
+            | ObjectKind::Set(_)
+            | ObjectKind::MapIterator(_)
+            | ObjectKind::WeakMap(_)
+            | ObjectKind::WeakSet(_)
+            | ObjectKind::IteratorHelper(_)
+            | ObjectKind::WrappedIterator(_)
+            | ObjectKind::RawJson
             | ObjectKind::Global => "Object",
+            ObjectKind::Date(_) => "Date",
         }
     };
     Ok(vm.new_string_from(&format!("[object {tag}]")))
@@ -847,7 +862,10 @@ fn primitive_result(
 fn number_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let new_target = vm.take_new_target(this);
     let number = match args.first() {
-        Some(value) => vm.to_number(*value)?,
+        Some(value) => match vm.to_numeric(*value)? {
+            Numeric::Number(number) => number,
+            Numeric::BigInt(bigint) => crate::bigints::to_f64(&bigint.0),
+        },
         None => 0.0,
     };
     primitive_result(vm, this, new_target, Value::from_f64(number))

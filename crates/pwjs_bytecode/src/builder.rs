@@ -147,6 +147,11 @@ impl Builder {
         })
     }
 
+    pub fn bigint(&mut self, text: &str) -> u32 {
+        self.constants.push(Constant::BigInt(text.into()));
+        self.constants.len() as u32 - 1
+    }
+
     pub fn string(&mut self, value: &[u16]) -> u32 {
         if let Some(&index) = self.strings.get(value) {
             return index;

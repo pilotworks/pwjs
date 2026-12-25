@@ -33,7 +33,7 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | Template literals, tagged templates | M4 | 🟡 | test262 passes, apart from tests that need later features |
 | Classes, `super`, private members, static blocks | M4 | 🟡 | test262 passes, apart from tests that need later features. Private members cannot be added to a non-extensible object, which is still a [proposal](https://github.com/tc39/proposal-nonextensible-applies-to-private) but in test262 |
 | `for...of`, the iterator protocol | M4 | 🟡 | test262 passes, apart from tests that need later features |
-| BigInt | M4 | ⬜ | |
+| BigInt | M4 | 🟡 | test262 passes, apart from tests that need later features |
 | `with`, direct `eval` | M4 | ⬜ | forces scopes onto the heap |
 | Annex B | M4 | ⬜ | needed for old web code; the lexer does not accept HTML-like comments yet (`<!--`, `-->`), and functions declared in a block are not visible outside it |
 | Generators | M5 | ⬜ | |
@@ -51,12 +51,12 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | `Symbol` | M4 | 🟡 | complete, but nothing uses the symbols for RegExp and async iteration yet |
 | `String` | M4 | 🟡 | the methods that create regular expressions need M6. `localeCompare` uses a simple order of its own, as there is no `Intl` |
 | `Number`, `Math` | M4 | 🟡 | complete. `toLocaleString` always uses the English format |
-| `JSON` | M4 | ⬜ | |
-| `Date` | M4 | ⬜ | needs the operating system's time zone data |
-| `Map`, `Set`, `WeakMap`, `WeakSet` | M4 | ⬜ | iterate correctly while being modified |
-| `Object.groupBy`, `Map.groupBy` | M4 | ⬜ | |
-| Iterator helpers | M4 | ⬜ | ES2025 |
-| `Set` operations | M4 | ⬜ | ES2025 |
+| `JSON` | M4 | 🟡 | complete, with `rawJSON` and the source text for revivers; test262 passes, apart from tests that need later features |
+| `Date` | M4 | 🟡 | complete. The locale methods always use the English format, and `toString` shows the IANA name of the time zone |
+| `Map`, `Set`, `WeakMap`, `WeakSet` | M4 | 🟡 | complete, with `getOrInsert`; test262 passes, apart from tests that need later features |
+| `Object.groupBy`, `Map.groupBy` | M4 | ✅ | |
+| Iterator helpers | M4 | 🟡 | complete, with `Iterator.concat`; test262 passes, apart from tests that need later features |
+| `Set` operations | M4 | 🟡 | complete; test262 passes, apart from tests that need later features |
 | `Promise` | M5 | ⬜ | including `withResolvers`, `try` |
 | `RegExp` | M6 | ⬜ | `v` flag, named groups, lookbehind |
 | `RegExp.escape`, pattern modifiers | M6 | ⬜ | ES2025 |
@@ -131,5 +131,6 @@ Each update adds a row, including the commit of the test262 suite because the nu
 | 2026-12-25 | M4: destructuring, spread, symbols, iterators | `3bdf15a6` | 103,970 | 26,274 (25.3%) | 161 | 7,800 | 69,735 |
 | 2026-12-25 | M4: classes | `3bdf15a6` | 103,970 | 33,930 (32.6%) | 179 | 5,235 | 64,626 |
 | 2026-12-25 | M4: templates, methods of String, Number and Array | `3bdf15a6` | 103,970 | 36,940 (35.5%) | 45 | 5,203 | 61,782 |
+| 2026-12-25 | M4: BigInt, collections, JSON, Date, iterator helpers | `3bdf15a6` | 103,970 | 41,619 (40.0%) | 33 | 5,125 | 57,193 |
 
 Report the pass rate over all tests, skipped ones included, so that skipping tests does not improve the number.

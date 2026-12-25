@@ -303,6 +303,7 @@ fn fmt_unchained(expr: &Expr<'_>, f: &mut Formatter<'_>) -> fmt::Result {
             let text = format!("{value:?}");
             f.write_str(text.strip_suffix(".0").unwrap_or(&text))
         }
+        ExprKind::BigInt(text) => write!(f, "{text}n"),
         ExprKind::String(value) => fmt_string(value, f),
         ExprKind::Ident(name) => f.write_str(name),
         ExprKind::Paren(inner) => inner.fmt(f),
@@ -451,6 +452,7 @@ impl Display for PropertyKey<'_> {
             Self::Name(name) => f.write_str(name),
             Self::String(value) => fmt_string(value, f),
             Self::Number(value) => write!(f, "{value}"),
+            Self::BigInt(text) => write!(f, "{text}n"),
             Self::Computed(key) => write!(f, "[{key}]"),
         }
     }

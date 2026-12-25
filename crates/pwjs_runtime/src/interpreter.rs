@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use pwjs_bytecode::{Handler, Op};
 use pwjs_gc::Gc;
 
-use crate::cells::{Accessor, Environment, JsString, Symbol};
+use crate::cells::{Accessor, Environment, JsBigInt, JsString, Symbol};
 use crate::code::Code;
 use crate::convert::{number_to_string, to_boolean};
 use crate::error::{ErrorKind, Pending, Throw};
@@ -834,6 +834,8 @@ impl Vm {
             names.function
         } else if value.downcast::<Symbol>().is_some() {
             names.symbol
+        } else if value.downcast::<JsBigInt>().is_some() {
+            names.bigint
         } else {
             names.object
         }
@@ -1079,6 +1081,8 @@ pub(crate) fn describe(value: Value) -> String {
         }
     } else if let Some(symbol) = value.downcast::<Symbol>() {
         String::from_utf16_lossy(&symbol.descriptive_string())
+    } else if let Some(bigint) = value.downcast::<JsBigInt>() {
+        format!("{}n", bigint.0)
     } else if value.is_cell() {
         "a string".to_owned()
     } else if let Some(n) = value.as_f64() {

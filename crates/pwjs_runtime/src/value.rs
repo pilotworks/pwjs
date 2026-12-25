@@ -114,6 +114,11 @@ impl Value {
         self.as_cell()?.downcast()
     }
 
+    /// Hashes the bits, so that equal values have the same hash.
+    pub(crate) fn hash_bits(self, state: &mut impl std::hash::Hasher) {
+        state.write_u64(self.0);
+    }
+
     pub const fn is_undefined(self) -> bool {
         self.0 == Self::UNDEFINED.0
     }

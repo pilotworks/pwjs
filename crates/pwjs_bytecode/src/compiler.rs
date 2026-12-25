@@ -1277,6 +1277,7 @@ impl<'a, 't> Compiler<'a, 't> {
                 self.builder.emit(Op::LoadConst, &[dst, units]);
             }
             PropertyKey::Number(value) => self.number(*value, dst),
+            PropertyKey::BigInt(text) => self.bigint_key(text, dst),
             PropertyKey::Computed(expr) => {
                 self.expr(expr, dst)?;
                 self.builder
@@ -1879,6 +1880,7 @@ impl<'a, 't> Compiler<'a, 't> {
             ExprKind::Bool(true) => self.builder.emit(Op::LoadTrue, &[dst]),
             ExprKind::Bool(false) => self.builder.emit(Op::LoadFalse, &[dst]),
             ExprKind::Number(value) => self.number(value, dst),
+            ExprKind::BigInt(text) => self.bigint(text, dst),
             ExprKind::String(value) => {
                 let value = self.builder.string(value);
                 self.builder.emit(Op::LoadConst, &[dst, value]);
@@ -2054,6 +2056,16 @@ impl<'a, 't> Compiler<'a, 't> {
             let value = self.builder.number(value);
             self.builder.emit(Op::LoadConst, &[dst, value]);
         }
+    }
+
+    fn bigint(&mut self, text: &str, dst: Reg) {
+        let constant = self.builder.bigint(text);
+        self.builder.emit(Op::LoadConst, &[dst, constant]);
+    }
+
+    fn bigint_key(&mut self, text: &str, dst: Reg) {
+        self.bigint(text, dst);
+        self.builder.emit(Op::ToPropertyKey, &[dst, dst]);
     }
 
     fn unary(&mut self, op: UnaryOp, operand: &Expr<'a>, span: Span, dst: Reg) -> Result<()> {
@@ -2509,12 +2521,13 @@ impl<'a, 't> Compiler<'a, 't> {
         let constant = match property.key {
             PropertyKey::Name(name) => Some(self.builder.name(name)),
             PropertyKey::String(units) => Some(self.builder.string(units)),
-            PropertyKey::Number(_) | PropertyKey::Computed(_) => None,
+            PropertyKey::Number(_) | PropertyKey::BigInt(_) | PropertyKey::Computed(_) => None,
         };
         let by_name = property.kind == PropertyKind::Value && constant.is_some();
         let key = if by_name { 0 } else { self.builder.alloc() };
         match property.key {
             PropertyKey::Number(value) => self.number(value, key),
+            PropertyKey::BigInt(text) => self.bigint_key(text, key),
             PropertyKey::Computed(expr) => {
                 self.expr(expr, key)?;
                 self.builder
@@ -2876,6 +2889,7 @@ impl<'a, 't> Compiler<'a, 't> {
                 ExprKind::Null
                 | ExprKind::Bool(_)
                 | ExprKind::Number(_)
+                | ExprKind::BigInt(_)
                 | ExprKind::String(_)
                 | ExprKind::Ident(_)
                 | ExprKind::This
@@ -3192,7 +3206,7 @@ fn known_name(key: &PropertyKey<'_>) -> Option<String> {
     match key {
         PropertyKey::Name(name) => Some((*name).to_owned()),
         PropertyKey::String(units) => Some(String::from_utf16_lossy(units)),
-        PropertyKey::Number(_) | PropertyKey::Computed(_) => None,
+        PropertyKey::Number(_) | PropertyKey::BigInt(_) | PropertyKey::Computed(_) => None,
     }
 }
 

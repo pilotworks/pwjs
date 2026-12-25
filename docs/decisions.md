@@ -16,6 +16,8 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 | D-10 | Unicode data for identifiers: `unicode-id-start` | Proposed |
 | D-11 | Arena for the AST: `bumpalo` | Proposed |
 | D-12 | Unicode normalization: `unicode-normalization` | Accepted |
+| D-13 | Big integers: `num-bigint` | Accepted |
+| D-14 | Time zones: `chrono` and `iana-time-zone` | Accepted |
 
 ## D-01: Write it in Rust
 
@@ -83,3 +85,14 @@ JS RegExp has lookaround and backreferences and works on UTF-16, so the `regex` 
 
 **Why:** `String.prototype.normalize` and `localeCompare` need the decomposition tables of Unicode, which Rust's standard library does not have.
 **Cost:** one more dependency in `pwjs_runtime`, and the Unicode version follows the crate version.
+
+## D-13: Big integers
+
+**Why:** fast multiplication, division and conversion of large numbers take a lot of code that has nothing to do with JS, and `num-bigint` already works like two's complement for the bitwise operators.
+**Cost:** a result is always a new allocation, also for small numbers.
+**Revisit when:** BigInt shows up in a profile. Small ones could then be stored in the cell.
+
+## D-14: Time zones
+
+**Why:** local time depends on the time zone database of the operating system. `chrono` reads it on all platforms without `unsafe` on our side, and `iana-time-zone` gives the name for `Date.prototype.toString`.
+**Cost:** only the offsets come from `chrono`. The calendar is our own, since JS dates cover a wider range.

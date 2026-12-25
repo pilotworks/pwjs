@@ -9,6 +9,8 @@ use pwjs_gc::Gc;
 use pwjs_syntax::ast::FunctionKind;
 use pwjs_syntax::is_line_terminator;
 
+use crate::bigints::parse_literal;
+use crate::cells::JsBigInt;
 use crate::object::Object;
 use crate::property::PropertyKey;
 use crate::value::Value;
@@ -152,6 +154,9 @@ impl Vm {
         let constants = block.constants.into_iter().zip(&keys);
         let constants = constants.map(|(constant, key)| match (constant, key) {
             (Constant::Number(n), _) => Value::from_f64(n),
+            (Constant::BigInt(text), _) => {
+                Value::from_cell(self.alloc(JsBigInt(parse_literal(&text))))
+            }
             (_, Some(PropertyKey::String(string))) => Value::from_cell(*string),
             (Constant::String(units), _) => self.new_string(units),
         });

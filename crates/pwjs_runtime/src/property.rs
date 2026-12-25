@@ -105,6 +105,17 @@ pub(crate) struct Descriptor {
 }
 
 impl Descriptor {
+    /// Describes what assignment creates.
+    pub fn of_data(value: Value) -> Self {
+        Self {
+            value: Some(value),
+            writable: Some(true),
+            enumerable: Some(true),
+            configurable: Some(true),
+            ..Self::default()
+        }
+    }
+
     pub fn is_accessor(&self) -> bool {
         self.get.is_some() || self.set.is_some()
     }
@@ -152,6 +163,7 @@ names! {
     prototype = "prototype",
     return_ = "return",
     set = "set",
+    to_json = "toJSON",
     to_string = "toString",
     value = "value",
     value_of = "valueOf",
@@ -159,6 +171,25 @@ names! {
 }
 
 impl Vm {
+    /// Creates a private name, which is not visible to scripts.
+    pub(crate) fn new_private_name(&mut self, description: &str) -> PropertyKey {
+        let units: Vec<u16> = description.encode_utf16().collect();
+        let description = Some(self.alloc(JsString::new(units)));
+        PropertyKey::Symbol(self.alloc(Symbol {
+            description,
+            is_registered: false,
+            is_private: true,
+        }))
+    }
+
+    /// Returns the key for an integer, which may be too large for an array index.
+    pub(crate) fn index_key(&mut self, index: u64) -> PropertyKey {
+        match u32::try_from(index) {
+            Ok(index) if index != u32::MAX => PropertyKey::Index(index),
+            _ => self.key_from_str(&index.to_string()),
+        }
+    }
+
     /// Returns the unique key for these characters.
     pub(crate) fn key(&mut self, units: &[u16]) -> PropertyKey {
         if let Some(index) = parse_index(units) {

@@ -10,7 +10,7 @@ use crate::elements::Elements;
 use crate::error::ErrorKind;
 use crate::object::{Object, ObjectKind, is_callable};
 use crate::operators::{is_nullish, same_value, strict_equals};
-use crate::property::{Attributes, Descriptor, PropertyKey};
+use crate::property::{Attributes, PropertyKey};
 use crate::rooted::RootedVec;
 use crate::value::Value;
 use crate::vm::Vm;
@@ -57,10 +57,7 @@ pub(crate) const ARRAY_METHODS: [(&str, u32, Builtin); 35] = [
 ];
 
 fn key_at(vm: &mut Vm, index: u64) -> PropertyKey {
-    match u32::try_from(index) {
-        Ok(index) if index != u32::MAX => PropertyKey::Index(index),
-        _ => vm.key_from_str(&index.to_string()),
-    }
+    vm.index_key(index)
 }
 
 fn number(n: u64) -> Value {
@@ -178,14 +175,7 @@ impl Vm {
         key: PropertyKey,
         value: Value,
     ) -> Result<()> {
-        let descriptor = Descriptor {
-            value: Some(value),
-            writable: Some(true),
-            enumerable: Some(true),
-            configurable: Some(true),
-            ..Descriptor::default()
-        };
-        if self.define_own_property(object, key, descriptor) {
+        if self.create_data_property(object, key, value)? {
             return Ok(());
         }
         let message = format!("cannot define `{}`", key.to_string_lossy());

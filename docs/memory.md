@@ -15,8 +15,9 @@ The first version is a stop-the-world mark-sweep:
 
 1. Collect the roots.
 2. Mark with an explicit worklist, not recursion, so that a long linked list does not overflow the stack.
-3. Clear weak pointers: unused property names, and transitions to unused structures. `WeakMap`, `WeakRef` and `FinalizationRegistry` will be handled here too.
-4. Sweep all blocks, and give empty ones back.
+3. Mark the values in weak collections whose keys are marked, and what they lead to, until nothing changes.
+4. Clear weak pointers: unused property names, transitions to unused structures, and entries of weak collections. `WeakRef` and `FinalizationRegistry` will be handled here too.
+5. Sweep all blocks, and give empty ones back.
 
 The GC runs only in `Vm::alloc`, once as much was allocated as survived the last cycle, but at least 8 MB, or when the host asks for it between scripts.
 

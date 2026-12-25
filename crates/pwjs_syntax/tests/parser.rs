@@ -889,7 +889,6 @@ fn syntax_for_later_milestones_is_reported_as_unsupported() {
         ("with (a) b", "with"),
         ("/a/g", "regular expressions"),
         ("a = /=/", "regular expressions"),
-        ("1n", "BigInt"),
         ("function* f() {}", "generators"),
         ("async function f() {}", "async functions"),
         ("async a => b", "async functions"),

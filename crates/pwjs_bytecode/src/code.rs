@@ -70,6 +70,8 @@ pub enum CodeKind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Constant {
     Number(f64),
+    /// The digits, with a prefix such as `0x` unless they are decimal.
+    BigInt(Box<str>),
     String(Box<[u16]>),
 }
 
@@ -339,6 +341,7 @@ impl Display for Constant {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Number(value) => write!(f, "{value:?}"),
+            Self::BigInt(text) => write!(f, "{text}n"),
             Self::String(value) => write!(f, "{:?}", String::from_utf16_lossy(value)),
         }
     }

@@ -62,6 +62,8 @@ pub struct Vm {
     /// The original `Array.prototype.values`, which `arguments` objects use too.
     pub(crate) array_values: Value,
     pub(crate) string_iterator_prototype: Gc<Object>,
+    /// See [`Self::proto`].
+    pub(crate) protos: [Gc<Object>; Proto::COUNT],
     /// The prototypes for `ErrorKind::CLASSES`.
     pub(crate) error_prototypes: [Gc<Object>; 7],
     /// The frame of the innermost JS function that is running.
@@ -74,6 +76,25 @@ pub struct Vm {
     pub(crate) pending: Option<Pending>,
 }
 
+/// The prototypes that only the code of the builtins uses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Proto {
+    BigInt,
+    Date,
+    IteratorHelper,
+    Map,
+    MapIterator,
+    Set,
+    SetIterator,
+    WeakMap,
+    WeakSet,
+    WrappedIterator,
+}
+
+impl Proto {
+    const COUNT: usize = Self::WrappedIterator as usize + 1;
+}
+
 /// The results of `typeof`.
 pub(crate) struct TypeNames {
     pub undefined: Value,
@@ -83,10 +104,11 @@ pub(crate) struct TypeNames {
     pub string: Value,
     pub function: Value,
     pub symbol: Value,
+    pub bigint: Value,
 }
 
 impl TypeNames {
-    pub fn all(&self) -> [Value; 7] {
+    pub fn all(&self) -> [Value; 8] {
         [
             self.undefined,
             self.object,
@@ -95,6 +117,7 @@ impl TypeNames {
             self.string,
             self.function,
             self.symbol,
+            self.bigint,
         ]
     }
 }
@@ -125,6 +148,7 @@ impl Vm {
             string: name("string"),
             function: name("function"),
             symbol: name("symbol"),
+            bigint: name("bigint"),
         };
         let names = Names::new(|text| PropertyKey::String(atom(text)));
         let empty = Value::from_cell(atom(""));
@@ -159,6 +183,7 @@ impl Vm {
         let boolean_prototype = object(ObjectKind::Primitive(Value::FALSE));
         let symbol_prototype = object(ObjectKind::Ordinary);
         let global_object = object(ObjectKind::Global);
+        let protos = [(); Proto::COUNT].map(|()| object(ObjectKind::Ordinary));
         let iterator_prototype = object(ObjectKind::Ordinary);
         // All others inherit from the first one.
         let error_prototype = object(ObjectKind::Ordinary);
@@ -207,6 +232,7 @@ impl Vm {
             array_iterator_next: Value::UNDEFINED,
             array_values: Value::UNDEFINED,
             string_iterator_prototype,
+            protos,
             error_prototypes,
             top_frame: None,
             native_new_target: None,
@@ -219,6 +245,10 @@ impl Vm {
         let stress = std::env::var("PWJS_GC_STRESS").ok();
         vm.set_gc_stress(stress.and_then(|interval| interval.parse().ok()));
         vm
+    }
+
+    pub(crate) fn proto(&self, proto: Proto) -> Gc<Object> {
+        self.protos[proto as usize]
     }
 
     /// Collects garbage before every `interval`th allocation, or only when needed

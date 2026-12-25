@@ -89,15 +89,26 @@ impl Vm {
         {
             return self.step_array(state);
         }
+        match self.step_result(iterator)? {
+            Some(result) => self.get(result, self.names.value).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Like [`Self::step`], but returns whether there was a value without reading it.
+    pub(crate) fn skip_step(&mut self, iterator: Iterator) -> Result<bool> {
+        Ok(self.step_result(iterator)?.is_some())
+    }
+
+    /// <https://tc39.es/ecma262/#sec-iteratorstep>
+    fn step_result(&mut self, iterator: Iterator) -> Result<Option<Gc<Object>>> {
         let result = self.call(iterator.next, iterator.object, &[])?;
         let Some(object) = result.downcast::<Object>() else {
             let message = format!("{} is not an iterator result", describe(result));
             return Err(self.throw(ErrorKind::TypeError, message));
         };
-        if to_boolean(self.get(object, self.names.done)?) {
-            return Ok(None);
-        }
-        self.get(object, self.names.value).map(Some)
+        let is_done = to_boolean(self.get(object, self.names.done)?);
+        Ok((!is_done).then_some(object))
     }
 
     /// Tells an iterator that nothing needs its other values.
@@ -136,11 +147,7 @@ impl Vm {
             let Err(Throw) = visit(self, value) else {
                 continue;
             };
-            if let Some(Pending::Exception(exception, position)) = self.pending {
-                self.pending = None;
-                self.abandon_iterator(iterator.object)?;
-                self.pending = Some(Pending::Exception(exception, position));
-            }
+            self.close_after_throw(iterator.object)?;
             return Err(Throw);
         }
         Ok(())
@@ -211,7 +218,7 @@ impl Vm {
     }
 
     /// <https://tc39.es/ecma262/#sec-createiterresultobject>
-    fn iterator_result(&mut self, value: Option<Value>) -> Value {
+    pub(crate) fn iterator_result(&mut self, value: Option<Value>) -> Value {
         let result = self.new_object(Some(self.object_prototype));
         let done = Value::from_bool(value.is_none());
         let value = value.unwrap_or(Value::UNDEFINED);

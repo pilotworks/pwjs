@@ -32,6 +32,7 @@ struct FreeCell {
 static FREE_INFO: CellInfo = CellInfo {
     trace: |_, _| unreachable!("a free cell was traced"),
     clear_weak: None,
+    trace_ephemerons: None,
     extra_bytes: |_| 0,
     drop: |_| unreachable!("a free cell was dropped"),
 };
@@ -198,9 +199,10 @@ impl Heap {
             heap: self,
             pending: Vec::new(),
             weak: Vec::new(),
+            ephemerons: Vec::new(),
         };
         trace_roots(&mut tracer);
-        tracer.trace_pending();
+        tracer.trace_all();
         clear_weak(&tracer);
         for (cell, clear) in &tracer.weak {
             // SAFETY: the cell is marked, and the function comes from its header.
@@ -299,6 +301,7 @@ unsafe fn cell_at(block: NonNull<BlockHeader>, cell_size: usize, index: usize) -
 }
 
 type ClearWeak = unsafe fn(NonNull<Header>, &Tracer<'_>);
+type TraceEphemerons = unsafe fn(NonNull<Header>, &mut Tracer<'_>);
 
 /// Marks the cells that are in use.
 pub struct Tracer<'h> {
@@ -307,6 +310,7 @@ pub struct Tracer<'h> {
     /// recursion, as cells can form long chains.
     pending: Vec<NonNull<Header>>,
     weak: Vec<(NonNull<Header>, ClearWeak)>,
+    ephemerons: Vec<(NonNull<Header>, TraceEphemerons)>,
 }
 
 impl Tracer<'_> {
@@ -323,6 +327,9 @@ impl Tracer<'_> {
         if let Some(clear) = header.info.clear_weak {
             self.weak.push((cell.0, clear));
         }
+        if let Some(trace) = header.info.trace_ephemerons {
+            self.ephemerons.push((cell.0, trace));
+        }
     }
 
     /// Marks the cell that `word` points to or into, if any.
@@ -332,7 +339,8 @@ impl Tracer<'_> {
         }
     }
 
-    /// Whether the cell stays alive. Only valid once marking is complete.
+    /// Whether the cell stays alive. Before marking is complete, `false` only means that
+    /// nothing led to it yet.
     pub fn is_marked(&self, cell: AnyGc) -> bool {
         // SAFETY: nothing is freed before the weak pointers are cleared.
         unsafe { cell.0.as_ref() }.is_marked.get()
@@ -342,6 +350,23 @@ impl Tracer<'_> {
         while let Some(cell) = self.pending.pop() {
             // SAFETY: the cell is alive, and the function comes from its header.
             unsafe { (cell.as_ref().info.trace)(cell, self) };
+        }
+    }
+
+    /// Marks everything there is to mark. An ephemeron can lead to a cell that completes
+    /// another one, so this goes on until nothing changes.
+    fn trace_all(&mut self) {
+        self.trace_pending();
+        loop {
+            for index in 0..self.ephemerons.len() {
+                let (cell, trace) = self.ephemerons[index];
+                // SAFETY: the cell is marked, and the function comes from its header.
+                unsafe { trace(cell, self) };
+            }
+            if self.pending.is_empty() {
+                return;
+            }
+            self.trace_pending();
         }
     }
 }
