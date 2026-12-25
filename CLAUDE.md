@@ -2,7 +2,7 @@
 
 pwjs is a JavaScript engine written in Rust, modeled on the architecture of JavaScriptCore.
 
-**Status: M2 is done. Scripts run with objects, arrays and basic builtins, but without exceptions or GC.** Next is M3. Update this line at each new milestone.
+**Status: M3 is in progress. Scripts run with objects, arrays, basic builtins and GC, but without exceptions.** Update this line at each new milestone.
 
 ## Read before changing things
 
@@ -23,7 +23,7 @@ cargo run -p pwjs_cli -- --dump-ast script.js
 cargo run -p pwjs_cli -- --dump-bytecode script.js
 ```
 
-After changing `unsafe` code, also run ASan as described in `docs/testing.md`.
+After changing the runtime, also run the tests with `PWJS_GC_STRESS=1`, in debug and release. After changing `unsafe` code, also run ASan as described in `docs/testing.md`.
 
 From M3 there is also `cargo run -p pwjs_test262 --release -- <path or filter>`.
 
@@ -34,7 +34,7 @@ Breaking any of these is a bug, even if the tests still pass:
 1. **JS-to-JS calls do not recurse in Rust.** The interpreter pushes a new frame onto the VM stack.
 2. **The interpreter and the JIT share one frame layout.** Changing the layout changes every tier.
 3. **Every write of a `Value` or `Gc<T>` into a heap object goes through the write barrier**, even while the barrier is empty.
-4. **Do not keep a `Value` or `Gc<T>` in a `Vec`, `Box` or `HashMap`** outside the GC heap, unless the container is registered as a root. The GC cannot see them.
+4. **Do not keep a `Value` or `Gc<T>` in a `Vec`, `Box` or `HashMap`** outside the GC heap, unless the container is registered as a root. The GC cannot see them. Use `RootedVec`.
 5. **Never create a `&mut` to an object in the GC heap.** Use `Cell` or `UnsafeCell`.
 6. **The bit patterns of `Value` appear only in the `value` module and `pwjs_jit`.** Everything else uses the API.
 7. **JS errors are `Result<_, Throw>`, not `panic!`.** Panics are only for engine bugs.

@@ -11,7 +11,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use pwjs_gc::Gc;
+use pwjs_gc::{Gc, Trace, Tracer};
 
 use crate::object::Object;
 use crate::property::{Attributes, PropertyKey};
@@ -92,6 +92,35 @@ impl Structure {
             let entries = table.entries.iter().flatten();
             entries.map(|(key, _)| *key).collect()
         })
+    }
+
+    /// Traces everything but the transitions. A structure keeps those before it
+    /// alive, not those after it, or no combination of properties would ever be
+    /// forgotten.
+    pub fn trace_strong(&self, tracer: &mut Tracer<'_>) {
+        self.prototype.trace(tracer);
+        if let Some((parent, key, _)) = &self.parent {
+            parent.trace(tracer);
+            key.trace(tracer);
+        }
+        if let Some(table) = &*self.table.borrow() {
+            for (key, _) in table.entries.iter().flatten() {
+                key.trace(tracer);
+            }
+        }
+    }
+
+    pub fn clear_transitions(&self, tracer: &Tracer<'_>) {
+        let mut transitions = self.transitions.borrow_mut();
+        // The next structure holds the key, so both go together.
+        transitions.retain(|_, next| tracer.is_marked((*next).into()));
+    }
+
+    pub fn table_bytes(&self) -> usize {
+        let table = self.table.borrow();
+        let count = table.as_ref().map_or(0, |table| table.entries.len());
+        // An entry, and a slot of the hash map with room to spare.
+        count * (size_of::<Option<(PropertyKey, Attributes)>>() + 48)
     }
 
     pub fn has_no_properties(&self) -> bool {

@@ -2,13 +2,11 @@
 
 The GC is the part that conflicts most with Rust's ownership model. This document explains how pwjs deals with that, and the rules the compiler does not check for us.
 
-Until M3 nothing is collected: cells live as long as the runtime. The rules below apply from the start all the same.
-
 ## Heap
 
-- Small cells live in 16 KiB blocks aligned to their size, one size class per block. Masking off the low bits of any address gives the start of its block.
-- The block header holds the mark bits and allocation bits.
-- Large objects are allocated separately and recorded in a lookup table.
+- Cells live in 16 KiB blocks aligned to their size, one size class per block. Masking off the low bits of any address gives the start of its block.
+- Each cell starts with a header: its type, its kind and the mark bit. A special kind marks cells that are not in use, which form a free list for each size class.
+- Contents of variable size, such as the elements of an array, are in Rust collections that the cell owns. That is why no cell is larger than 1 KiB. The heap counts this memory too when it decides whether to collect.
 - Objects never move.
 
 ## GC cycle
@@ -17,18 +15,19 @@ The first version is a stop-the-world mark-sweep:
 
 1. Collect the roots.
 2. Mark with an explicit worklist, not recursion, so that a long linked list does not overflow the stack.
-3. Process `WeakMap` as ephemerons until nothing changes, then `WeakRef`, ICs and `FinalizationRegistry`.
-4. Sweep lazily, one block at a time as allocation needs it.
+3. Clear weak pointers: unused property names, and transitions to unused structures. `WeakMap`, `WeakRef` and `FinalizationRegistry` will be handled here too.
+4. Sweep all blocks, and give empty ones back.
 
-The GC runs only at allocation points or when the host asks for it.
+The GC runs only in `Vm::alloc`, once as much was allocated as survived the last cycle, but at least 8 MB, or when the host asks for it between scripts.
 
 ## Roots
 
 | Source | How it is scanned |
 |---|---|
-| VM stack | precisely, frame by frame |
+| VM stack | every word up to the top. Whatever is not a value cannot look like the address of a cell |
 | Native stack and CPU registers | conservatively |
-| The host's `Root<T>`, and `RootedVec` | precisely, through a registration list |
+| `RootedVec`, later the host's `Root<T>` | precisely, through a registration list |
+| The value that is being allocated | precisely, as its contents may already be in a `Vec` or `Box` |
 | Globals, intern table, microtask queue | precisely |
 
 **Conservative scanning:** spill the CPU registers to the stack, then look at every word. If a word points into a heap block and lands on an allocated cell, that cell is kept alive. Pointers into the middle of a cell are rounded down to its start, because the compiler may keep only an interior pointer.
@@ -51,9 +50,23 @@ args.push(cx.new_object()?);
 args.push(cx.new_object()?);
 ```
 
-`RootedVec` exists already, so code written before the GC follows this rule too.
+`RootedVec<T>` works for property keys and other types with pointers too. Where that does not fit and no JS can run, `Vm::without_gc` holds off collections.
 
 Boxed closures and iterators that hold a `Value` on the heap have the same problem.
+
+### The second hazard
+
+A reference into memory that a cell *owns* does not keep the cell alive:
+
+```rust
+let string: Gc<JsString> = ...;
+let units: &[u16] = string.units(); // Points into a `Box`, not into the cell.
+cx.new_object()?;                   // May free `string`, if nothing uses it below.
+read(units);                        // WRONG: use after free.
+string.keep_alive();                // RIGHT, with this line at the end.
+```
+
+The borrow checker accepts this, since `string` is still in scope, but the compiler may have dropped the pointer by then. Copy the contents before allocating, or end with `keep_alive`. References to fields inside the cell are fine, as they point into the cell.
 
 ## `Gc<T>`
 
@@ -85,10 +98,10 @@ Generations will use *sticky mark bits*: an object that survives a collection ke
 
 ## Checking tools
 
-- **GC stress**: run the GC at every allocation. Catches missing roots.
+- **GC stress**: `PWJS_GC_STRESS=1` runs the GC before every allocation, in any build. Catches missing roots.
 - **Poisoning**: debug builds overwrite freed cells so that a use-after-free shows up early.
-- **Heap verifier**: after marking, check that live objects do not point to freed cells.
-- **ASan**: `detect_stack_use_after_return` must be off, because fake stacks break the scan. The stack scanning function also has to be excluded.
+- **Check while marking**: finding a pointer to a freed cell panics, in all builds.
+- **ASan**: `detect_stack_use_after_return` must be off, because fake stacks break the scan. The scan itself reads memory in assembly, which ASan does not check.
 - **Miri**: for the crates without unsafe code and for the isolated unit tests of Value. Conservative stack scanning and the JIT cannot run under Miri.
 
 Conservative stack scanning is outside what Rust's memory model guarantees. The code that reads the stack must be isolated in one small function, use assembly to capture registers, and be tested in release builds on each architecture.

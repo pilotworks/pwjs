@@ -25,7 +25,7 @@ const MAX_NATIVE_DEPTH: u32 = if cfg!(debug_assertions) { 40 } else { 400 };
 pub struct Object {
     pub(crate) structure: Cell<Gc<Structure>>,
     /// The values of the properties that the structure describes.
-    slots: RefCell<Vec<Value>>,
+    pub(crate) slots: RefCell<Vec<Value>>,
     pub(crate) elements: RefCell<Elements>,
     pub(crate) is_extensible: Cell<bool>,
     /// The structure of objects that have this one as their prototype.
@@ -83,7 +83,7 @@ impl MappedArguments {
 pub(crate) struct BoundFunction {
     pub target: Gc<Object>,
     pub this: Value,
-    pub args: RootedVec,
+    pub args: Box<[Value]>,
     pub name: Value,
     pub length: Value,
 }
@@ -123,6 +123,11 @@ impl Object {
             is_incomplete: Cell::new(is_function),
             kind,
         }
+    }
+
+    /// Returns how much memory the properties take up.
+    pub(crate) fn storage_bytes(&self) -> usize {
+        self.slots.borrow().len() * size_of::<Value>() + self.elements.borrow().bytes()
     }
 
     pub(crate) fn as_function(&self) -> Option<&Function> {
@@ -318,7 +323,10 @@ impl Vm {
                 _ => {}
             }
             let slot = Slot { value, attributes };
-            object.elements.borrow_mut().set(index, slot);
+            let mut elements = object.elements.borrow_mut();
+            let before = elements.bytes();
+            elements.set(index, slot);
+            self.heap.add_bytes(elements.bytes().saturating_sub(before));
             return;
         }
         if matches!(object.kind, ObjectKind::Global) {
@@ -331,6 +339,7 @@ impl Vm {
             let next = self.extend_structure(structure, key, attributes);
             object.structure.set(next);
             object.slots.borrow_mut().push(value);
+            self.heap.add_bytes(size_of::<Value>());
             return;
         };
         if attributes != old_attributes {
@@ -445,10 +454,11 @@ impl Vm {
     }
 
     /// <https://tc39.es/ecma262/#sec-ordinaryownpropertykeys>
-    pub(crate) fn own_keys(&mut self, object: Gc<Object>) -> Vec<PropertyKey> {
+    pub(crate) fn own_keys(&mut self, object: Gc<Object>) -> RootedVec<PropertyKey> {
         if object.is_incomplete.get() {
             self.complete_function(object);
         }
+        let list = RootedVec::new(self);
         let mut keys = Vec::new();
         let mut indices = object.elements.borrow().indices();
         let mut has_length = object.is_array();
@@ -476,7 +486,8 @@ impl Vm {
         } else {
             keys.extend(object.structure.get().keys());
         }
-        keys
+        list.extend(&keys);
+        list
     }
 
     /// Returns `false` if that is not allowed.
@@ -683,7 +694,7 @@ impl Vm {
         let Some(object) = callee.downcast::<Object>() else {
             return Err(self.throw_not_callable(callee));
         };
-        self.nested(|vm| match &object.kind {
+        let result = self.nested(|vm| match &object.kind {
             ObjectKind::Function(_) => vm.execute(object, this, args, false),
             ObjectKind::Native(native) => (native.call)(vm, this, args),
             ObjectKind::Bound(bound) => {
@@ -691,7 +702,10 @@ impl Vm {
                 vm.call(Value::from_cell(bound.target), bound.this, &all.values())
             }
             _ => Err(vm.throw_not_callable(callee)),
-        })
+        });
+        // The closure of a native function is in memory that the object owns.
+        object.keep_alive();
+        result
     }
 
     /// Calls any value as a constructor.
@@ -700,7 +714,7 @@ impl Vm {
         let Some(object) = object.filter(|object| object.is_constructor()) else {
             return Err(self.throw_not_constructor(callee));
         };
-        self.nested(|vm| match &object.kind {
+        let result = self.nested(|vm| match &object.kind {
             ObjectKind::Function(_) => {
                 let this = vm.new_instance(object)?;
                 vm.execute(object, this, args, true)
@@ -711,12 +725,14 @@ impl Vm {
                 vm.construct(Value::from_cell(bound.target), &all.values())
             }
             _ => unreachable!("nothing else is a constructor"),
-        })
+        });
+        object.keep_alive();
+        result
     }
 
     fn bound_args(&mut self, bound: &BoundFunction, args: &[Value]) -> RootedVec {
         let all = RootedVec::new(self);
-        all.extend(&bound.args.values());
+        all.extend(&bound.args);
         all.extend(args);
         all
     }
@@ -732,7 +748,8 @@ impl Vm {
     /// Lists the keys for a `for...in` over `value`.
     /// <https://tc39.es/ecma262/#sec-enumerate-object-properties>
     pub(crate) fn key_iterator(&mut self, value: Value) -> Result<Value, Throw> {
-        let mut keys = Vec::new();
+        // Keeps the object form of a primitive alive as well.
+        let keys = RootedVec::new(self);
         if !value.is_undefined() && !value.is_null() {
             let mut seen = HashSet::new();
             let mut current = Some(self.to_object(value)?);
@@ -751,6 +768,7 @@ impl Vm {
             }
         }
         let next = Cell::new(0);
+        let keys = keys.values().to_vec();
         Ok(Value::from_cell(self.alloc(KeyIterator { keys, next })))
     }
 

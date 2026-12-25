@@ -242,21 +242,16 @@ fn object_create(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
 /// <https://tc39.es/ecma262/#sec-objectdefineproperties>
 fn define_properties(vm: &mut Vm, object: Gc<Object>, properties: Value) -> Result<()> {
     let properties = vm.to_object(properties)?;
-    // Reads all descriptors before defining anything. They stay reachable
-    // through this list, as `Descriptor` itself is not visible to the GC.
-    let list = RootedVec::new(vm);
-    let mut keys = Vec::new();
+    // Reads all descriptors before defining anything.
+    let descriptors = RootedVec::new(vm);
     for key in vm.own_keys(properties) {
         if is_enumerable(vm, properties, key) {
             let value = vm.get(properties, key)?;
             let descriptor = vm.to_descriptor(value)?;
-            for value in [descriptor.value, descriptor.get, descriptor.set] {
-                list.push(value.unwrap_or(Value::UNDEFINED));
-            }
-            keys.push((key, descriptor));
+            descriptors.push((key, descriptor));
         }
     }
-    for (key, descriptor) in keys {
+    for (key, descriptor) in descriptors {
         define_or_throw(vm, object, key, descriptor)?;
     }
     Ok(())
@@ -379,7 +374,7 @@ fn object_get_own_property_names(vm: &mut Vm, _: Value, args: &[Value]) -> Resul
     for key in vm.own_keys(object) {
         names.push(vm.key_to_value(key));
     }
-    Ok(Value::from_cell(vm.array_from(names)))
+    Ok(Value::from_cell(vm.array_from(&names)))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -410,9 +405,9 @@ fn list_properties(vm: &mut Vm, args: &[Value], listing: Listing) -> Result {
         let entry = RootedVec::new(vm);
         entry.push(vm.key_to_value(key));
         entry.push(value);
-        list.push(Value::from_cell(vm.array_from(entry)));
+        list.push(Value::from_cell(vm.array_from(&entry)));
     }
-    Ok(Value::from_cell(vm.array_from(list)))
+    Ok(Value::from_cell(vm.array_from(&list)))
 }
 
 fn object_keys(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
@@ -621,8 +616,6 @@ fn function_bind(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
         return Err(vm.throw_not_callable(this));
     };
     let bound = args.get(1..).unwrap_or(&[]);
-    let list = RootedVec::new(vm);
-    list.extend(bound);
 
     let mut length = 0.0;
     if vm.own_property(target, vm.names.length).is_some() {
@@ -640,7 +633,7 @@ fn function_bind(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let bound = ObjectKind::Bound(BoundFunction {
         target,
         this: arg(args, 0),
-        args: list,
+        args: bound.into(),
         name: vm.new_string(name),
         length: Value::from_f64(length),
     });

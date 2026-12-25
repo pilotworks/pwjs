@@ -47,6 +47,12 @@ impl Globals {
         })
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = (PropertyKey, &Global)> {
+        self.indices
+            .iter()
+            .map(|(key, index)| (*key, self.get(*index)))
+    }
+
     pub fn get(&self, index: u32) -> &Global {
         &self.globals[index as usize]
     }

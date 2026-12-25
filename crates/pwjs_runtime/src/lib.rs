@@ -12,6 +12,7 @@ mod code;
 mod convert;
 mod elements;
 mod error;
+mod gc;
 mod globals;
 mod interpreter;
 mod object;

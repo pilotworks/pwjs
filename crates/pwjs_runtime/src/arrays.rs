@@ -73,7 +73,7 @@ impl Vm {
         self.alloc(array)
     }
 
-    pub(crate) fn array_from(&mut self, values: RootedVec) -> Gc<Object> {
+    pub(crate) fn array_from(&mut self, values: &RootedVec) -> Gc<Object> {
         let array = self.new_array(values.len() as u32);
         *array.elements.borrow_mut() = Elements::Dense(values.values().to_vec());
         array
@@ -205,7 +205,7 @@ pub(crate) fn array_is_array(_: &mut Vm, _: Value, args: &[Value]) -> Result {
 pub(crate) fn array_of(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     let values = RootedVec::new(vm);
     values.extend(args);
-    Ok(Value::from_cell(vm.array_from(values)))
+    Ok(Value::from_cell(vm.array_from(&values)))
 }
 
 // Access from the ends
@@ -421,7 +421,7 @@ fn sort(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
             None => {}
         }
     }
-    let order = sorted_order(vm, values, compare)?;
+    let order = sorted_order(vm, &values, compare)?;
     let mut index = 0;
     for position in order {
         vm.put(object, index, Some(values.get(position)))?;
@@ -440,7 +440,7 @@ fn sort(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
 /// Returns the positions of `values` in sorted order. This is a stable merge
 /// sort, since the one in the standard library cannot stop when `compare`
 /// throws.
-fn sorted_order(vm: &mut Vm, values: RootedVec, compare: Value) -> Result<Vec<usize>> {
+fn sorted_order(vm: &mut Vm, values: &RootedVec, compare: Value) -> Result<Vec<usize>> {
     let by_string = compare.is_undefined();
     let strings = RootedVec::new(vm);
     if by_string {
@@ -457,9 +457,8 @@ fn sorted_order(vm: &mut Vm, values: RootedVec, compare: Value) -> Result<Vec<us
             let (a, b) = (a.expect("a string"), b.expect("a string"));
             return Ok(a.units() > b.units());
         }
-        let args = RootedVec::new(vm);
-        args.extend(&[values.get(a), values.get(b)]);
-        let result = vm.call(compare, Value::UNDEFINED, &args.values())?;
+        let args = [values.get(a), values.get(b)];
+        let result = vm.call(compare, Value::UNDEFINED, &args)?;
         Ok(vm.to_number(result)? > 0.0)
     };
 

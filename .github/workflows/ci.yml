@@ -28,3 +28,10 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo build --workspace --locked
       - run: cargo test --workspace --all-features --locked
+      # Both builds, as the compiler keeps pointers in different places.
+      - name: Test with a collection at every allocation
+        run: |
+          cargo test -p pwjs --locked
+          cargo test -p pwjs --locked --release
+        env:
+          PWJS_GC_STRESS: 1

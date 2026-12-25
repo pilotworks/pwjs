@@ -7,7 +7,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 | M0 | Project scaffold | In progress: waiting for the first CI run |
 | M1 | Core language | Done |
 | M2 | Objects and prototypes | Done |
-| M3 | GC, exceptions, test262 | Not started |
+| M3 | GC, exceptions, test262 | In progress: GC done |
 | M4 | ES2015+ and core builtins | Not started |
 | M5 | Generators, Promises, async | Not started |
 | M6 | Modules, RegExp, Proxy, TypedArray | Not started |
@@ -55,7 +55,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 - The whole test suite passes with GC stress, in both debug and release.
 - A loop that allocates continuously keeps memory stable.
 - test262 runs in CI and detects regressions.
-- D-04 is confirmed or replaced.
+- D-04 is confirmed or replaced. (Confirmed on ARM64.)
 
 ## M4: ES2015+ and core builtins
 

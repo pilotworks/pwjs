@@ -50,6 +50,24 @@ impl Runtime {
         self.vm.run_script(code, source).map(Value::from_engine)
     }
 
+    /// Frees all objects that scripts can no longer reach. The runtime also does
+    /// this by itself when scripts create enough new ones.
+    pub fn collect_garbage(&mut self) {
+        self.vm.collect_garbage();
+    }
+
+    /// Returns roughly how many bytes objects take up, garbage included.
+    pub fn heap_bytes(&self) -> usize {
+        self.vm.heap_bytes()
+    }
+
+    /// Collects garbage before every `interval`th allocation. This is for testing
+    /// the engine, and very slow. Setting the environment variable
+    /// `PWJS_GC_STRESS` to a number does the same for all runtimes.
+    pub fn set_gc_stress(&mut self, interval: Option<u32>) {
+        self.vm.set_gc_stress(interval);
+    }
+
     /// Defines a global function that converts its arguments to strings, joins them
     /// with spaces, and passes the result to `print`.
     pub fn define_print(&mut self, name: &str, print: impl Fn(&str) + 'static) {

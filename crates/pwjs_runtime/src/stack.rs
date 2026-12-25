@@ -16,7 +16,7 @@
 
 use std::ptr::NonNull;
 
-use pwjs_gc::Gc;
+use pwjs_gc::{Gc, Tracer};
 
 use crate::code::Code;
 use crate::object::Object;
@@ -132,6 +132,24 @@ impl Stack {
             first.copy_from_nonoverlapping(NonNull::from(extra).cast(), extra.len());
         }
         Some(frame)
+    }
+}
+
+impl Stack {
+    /// Traces all frames below `top`.
+    ///
+    /// Registers hold values, and the headers either values or numbers that do
+    /// not look like the address of a cell. So there is no need to tell them
+    /// apart.
+    pub fn trace(&self, top: NonNull<u64>, tracer: &mut Tracer<'_>) {
+        let mut word = self.bottom();
+        while word < top {
+            // SAFETY: `top` is in the stack or right after it.
+            unsafe {
+                tracer.mark_word(word.read() as usize);
+                word = word.add(1);
+            }
+        }
     }
 }
 

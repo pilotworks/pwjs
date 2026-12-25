@@ -2,12 +2,11 @@
 
 use std::cell::Cell as StdCell;
 
-use pwjs_gc::{Cell, Gc};
+use pwjs_gc::{Cell, Gc, Tracer};
 
 use crate::code::Code;
 use crate::object::Object;
 use crate::property::PropertyKey;
-use crate::rooted::ValueList;
 use crate::structure::Structure;
 use crate::value::Value;
 
@@ -55,7 +54,7 @@ pub(crate) struct KeyIterator {
 /// The captured variables of one scope.
 pub(crate) struct Environment {
     pub parent: Option<Gc<Environment>>,
-    slots: Box<[StdCell<Value>]>,
+    pub(crate) slots: Box<[StdCell<Value>]>,
 }
 
 impl Environment {
@@ -84,24 +83,55 @@ impl Environment {
 }
 
 macro_rules! cells {
-    ($($type:ty = $kind:literal,)*) => {
+    ($($type:ty = $kind:literal { $($extra:tt)* })*) => {
         $(
             // SAFETY: all cell types are in this list, each with a kind of its
             // own.
             unsafe impl Cell for $type {
                 const KIND: u8 = $kind;
+
+                $($extra)*
             }
         )*
     };
 }
 
 cells! {
-    JsString = 0,
-    Object = 1,
-    Accessor = 2,
-    Environment = 3,
-    Code = 4,
-    Structure = 5,
-    ValueList = 6,
-    KeyIterator = 7,
+    JsString = 0 {
+        fn extra_bytes(&self) -> usize {
+            size_of_val(&*self.units)
+        }
+    }
+    Object = 1 {
+        fn extra_bytes(&self) -> usize {
+            self.storage_bytes()
+        }
+    }
+    Accessor = 2 {}
+    Environment = 3 {
+        fn extra_bytes(&self) -> usize {
+            size_of_val(&*self.slots)
+        }
+    }
+    Code = 4 {
+        fn extra_bytes(&self) -> usize {
+            size_of_val(&*self.words)
+        }
+    }
+    Structure = 5 {
+        const HAS_WEAK: bool = true;
+
+        fn clear_weak(&self, tracer: &Tracer<'_>) {
+            self.clear_transitions(tracer);
+        }
+
+        fn extra_bytes(&self) -> usize {
+            self.table_bytes()
+        }
+    }
+    KeyIterator = 6 {
+        fn extra_bytes(&self) -> usize {
+            size_of_val(&*self.keys)
+        }
+    }
 }

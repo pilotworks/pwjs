@@ -7,7 +7,7 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 | D-01 | Write it in Rust | Accepted |
 | D-02 | Register bytecode | Proposed |
 | D-03 | JSC-style NaN-boxing | Proposed |
-| D-04 | Non-moving GC with conservative native stack scanning | Proposed |
+| D-04 | Non-moving GC with conservative native stack scanning | Accepted |
 | D-05 | `loop`/`match` dispatch on stable | Proposed |
 | D-06 | Three execution tiers | Proposed |
 | D-07 | Code generation library for the JIT | Open |
@@ -37,7 +37,8 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 **Why:** builtins read naturally, and object addresses are stable for the JIT.
 **Alternative:** handles and scopes, which are precise and fit Rust better, but every native function would have to carry a scope.
 **Cost:** fragmentation, some garbage kept alive, and reliance on behavior outside the guarantees of Rust's memory model.
-**Revisit when:** GC stress shows that scanning is unreliable in release builds. This should be settled before M3 ends, because every builtin after that depends on it.
+**Evidence:** all tests of the runtime pass with a collection before every allocation, in debug and release builds, and so do thousands of random programs that were compared with Node. Leaving out the native stack or the rooted lists on purpose makes tests fail right away, so the checks do find such bugs. This was on ARM64 only. The x86-64 version has yet to run, which CI on Linux will do.
+**Revisit when:** a new compiler version or platform fails under GC stress.
 
 ## D-05: `loop`/`match` dispatch on stable
 

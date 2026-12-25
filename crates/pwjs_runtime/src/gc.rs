@@ -1,0 +1,238 @@
+//! What the garbage collector needs to know about the runtime: the roots, and the
+//! pointers in each type of cell.
+
+use pwjs_gc::{Cell, Gc, Trace, Tracer};
+
+use crate::cells::{Accessor, Environment, JsString, KeyIterator};
+use crate::code::Code;
+use crate::elements::Elements;
+use crate::globals::Globals;
+use crate::object::{Object, ObjectKind};
+use crate::property::{Descriptor, PropertyKey, Slot};
+use crate::structure::Structure;
+use crate::value::Value;
+use crate::vm::Vm;
+
+impl Vm {
+    /// Moves `value` to the heap. This is the only place where a collection
+    /// starts by itself.
+    #[inline]
+    pub(crate) fn alloc<T: Cell>(&mut self, value: T) -> Gc<T> {
+        if self.heap.should_collect() && self.gc_pauses == 0 && self.stack_base.is_some() {
+            self.collect(&value);
+        }
+        // SAFETY: the documentation of `Vm` passes the condition about dropping
+        // it on. `collect` finds all cells that this crate still uses, as long
+        // as it follows the rules in `docs/memory.md`.
+        unsafe { self.heap.alloc(value) }
+    }
+
+    /// Frees all objects that scripts can no longer reach. Must not be called
+    /// from a host function.
+    pub fn collect_garbage(&mut self) {
+        assert!(self.stack_base.is_none(), "a script is running");
+        self.collect(&Value::UNDEFINED);
+    }
+
+    /// Runs `f` without collections, for code that keeps cells where the GC does
+    /// not see them.
+    pub(crate) fn without_gc<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.gc_pauses += 1;
+        let result = f(self);
+        self.gc_pauses -= 1;
+        result
+    }
+
+    /// `pending` is a value on its way to the heap.
+    #[cold]
+    #[inline(never)]
+    fn collect(&mut self, pending: &dyn Trace) {
+        // Without `..`, so that new fields are not forgotten.
+        let Self {
+            heap,
+            stack,
+            stack_top,
+            stack_base,
+            native_depth: _,
+            gc_pauses: _,
+            root_lists,
+            globals,
+            type_names,
+            atoms,
+            names,
+            null_structure,
+            global_object,
+            object_prototype,
+            function_prototype,
+            array_prototype,
+            throw_type_error,
+            joining,
+            number_prototype,
+            string_prototype,
+            boolean_prototype,
+            error: _,
+        } = self;
+        let trace_roots = |tracer: &mut Tracer<'_>| {
+            pending.trace(tracer);
+            if let Some(base) = stack_base {
+                tracer.mark_native_stack(*base);
+            }
+            stack.trace(*stack_top, tracer);
+            root_lists.trace(tracer);
+            globals.trace(tracer);
+            type_names.all().trace(tracer);
+            names.all().trace(tracer);
+            null_structure.trace(tracer);
+            throw_type_error.trace(tracer);
+            joining.trace(tracer);
+            for object in [
+                global_object,
+                object_prototype,
+                function_prototype,
+                array_prototype,
+                number_prototype,
+                string_prototype,
+                boolean_prototype,
+            ] {
+                object.trace(tracer);
+            }
+        };
+        let clear_weak = |tracer: &Tracer<'_>| {
+            // Without this, every property name ever used would stay.
+            atoms.retain(|_, string| tracer.is_marked((*string).into()));
+        };
+        // SAFETY: these are all roots, together with what native code holds on
+        // the stack.
+        unsafe { heap.collect(trace_roots, clear_weak) };
+    }
+}
+
+// SAFETY: reports the cell, if this is one.
+unsafe impl Trace for Value {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        if let Some(cell) = self.as_cell() {
+            tracer.mark(cell);
+        }
+    }
+}
+
+// SAFETY: an index holds nothing.
+unsafe impl Trace for PropertyKey {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        if let Self::String(string) = self {
+            string.trace(tracer);
+        }
+    }
+}
+
+// SAFETY: the attributes hold nothing.
+unsafe impl Trace for Slot {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.value.trace(tracer);
+    }
+}
+
+// SAFETY: the other fields are flags.
+unsafe impl Trace for Descriptor {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        [self.value, self.get, self.set].trace(tracer);
+    }
+}
+
+// SAFETY: reports all elements.
+unsafe impl Trace for Elements {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        match self {
+            Self::Dense(values) => values.trace(tracer),
+            Self::Sparse(slots) => slots.values().for_each(|slot| slot.trace(tracer)),
+        }
+    }
+}
+
+// SAFETY: reports the names and everything stored under them.
+unsafe impl Trace for Globals {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        for (key, global) in self.iter() {
+            key.trace(tracer);
+            global.lexical.map(|lexical| lexical.value).trace(tracer);
+            global.property.trace(tracer);
+        }
+    }
+}
+
+// SAFETY: a string only refers to its property key.
+unsafe impl Trace for JsString {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.key.get().trace(tracer);
+    }
+}
+
+// SAFETY: reports both functions.
+unsafe impl Trace for Accessor {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        [self.get, self.set].trace(tracer);
+    }
+}
+
+// SAFETY: reports all keys and objects.
+unsafe impl Trace for KeyIterator {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.keys.trace(tracer);
+    }
+}
+
+// SAFETY: reports the parent and all variables.
+unsafe impl Trace for Environment {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.parent.trace(tracer);
+        for slot in &self.slots {
+            slot.get().trace(tracer);
+        }
+    }
+}
+
+// SAFETY: the other fields hold no cells.
+unsafe impl Trace for Code {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.constants.trace(tracer);
+        self.keys.trace(tracer);
+        self.functions.trace(tracer);
+    }
+}
+
+// SAFETY: reports everything but the transitions, which `clear_weak` handles.
+unsafe impl Trace for Structure {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.trace_strong(tracer);
+    }
+}
+
+// SAFETY: covers all fields, and all kinds without `_`.
+unsafe impl Trace for Object {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.structure.get().trace(tracer);
+        self.structure_for_children.get().trace(tracer);
+        self.slots.borrow().trace(tracer);
+        self.elements.borrow().trace(tracer);
+        match &self.kind {
+            ObjectKind::Ordinary
+            | ObjectKind::Array(_)
+            | ObjectKind::Global
+            // These come from the engine or the host API, which gives them no
+            // way to hold on to values.
+            | ObjectKind::Native(_) => {}
+            ObjectKind::Function(function) => {
+                function.code.trace(tracer);
+                function.env.trace(tracer);
+                function.name.get().trace(tracer);
+            }
+            ObjectKind::Bound(bound) => {
+                bound.target.trace(tracer);
+                [bound.this, bound.name, bound.length].trace(tracer);
+                bound.args.trace(tracer);
+            }
+            ObjectKind::Arguments(mapped) => mapped.env.trace(tracer),
+            ObjectKind::Primitive(value) => value.trace(tracer),
+        }
+    }
+}

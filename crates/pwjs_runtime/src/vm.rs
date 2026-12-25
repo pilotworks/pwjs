@@ -3,13 +3,14 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 
 use pwjs_bytecode::{CodeBlock, GlobalKind};
-use pwjs_gc::{Cell, Gc, Heap};
+use pwjs_gc::{Cell, Gc, Heap, StackBase};
 
 use crate::cells::JsString;
 use crate::error::{Error, ErrorKind, Throw};
 use crate::globals::Globals;
 use crate::object::{Function, NativeFunction, Object, ObjectKind};
 use crate::property::{Attributes, Names, PropertyKey};
+use crate::rooted::RootLists;
 use crate::stack::Stack;
 use crate::structure::Structure;
 use crate::value::Value;
@@ -24,6 +25,10 @@ pub struct Vm {
     pub(crate) stack_top: NonNull<u64>,
     /// How many times the interpreter has been entered from native code.
     pub(crate) native_depth: u32,
+    /// While a script runs, the part of the native stack to scan for roots.
+    pub(crate) stack_base: Option<StackBase>,
+    pub(crate) gc_pauses: u32,
+    pub(crate) root_lists: RootLists,
     pub(crate) globals: Globals,
     pub(crate) type_names: TypeNames,
     /// The unique cell for each string that is a property key.
@@ -56,6 +61,19 @@ pub(crate) struct TypeNames {
     pub function: Value,
 }
 
+impl TypeNames {
+    pub fn all(&self) -> [Value; 6] {
+        [
+            self.undefined,
+            self.object,
+            self.boolean,
+            self.number,
+            self.string,
+            self.function,
+        ]
+    }
+}
+
 impl Default for Vm {
     fn default() -> Self {
         Self::new()
@@ -82,22 +100,7 @@ impl Vm {
             string: name("string"),
             function: name("function"),
         };
-        let mut key = |text: &str| PropertyKey::String(atom(text));
-        let names = Names {
-            callee: key("callee"),
-            configurable: key("configurable"),
-            constructor: key("constructor"),
-            enumerable: key("enumerable"),
-            get: key("get"),
-            length: key("length"),
-            name: key("name"),
-            prototype: key("prototype"),
-            set: key("set"),
-            to_string: key("toString"),
-            value: key("value"),
-            value_of: key("valueOf"),
-            writable: key("writable"),
-        };
+        let names = Names::new(|text| PropertyKey::String(atom(text)));
         let empty = Value::from_cell(atom(""));
 
         let null_structure = alloc(&mut heap, Structure::root(None));
@@ -125,6 +128,9 @@ impl Vm {
             stack_top: stack.bottom(),
             stack,
             native_depth: 0,
+            stack_base: None,
+            gc_pauses: 0,
+            root_lists: RootLists::default(),
             globals: Globals::default(),
             type_names,
             atoms,
@@ -142,11 +148,21 @@ impl Vm {
             error: None,
         };
         vm.install_builtins();
+        // For debugging: collect before every Nth allocation.
+        let stress = std::env::var("PWJS_GC_STRESS").ok();
+        vm.set_gc_stress(stress.and_then(|interval| interval.parse().ok()));
         vm
     }
 
-    pub(crate) fn alloc<T: Cell>(&mut self, value: T) -> Gc<T> {
-        alloc(&mut self.heap, value)
+    /// Collects garbage before every `interval`th allocation, or only when needed
+    /// for `None`. This finds missing roots, but is very slow.
+    pub fn set_gc_stress(&mut self, interval: Option<u32>) {
+        self.heap.set_stress(interval);
+    }
+
+    /// Returns roughly how much memory objects take up, garbage included.
+    pub fn heap_bytes(&self) -> usize {
+        self.heap.bytes()
     }
 
     pub(crate) fn new_string(&mut self, units: impl Into<Box<[u16]>>) -> Value {
@@ -215,17 +231,26 @@ impl Vm {
         if let Err(message) = code.verify() {
             panic!("malformed bytecode: {message}");
         }
-        let result = self.declare_globals(&code).and_then(|()| {
-            let function = Function {
-                code: self.load(code, &Rc::from(source)),
-                env: None,
-                name: Default::default(),
-            };
-            let structure = self.null_structure;
-            let function = self.alloc(Object::new(structure, ObjectKind::Function(function)));
-            self.execute(function, Value::UNDEFINED, &[], false)
+        let result = StackBase::enter(|base| {
+            self.stack_base = Some(base);
+            let result = self.run_verified(code, source);
+            self.stack_base = None;
+            result
         });
         result.map_err(|Throw| self.error.take().expect("a throw records its error"))
+    }
+
+    fn run_verified(&mut self, code: CodeBlock, source: &str) -> Result<Value, Throw> {
+        self.declare_globals(&code)?;
+        let function = Function {
+            // Constants and nested functions are in vectors until this is done.
+            code: self.without_gc(|vm| vm.load(code, &Rc::from(source))),
+            env: None,
+            name: Default::default(),
+        };
+        let structure = self.null_structure;
+        let function = self.alloc(Object::new(structure, ObjectKind::Function(function)));
+        self.execute(function, Value::UNDEFINED, &[], false)
     }
 
     /// <https://tc39.es/ecma262/#sec-globaldeclarationinstantiation>
@@ -258,8 +283,8 @@ impl Vm {
     }
 }
 
+/// Allocates while the VM does not exist yet, so without collecting.
 fn alloc<T: Cell>(heap: &mut Heap, value: T) -> Gc<T> {
-    // SAFETY: the heap belongs to a `Vm`, whose documentation passes the
-    // condition on. Nothing in this crate outlives the VM it came from.
+    // SAFETY: all of these become roots of the VM, which owns the heap.
     unsafe { heap.alloc(value) }
 }

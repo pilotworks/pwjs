@@ -101,21 +101,41 @@ impl Descriptor {
     }
 }
 
-/// Property keys that the engine itself uses.
-pub(crate) struct Names {
-    pub callee: PropertyKey,
-    pub configurable: PropertyKey,
-    pub constructor: PropertyKey,
-    pub enumerable: PropertyKey,
-    pub get: PropertyKey,
-    pub length: PropertyKey,
-    pub name: PropertyKey,
-    pub prototype: PropertyKey,
-    pub set: PropertyKey,
-    pub to_string: PropertyKey,
-    pub value: PropertyKey,
-    pub value_of: PropertyKey,
-    pub writable: PropertyKey,
+// Property keys that the engine itself uses.
+macro_rules! names {
+    ($($name:ident = $text:literal,)*) => {
+        pub(crate) struct Names {
+            $(pub $name: PropertyKey,)*
+        }
+
+        impl Names {
+            pub fn new(mut key: impl FnMut(&str) -> PropertyKey) -> Self {
+                Self {
+                    $($name: key($text),)*
+                }
+            }
+
+            pub fn all(&self) -> Vec<PropertyKey> {
+                vec![$(self.$name,)*]
+            }
+        }
+    };
+}
+
+names! {
+    callee = "callee",
+    configurable = "configurable",
+    constructor = "constructor",
+    enumerable = "enumerable",
+    get = "get",
+    length = "length",
+    name = "name",
+    prototype = "prototype",
+    set = "set",
+    to_string = "toString",
+    value = "value",
+    value_of = "valueOf",
+    writable = "writable",
 }
 
 impl Vm {
@@ -127,10 +147,13 @@ impl Vm {
         if let Some(string) = self.atoms.get(units) {
             return PropertyKey::String(*string);
         }
-        let string = self.alloc(JsString::new(units));
+        // Copied first, as `units` may belong to a cell that the allocation
+        // frees.
+        let units: Box<[u16]> = units.into();
+        let string = self.alloc(JsString::new(units.clone()));
         let key = PropertyKey::String(string);
         string.key.set(Some(key));
-        self.atoms.insert(units.into(), string);
+        self.atoms.insert(units, string);
         key
     }
 

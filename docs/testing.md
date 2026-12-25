@@ -29,7 +29,15 @@ Parse-only mode is usable from M1, because negative syntax tests do not need the
 
 ## GC stress
 
-Run the GC at every allocation, or at every N allocations when the suite is large. Run both debug and release, because the compiler keeps pointers on the stack differently in each.
+Run the GC before every allocation, or before every Nth when the suite is large. Run both debug and release, because the compiler keeps pointers on the stack differently in each:
+
+```bash
+PWJS_GC_STRESS=1 cargo test -p pwjs
+```
+
+```bash
+PWJS_GC_STRESS=1 cargo test -p pwjs --release
+```
 
 ## ASan
 

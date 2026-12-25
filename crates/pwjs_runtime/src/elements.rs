@@ -138,6 +138,14 @@ impl Elements {
         }
     }
 
+    /// Returns roughly how much memory this takes up.
+    pub fn bytes(&self) -> usize {
+        match self {
+            Self::Dense(values) => values.len() * size_of::<Value>(),
+            Self::Sparse(slots) => slots.len() * (size_of::<(u32, Slot)>() * 3 / 2),
+        }
+    }
+
     /// Returns the indices in use, in ascending order.
     pub fn indices(&self) -> Vec<u32> {
         match self {
