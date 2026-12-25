@@ -347,10 +347,17 @@ impl Vm {
     /// Runs microtasks until there are none left. Only fails with errors that scripts
     /// cannot catch.
     pub(crate) fn run_jobs(&mut self) -> Result<()> {
-        while let Some(job) = self.jobs.pop_front() {
-            self.run_job(job)?;
+        loop {
+            while let Some(job) = self.jobs.pop_front() {
+                // The previous script or job is done.
+                self.kept_alive.clear();
+                self.run_job(job)?;
+            }
+            self.kept_alive.clear();
+            if !self.run_cleanups()? {
+                return Ok(());
+            }
         }
-        Ok(())
     }
 
     fn run_job(&mut self, job: Job) -> Result<()> {

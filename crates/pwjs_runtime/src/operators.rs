@@ -74,8 +74,7 @@ impl Vm {
                     let found = self.own_property(object, key).is_some();
                     return Ok(Value::from_bool(found));
                 }
-                let found = self.find_property(object, key).is_some();
-                return Ok(Value::from_bool(found));
+                return self.has_property(object, key).map(Value::from_bool);
             }
             _ => {}
         }

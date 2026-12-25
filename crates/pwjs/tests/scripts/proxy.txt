@@ -1,0 +1,17 @@
+construct,get,apply,has,set,getOwnPropertyDescriptor,defineProperty,deleteProperty,ownKeys,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getPrototypeOf,getPrototypeOf,setPrototypeOf,isExtensible,defineProperty,ownKeys,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getOwnPropertyDescriptor,get,get,get,apply,get,preventExtensions,ownKeys,getOwnPropertyDescriptor,defineProperty
+true [1,2,3] [1,2,3] 2,4,6 3 [object Array]
+4 [1,2,3,4]
+TypeError
+TypeError
+TypeError
+object
+["1","b","a"] true 3 0 true
+5 false false {"value":1,"writable":false,"enumerable":true,"configurable":false}
+mine foo true false
+with!
+def f {"value":3,"writable":true,"enumerable":true,"configurable":true}
+3 4
+def f {"value":5}
+5
+RangeError
+{"value":1,"writable":true,"enumerable":true,"configurable":true} function function

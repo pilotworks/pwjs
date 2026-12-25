@@ -139,6 +139,8 @@ ops! {
     CheckObject [Src] [],
     /// Converts a key ahead of time, so that using it twice converts it once.
     ToPropertyKey [Dst Src] [],
+    /// The constants are the pattern and the flags.
+    NewRegExp [Dst] [Const Const],
     NewObject [Dst] [],
     /// Object, value. Defines a property of an object literal, which ignores
     /// setters and the prototype.

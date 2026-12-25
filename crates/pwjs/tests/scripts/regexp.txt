@@ -1,0 +1,20 @@
+["ac",null,"c"] ["B"] ["1","22"] null
+02/01/2020 2020-01-02   $ a[b]c
+a03a13a23 aBC
+["a","b","c"] ["a","b","c"] ["a","b","c"] ["💩","a"] ["a","b"]
+2 a\/b[/] \/\n /(?:)/ dgimsuy
+true 2 false 0
+[[0,"a1","a","1"],[2,"b2","b","2"]]
+[[3,8],[3,7],null] {"y":[3,7]} {"y":"2020"} 3
+42 53 ÀÉ C
+false true true false true y
+a<B>c true
+SyntaxError
+SyntaxError
+SyntaxError
+SyntaxError
+SyntaxError
+\x61\.b\*c\x2dé\n /a/g true [object RegExp]
+["lastIndex"] (?:)  undefined true ["b",null,"b"]
+0
+["a","b","c"] 2 ["","","","",""] {}

@@ -4,6 +4,7 @@ use std::fmt;
 
 use crate::ast::*;
 use crate::lexer::{LexError, LexErrorKind, Lexer};
+use crate::regexp::{RegExp, RegExpFlags};
 use crate::stack;
 use crate::token::{Span, Token, TokenKind, TokenValue};
 
@@ -62,6 +63,7 @@ pub enum ParseErrorKind {
     /// `yield` or `await` in a list of parameters.
     SuspendInParams,
     ForAwaitOutsideAsync,
+    InvalidRegExp,
     DuplicateConstructor,
     InvalidConstructor,
     InvalidMemberName,
@@ -135,6 +137,7 @@ impl fmt::Display for ParseError {
             ReservedInFlow => "`yield` and `await` are not names in this kind of function",
             SuspendInParams => "`yield` and `await` are not allowed in parameters",
             ForAwaitOutsideAsync => "`for await` outside an async function",
+            InvalidRegExp => "invalid regular expression",
             AwaitInStaticBlock => "`await` is not allowed in a static block",
             DuplicateConstructor => "a class can only have one constructor",
             InvalidConstructor => {
@@ -2618,9 +2621,8 @@ impl<'a> Parser<'a> {
             }
             T::LParen => return self.with_in(Self::parse_paren),
             T::Slash | T::SlashEq => {
-                // Read it again so that a malformed one is a syntax error.
-                self.lexer.relex_regexp(&self.current)?;
-                return Err(self.unsupported("regular expressions"));
+                self.current = self.lexer.relex_regexp(&self.current)?;
+                self.parse_regexp()?
             }
             T::BigInt => ExprKind::BigInt(self.parse_bigint()?),
             T::TemplateNoSubstitution | T::TemplateHead => self.with_in(Self::parse_template)?,
@@ -2634,6 +2636,20 @@ impl<'a> Parser<'a> {
             _ => return Err(self.unexpected(Some("an expression"))),
         };
         Ok(self.expr(start, kind))
+    }
+
+    #[inline(never)]
+    fn parse_regexp(&mut self) -> Result<ExprKind<'a>> {
+        let token = self.advance()?;
+        let TokenValue::RegExp { pattern, flags } = token.value else {
+            unreachable!("regular expression tokens carry their parts");
+        };
+        let invalid = |kind| error_at(token.span, kind);
+        let parsed = RegExpFlags::parse(flags.encode_utf16())
+            .ok_or_else(|| invalid(ParseErrorKind::Lex(LexErrorKind::InvalidRegExpFlags)))?;
+        let units: Vec<_> = pattern.encode_utf16().collect();
+        RegExp::new(&units, parsed).map_err(|_| invalid(ParseErrorKind::InvalidRegExp))?;
+        Ok(ExprKind::RegExp { pattern, flags })
     }
 
     /// Parses an expression that starts with one of these words or a name.

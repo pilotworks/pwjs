@@ -508,6 +508,11 @@ pub enum ExprKind<'a> {
     Number(f64),
     /// The text without the `n` and separators.
     BigInt(&'a str),
+    /// Both are valid.
+    RegExp {
+        pattern: &'a str,
+        flags: &'a str,
+    },
     String(&'a [u16]),
     Ident(&'a str),
     /// Kept because parentheses are visible to a few early errors.

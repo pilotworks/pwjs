@@ -1,0 +1,35 @@
+//! Scripts that use one part of the standard library each. What they print must be the same
+//! as in Node.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use pwjs::Runtime;
+
+macro_rules! scripts {
+    ($($name:ident,)*) => {
+        $(
+            #[test]
+            fn $name() {
+                let source = include_str!(concat!("scripts/", stringify!($name), ".js"));
+                let expected = include_str!(concat!("scripts/", stringify!($name), ".txt"));
+                let lines = Rc::new(RefCell::new(Vec::new()));
+                let sink = lines.clone();
+                let mut runtime = Runtime::new();
+                runtime.define_print("print", move |line| sink.borrow_mut().push(line.to_owned()));
+                runtime.eval(source).unwrap();
+                // One at a time, for a readable failure.
+                for (line, expected) in lines.borrow().iter().zip(expected.lines()) {
+                    assert_eq!(line, expected);
+                }
+                assert_eq!(lines.borrow().len(), expected.lines().count());
+            }
+        )*
+    };
+}
+
+scripts! {
+    proxy,
+    regexp,
+    typed_arrays,
+}

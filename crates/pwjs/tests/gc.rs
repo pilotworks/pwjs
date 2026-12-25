@@ -199,3 +199,39 @@ fn collection_works_from_deep_within_native_code() {
         depth(nest(5)) + words.sort().join() + Object.entries({ a: {}, b: [] }).length";
     assert_eq!(eval(&mut runtime, source), "5apple,fig,pear2");
 }
+
+#[test]
+fn weak_references_do_not_keep_their_target() {
+    let mut runtime = Runtime::new();
+    runtime
+        .eval(
+            "var log = [], kept = {}, refs = [new WeakRef(kept)];
+             var registry = new FinalizationRegistry(held => log.push(held));
+             registry.register(kept, 'kept');
+             (() => {
+                 for (let i = 0; i < 100; i++) {
+                     let target = { i };
+                     refs.push(new WeakRef(target));
+                     registry.register(target, i, i < 50 ? target : undefined);
+                 }
+             })()",
+        )
+        .unwrap();
+    runtime.collect_garbage();
+    let alive = "refs.filter(ref => ref.deref() !== undefined).length";
+    let alive = runtime.eval(alive).unwrap().to_string();
+    // The stack may still hold a few of the addresses.
+    assert!((1..10).contains(&alive.parse().unwrap()), "{alive}");
+    // Callbacks run after a script.
+    runtime.eval("0").unwrap();
+    let source = "log.length > 90 && !log.includes('kept') && refs[0].deref() === kept";
+    assert_eq!(runtime.eval(source).unwrap().to_string(), "true");
+}
+
+#[test]
+fn buffers_count_as_garbage() {
+    assert_stable("for (i = 0; i < 3000; i++) x = new Uint8Array(1e5)");
+    assert_stable(
+        "for (i = 0; i < 300; i++) { x = new ArrayBuffer(8, { maxByteLength: 1e6 }); x.resize(1e6) }",
+    );
+}

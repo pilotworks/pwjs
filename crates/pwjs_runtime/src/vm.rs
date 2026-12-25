@@ -14,6 +14,7 @@ use crate::globals::Globals;
 use crate::object::{Function, NativeFunction, Object, ObjectKind};
 use crate::promises::Jobs;
 use crate::property::{Attributes, Names, PropertyKey};
+use crate::regexps::RegExpCache;
 use crate::rooted::{RootLists, RootedVec};
 use crate::stack::{Frame, Stack};
 use crate::structure::Structure;
@@ -65,6 +66,19 @@ pub struct Vm {
     pub(crate) string_iterator_prototype: Gc<Object>,
     /// `Promise` itself.
     pub(crate) promise_class: Value,
+    /// `RegExp` itself.
+    pub(crate) regexp_class: Value,
+    /// The original `RegExp.prototype.exec`.
+    pub(crate) regexp_exec: Value,
+    pub(crate) regexp_cache: RegExpCache,
+    /// `ArrayBuffer` and `SharedArrayBuffer` themselves.
+    pub(crate) buffer_classes: [Value; 2],
+    /// The prototype and constructor for each `ElementKind`.
+    pub(crate) typed_arrays: Vec<(Gc<Object>, Gc<Object>)>,
+    /// The targets of `WeakRef`s that the current job has seen.
+    pub(crate) kept_alive: Vec<Value>,
+    /// All `FinalizationRegistry` objects that are still alive.
+    pub(crate) registries: Vec<Gc<Object>>,
     /// The microtasks to run once the current script or job is done.
     pub(crate) jobs: Jobs,
     /// Promises that nothing had handled when they were rejected.
@@ -89,22 +103,30 @@ pub struct Vm {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Proto {
     AggregateError,
+    ArrayBuffer,
     AsyncFromSyncIterator,
     AsyncFunction,
     AsyncGenerator,
     AsyncGeneratorFunction,
     AsyncIterator,
     BigInt,
+    DataView,
     Date,
+    FinalizationRegistry,
     Generator,
     GeneratorFunction,
     IteratorHelper,
     Map,
     MapIterator,
     Promise,
+    RegExp,
+    RegExpStringIterator,
     Set,
     SetIterator,
+    SharedArrayBuffer,
+    TypedArray,
     WeakMap,
+    WeakRef,
     WeakSet,
     WrappedIterator,
 }
@@ -251,6 +273,13 @@ impl Vm {
             array_values: Value::UNDEFINED,
             string_iterator_prototype,
             promise_class: Value::UNDEFINED,
+            regexp_class: Value::UNDEFINED,
+            regexp_exec: Value::UNDEFINED,
+            regexp_cache: RegExpCache::default(),
+            buffer_classes: [Value::UNDEFINED; 2],
+            typed_arrays: Vec::new(),
+            kept_alive: Vec::new(),
+            registries: Vec::new(),
             jobs: Jobs::default(),
             rejections: Vec::new(),
             eval_function: Value::UNDEFINED,

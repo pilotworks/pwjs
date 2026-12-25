@@ -8,6 +8,7 @@ use pwjs_gc::Gc;
 use pwjs_syntax::ast::{Flow, FunctionKind};
 use pwjs_syntax::stack;
 
+use crate::buffers::{ArrayBuffer, View};
 use crate::cells::{Accessor, Environment, JsBigInt, JsString, KeyIterator, Symbol};
 use crate::code::Code;
 use crate::collections::{MapIterator, Table, WeakTable};
@@ -21,10 +22,14 @@ use crate::iterators::{ArrayIterator, Iterator, StringIterator};
 use crate::operators::{is_nullish, same_value};
 use crate::promises::PromiseData;
 use crate::property::{Attributes, Descriptor, PropertyKey, Slot};
+use crate::proxies::ProxyData;
+use crate::regexps::{RegExpData, RegExpStringIterator};
 use crate::rooted::RootedVec;
 use crate::structure::Structure;
+use crate::typed_arrays::{TypedArray, numeric_index};
 use crate::value::Value;
 use crate::vm::{Proto, Vm};
+use crate::weak_refs::{Registry, WeakCell};
 
 pub struct Object {
     pub(crate) structure: Cell<Gc<Structure>>,
@@ -46,6 +51,7 @@ pub(crate) enum ObjectKind {
     Function(Function),
     Native(NativeFunction),
     Bound(BoundFunction),
+    Proxy(ProxyData),
     Closure(NativeClosure),
     Array(ArrayLength),
     Arguments(MappedArguments),
@@ -66,7 +72,14 @@ pub(crate) enum ObjectKind {
     WrappedIterator(Iterator),
     /// The result of `JSON.rawJSON`.
     RawJson,
+    ArrayBuffer(ArrayBuffer),
+    TypedArray(TypedArray),
+    DataView(View),
+    WeakRef(Gc<WeakCell>),
+    FinalizationRegistry(Registry),
     Promise(PromiseData),
+    RegExp(RegExpData),
+    RegExpStringIterator(RegExpStringIterator),
     /// A generator, or what an async function keeps while it waits.
     Coroutine(Box<Coroutine>),
     AsyncFromSyncIterator(Iterator),
@@ -201,6 +214,8 @@ impl Object {
         let own = match &self.kind {
             ObjectKind::Map(table) | ObjectKind::Set(table) => table.bytes(),
             ObjectKind::Coroutine(coroutine) => coroutine.bytes(),
+            ObjectKind::ArrayBuffer(buffer) => buffer.length().unwrap_or(0),
+            ObjectKind::FinalizationRegistry(registry) => registry.bytes(),
             _ => 0,
         };
         own + self.slots.borrow().len() * size_of::<Value>() + self.elements.borrow().bytes()
@@ -229,13 +244,14 @@ impl Object {
     }
 
     pub(crate) fn is_callable(&self) -> bool {
-        matches!(
-            self.kind,
+        match &self.kind {
             ObjectKind::Function(_)
-                | ObjectKind::Native(_)
-                | ObjectKind::Closure(_)
-                | ObjectKind::Bound(_)
-        )
+            | ObjectKind::Native(_)
+            | ObjectKind::Closure(_)
+            | ObjectKind::Bound(_) => true,
+            ObjectKind::Proxy(proxy) => proxy.is_callable,
+            _ => false,
+        }
     }
 
     pub(crate) fn is_constructor(&self) -> bool {
@@ -243,6 +259,7 @@ impl Object {
             ObjectKind::Function(function) => function.code.is_constructor(),
             ObjectKind::Native(native) => native.is_constructor,
             ObjectKind::Bound(bound) => bound.target.is_constructor(),
+            ObjectKind::Proxy(proxy) => proxy.is_constructor,
             _ => false,
         }
     }
@@ -348,6 +365,13 @@ impl Vm {
             && let Some(slot) = self.string_property(value, key)
         {
             return Some(slot);
+        }
+        if let ObjectKind::TypedArray(array) = &object.kind
+            && let Some(index) = numeric_index(key)
+        {
+            let value = self.typed_get(array, index)?;
+            let attributes = Attributes::DEFAULT;
+            return Some(Slot { value, attributes });
         }
         match key {
             PropertyKey::Index(index) => {
@@ -473,6 +497,9 @@ impl Vm {
         if !slot.attributes.has(Attributes::CONFIGURABLE) {
             return false;
         }
+        if matches!(object.kind, ObjectKind::TypedArray(_)) && numeric_index(key).is_some() {
+            return false;
+        }
         if let PropertyKey::Index(index) = key {
             if let ObjectKind::Arguments(mapped) = &object.kind {
                 mapped.unmap(index);
@@ -501,29 +528,12 @@ impl Vm {
         if old.is_none() && !can_add(object, key) {
             return false;
         }
+        if !is_compatible(true, &new, old) {
+            return false;
+        }
         let old_attributes = old.map_or(Attributes::NONE, |old| old.attributes);
         let old_accessor = old.filter(|_| old_attributes.has(Attributes::ACCESSOR));
         let old_accessor = old_accessor.map(|old| accessor(old.value));
-        if let Some(old) = old
-            && !old_attributes.has(Attributes::CONFIGURABLE)
-        {
-            let changes = |new: Option<Value>, old| new.is_some_and(|new| !same_value(new, old));
-            let is_enumerable = old_attributes.has(Attributes::ENUMERABLE);
-            if new.configurable == Some(true) || new.enumerable.is_some_and(|e| e != is_enumerable)
-            {
-                return false;
-            }
-            if let Some(old) = old_accessor {
-                if new.is_data() || changes(new.get, old.get) || changes(new.set, old.set) {
-                    return false;
-                }
-            } else if new.is_accessor()
-                || (!old_attributes.has(Attributes::WRITABLE)
-                    && (new.writable == Some(true) || changes(new.value, old.value)))
-            {
-                return false;
-            }
-        }
 
         // Whatever is not given stays, unless the kind of property changes.
         let flag = |new: Option<bool>, flag| {
@@ -576,6 +586,10 @@ impl Vm {
                     has_length = true;
                 }
             }
+            ObjectKind::TypedArray(array) => {
+                let length = array.length().unwrap_or(0);
+                keys.extend((0..length as u32).map(PropertyKey::Index));
+            }
             ObjectKind::Arguments(mapped) => {
                 let slots = mapped.slots.borrow();
                 let mapped = slots.iter().zip(0..).filter(|(slot, _)| slot.is_some());
@@ -618,6 +632,10 @@ impl Vm {
             if current == object {
                 return false;
             }
+            if matches!(current.kind, ObjectKind::Proxy(_)) {
+                // What comes after it can change at any time.
+                break;
+            }
             ancestor = current.prototype();
         }
         let structure = object.structure.get();
@@ -631,25 +649,59 @@ impl Vm {
     }
 }
 
-/// The internal methods in the form that works for every kind of object. The ones above are
-/// for objects that are known to be ordinary enough.
+/// The internal methods in the form that works for every kind of object, including those
+/// that run JS for them. The ones above are for objects that are known to be ordinary.
+/// <https://tc39.es/ecma262/#table-essential-internal-methods>
 impl Vm {
-    /// <https://tc39.es/ecma262/#table-essential-internal-methods>
     pub(crate) fn get_own_property(
         &mut self,
         object: Gc<Object>,
         key: PropertyKey,
     ) -> Result<Option<Slot>, Throw> {
-        Ok(self.own_property(object, key))
+        match &object.kind {
+            ObjectKind::Proxy(proxy) => self.proxy_get_own_property(proxy, key),
+            _ => Ok(self.own_property(object, key)),
+        }
     }
 
-    /// <https://tc39.es/ecma262/#sec-hasproperty>
+    /// The length of an array must be converted already.
+    pub(crate) fn define_property(
+        &mut self,
+        object: Gc<Object>,
+        key: PropertyKey,
+        descriptor: Descriptor,
+    ) -> Result<bool, Throw> {
+        match &object.kind {
+            ObjectKind::Proxy(proxy) => self.proxy_define_property(proxy, key, descriptor),
+            ObjectKind::TypedArray(array) if let Some(index) = numeric_index(key) => {
+                self.typed_define(array, index, &descriptor)
+            }
+            _ => Ok(self.define_own_property(object, key, descriptor)),
+        }
+    }
+
+    /// <https://tc39.es/ecma262/#sec-ordinaryhasproperty>
     pub(crate) fn has_property(
         &mut self,
         object: Gc<Object>,
         key: PropertyKey,
     ) -> Result<bool, Throw> {
-        Ok(self.find_property(object, key).is_some())
+        let mut current = object;
+        loop {
+            if let ObjectKind::Proxy(proxy) = &current.kind {
+                return self.proxy_has(proxy, key);
+            }
+            if self.own_property(current, key).is_some() {
+                return Ok(true);
+            }
+            if hides_rest(&current, key) {
+                return Ok(false);
+            }
+            match current.prototype() {
+                Some(prototype) => current = prototype,
+                None => return Ok(false),
+            }
+        }
     }
 
     pub(crate) fn delete_property(
@@ -657,14 +709,60 @@ impl Vm {
         object: Gc<Object>,
         key: PropertyKey,
     ) -> Result<bool, Throw> {
-        Ok(self.delete(object, key))
+        match &object.kind {
+            ObjectKind::Proxy(proxy) => self.proxy_delete(proxy, key),
+            _ => Ok(self.delete(object, key)),
+        }
+    }
+
+    pub(crate) fn property_keys(
+        &mut self,
+        object: Gc<Object>,
+    ) -> Result<RootedVec<PropertyKey>, Throw> {
+        match &object.kind {
+            ObjectKind::Proxy(proxy) => self.proxy_keys(proxy),
+            _ => Ok(self.own_keys(object)),
+        }
     }
 
     pub(crate) fn get_prototype_of(
         &mut self,
         object: Gc<Object>,
     ) -> Result<Option<Gc<Object>>, Throw> {
-        Ok(object.prototype())
+        match &object.kind {
+            ObjectKind::Proxy(proxy) => self.proxy_get_prototype_of(proxy),
+            _ => Ok(object.prototype()),
+        }
+    }
+
+    pub(crate) fn set_prototype_of(
+        &mut self,
+        object: Gc<Object>,
+        prototype: Option<Gc<Object>>,
+    ) -> Result<bool, Throw> {
+        match &object.kind {
+            ObjectKind::Proxy(proxy) => self.proxy_set_prototype_of(proxy, prototype),
+            _ => Ok(self.set_prototype(object, prototype)),
+        }
+    }
+
+    pub(crate) fn is_extensible(&mut self, object: Gc<Object>) -> Result<bool, Throw> {
+        match &object.kind {
+            ObjectKind::Proxy(proxy) => self.proxy_is_extensible(proxy),
+            _ => Ok(object.is_extensible.get()),
+        }
+    }
+
+    pub(crate) fn prevent_extensions(&mut self, object: Gc<Object>) -> Result<bool, Throw> {
+        match &object.kind {
+            ObjectKind::Proxy(proxy) => self.proxy_prevent_extensions(proxy),
+            // New elements could appear at any time.
+            ObjectKind::TypedArray(array) if !array.view.is_fixed() => Ok(false),
+            _ => {
+                object.is_extensible.set(false);
+                Ok(true)
+            }
+        }
     }
 
     /// <https://tc39.es/ecma262/#sec-createdataproperty>
@@ -674,7 +772,16 @@ impl Vm {
         key: PropertyKey,
         value: Value,
     ) -> Result<bool, Throw> {
-        Ok(self.define_own_property(object, key, Descriptor::of_data(value)))
+        self.define_property(object, key, Descriptor::of_data(value))
+    }
+
+    pub(crate) fn is_enumerable(
+        &mut self,
+        object: Gc<Object>,
+        key: PropertyKey,
+    ) -> Result<bool, Throw> {
+        let slot = self.get_own_property(object, key)?;
+        Ok(slot.is_some_and(|slot| slot.attributes.has(Attributes::ENUMERABLE)))
     }
 
     /// Returns the keys that `Object.keys` lists.
@@ -684,12 +791,8 @@ impl Vm {
         object: Gc<Object>,
     ) -> Result<RootedVec<PropertyKey>, Throw> {
         let result = RootedVec::new(self);
-        for key in self.own_keys(object) {
-            if key.is_symbol() {
-                continue;
-            }
-            let slot = self.get_own_property(object, key)?;
-            if slot.is_some_and(|slot| slot.attributes.has(Attributes::ENUMERABLE)) {
+        for key in self.property_keys(object)? {
+            if !key.is_symbol() && self.is_enumerable(object, key)? {
                 result.push(key);
             }
         }
@@ -699,14 +802,57 @@ impl Vm {
 
 /// Operations that follow the prototype chain or run JS
 impl Vm {
-    /// Finds a property on `object` or its prototype chain.
-    pub(crate) fn find_property(&mut self, object: Gc<Object>, key: PropertyKey) -> Option<Slot> {
+    /// Reads a property if it exists, which is checked first. `object` or its prototype
+    /// chain has the property, and getters see `receiver` as `this`.
+    pub(crate) fn get_if_present(
+        &mut self,
+        object: Gc<Object>,
+        key: PropertyKey,
+        receiver: Value,
+    ) -> Result<Option<Value>, Throw> {
         let mut current = object;
         loop {
-            if let Some(slot) = self.own_property(current, key) {
-                return Some(slot);
+            if let ObjectKind::Proxy(proxy) = &current.kind {
+                if !self.proxy_has(proxy, key)? {
+                    return Ok(None);
+                }
+                return self.proxy_get(proxy, key, receiver).map(Some);
             }
-            current = current.prototype()?;
+            if let Some(slot) = self.own_property(current, key) {
+                return self.slot_value(slot, receiver).map(Some);
+            }
+            if hides_rest(&current, key) {
+                return Ok(None);
+            }
+            match current.prototype() {
+                Some(prototype) => current = prototype,
+                None => return Ok(None),
+            }
+        }
+    }
+
+    /// <https://tc39.es/ecma262/#sec-ordinaryget>
+    pub(crate) fn get_with_receiver(
+        &mut self,
+        object: Gc<Object>,
+        key: PropertyKey,
+        receiver: Value,
+    ) -> Result<Value, Throw> {
+        let mut current = object;
+        loop {
+            if let ObjectKind::Proxy(proxy) = &current.kind {
+                return self.proxy_get(proxy, key, receiver);
+            }
+            if let Some(slot) = self.own_property(current, key) {
+                return self.slot_value(slot, receiver);
+            }
+            if hides_rest(&current, key) {
+                return Ok(Value::UNDEFINED);
+            }
+            match current.prototype() {
+                Some(prototype) => current = prototype,
+                None => return Ok(Value::UNDEFINED),
+            }
         }
     }
 
@@ -723,12 +869,8 @@ impl Vm {
         self.call(getter, receiver, &[])
     }
 
-    /// <https://tc39.es/ecma262/#sec-ordinaryget>
     pub(crate) fn get(&mut self, object: Gc<Object>, key: PropertyKey) -> Result<Value, Throw> {
-        match self.find_property(object, key) {
-            Some(slot) => self.slot_value(slot, Value::from_cell(object)),
-            None => Ok(Value::UNDEFINED),
-        }
+        self.get_with_receiver(object, key, Value::from_cell(object))
     }
 
     /// Reads a property of any value.
@@ -745,10 +887,7 @@ impl Vm {
             let message = format!("cannot read `{}` of {base}", key.to_string_lossy());
             return Err(self.throw(ErrorKind::TypeError, message));
         };
-        match self.find_property(prototype, key) {
-            Some(slot) => self.slot_value(slot, base),
-            None => Ok(Value::UNDEFINED),
-        }
+        self.get_with_receiver(prototype, key, base)
     }
 
     /// Assigns a property of any value. Throws in strict code if that fails.
@@ -786,6 +925,20 @@ impl Vm {
         let object = receiver.downcast::<Object>();
         let mut current = Some(start);
         while let Some(holder) = current {
+            if let ObjectKind::Proxy(proxy) = &holder.kind {
+                return self.proxy_set(proxy, key, value, receiver);
+            }
+            if let ObjectKind::TypedArray(array) = &holder.kind
+                && let Some(index) = numeric_index(key)
+            {
+                if object == Some(holder) {
+                    self.typed_set(array, index, value)?;
+                    return Ok(true);
+                }
+                if index.is_none_or(|index| array.position(index as usize).is_none()) {
+                    return Ok(true);
+                }
+            }
             let Some(slot) = self.own_property(holder, key) else {
                 current = holder.prototype();
                 continue;
@@ -803,8 +956,7 @@ impl Vm {
             }
             if object == Some(holder) {
                 if holder.is_array() && key == self.names.length {
-                    let length = self.to_array_length(value)?;
-                    return Ok(set_array_length(holder, length));
+                    return self.assign_length(holder, value);
                 }
                 self.define(holder, key, value, slot.attributes);
                 return Ok(true);
@@ -814,6 +966,21 @@ impl Vm {
         let Some(object) = object else {
             return Ok(false);
         };
+        if matches!(
+            object.kind,
+            ObjectKind::Proxy(_) | ObjectKind::TypedArray(_)
+        ) {
+            let Some(slot) = self.get_own_property(object, key)? else {
+                return self.create_data_property(object, key, value);
+            };
+            let is_writable = slot.attributes.has(Attributes::WRITABLE)
+                && !slot.attributes.has(Attributes::ACCESSOR);
+            let descriptor = Descriptor {
+                value: Some(value),
+                ..Descriptor::default()
+            };
+            return Ok(is_writable && self.define_property(object, key, descriptor)?);
+        }
         // The walk only covers the receiver if it started there, unlike the one for
         // `super.name = value`.
         if start != object
@@ -825,8 +992,7 @@ impl Vm {
                 return Ok(false);
             }
             if object.is_array() && key == self.names.length {
-                let length = self.to_array_length(value)?;
-                return Ok(set_array_length(object, length));
+                return self.assign_length(object, value);
             }
             self.define(object, key, value, slot.attributes);
             return Ok(true);
@@ -836,6 +1002,16 @@ impl Vm {
         }
         self.define(object, key, value, Attributes::DEFAULT);
         Ok(true)
+    }
+
+    fn assign_length(&mut self, array: Gc<Object>, value: Value) -> Result<bool, Throw> {
+        let new = self.to_array_length(value)?;
+        // The conversion can change this.
+        let is_read_only = match &array.kind {
+            ObjectKind::Array(length) => length.is_read_only.get(),
+            _ => false,
+        };
+        Ok(!is_read_only && set_array_length(array, new))
     }
 
     /// Returns `None` for `undefined` and `null`.
@@ -898,6 +1074,7 @@ impl Vm {
                 let all = vm.bound_args(bound, args);
                 vm.call(Value::from_cell(bound.target), bound.this, &all.values())
             }
+            ObjectKind::Proxy(proxy) if proxy.is_callable => vm.proxy_call(proxy, this, args),
             _ => Err(vm.throw_not_callable(callee)),
         });
         // The closure of a native function is in memory that the object owns.
@@ -941,6 +1118,7 @@ impl Vm {
                 let new_target = if is_other { new_target } else { target };
                 vm.construct_with(target, &all.values(), new_target)
             }
+            ObjectKind::Proxy(proxy) => vm.proxy_construct(proxy, args, new_target),
             _ => unreachable!("nothing else is a constructor"),
         });
         object.keep_alive();
@@ -976,7 +1154,20 @@ impl Vm {
         default: Gc<Object>,
     ) -> Result<Gc<Object>, Throw> {
         let prototype = self.get_value(new_target, self.names.prototype)?;
-        Ok(prototype.downcast().unwrap_or(default))
+        if let Some(prototype) = prototype.downcast() {
+            return Ok(prototype);
+        }
+        // The default would come from the realm of the constructor, which a revoked proxy
+        // does not have.
+        let mut class = new_target.downcast::<Object>();
+        while let Some(object) = class {
+            class = match &object.kind {
+                ObjectKind::Proxy(proxy) => Some(self.proxy_parts(proxy)?.0),
+                ObjectKind::Bound(bound) => Some(bound.target),
+                _ => None,
+            };
+        }
+        Ok(default)
     }
 
     /// Returns the prototype for the object that a native constructor creates. `this`
@@ -1021,18 +1212,20 @@ impl Vm {
             let mut seen = HashSet::new();
             let mut current = Some(self.to_object(value)?);
             while let Some(object) = current {
-                for key in self.own_keys(object) {
-                    let slot = self.own_property(object, key);
+                for key in self.property_keys(object)? {
+                    if key.is_symbol() {
+                        continue;
+                    }
+                    let slot = self.get_own_property(object, key)?;
                     // A property hides those with the same name further up, even
                     // if it is not enumerable itself.
-                    if !key.is_symbol()
-                        && seen.insert(key)
+                    if seen.insert(key)
                         && slot.is_some_and(|s| s.attributes.has(Attributes::ENUMERABLE))
                     {
                         keys.push((key, object));
                     }
                 }
-                current = object.prototype();
+                current = self.get_prototype_of(object)?;
             }
         }
         let next = Cell::new(0);
@@ -1046,7 +1239,9 @@ impl Vm {
         loop {
             let (key, object) = *iterator.keys.get(iterator.next.get())?;
             iterator.next.set(iterator.next.get() + 1);
-            if self.own_property(object, key).is_some() {
+            // Proxies are not asked again, as other engines do it.
+            let is_proxy = matches!(object.kind, ObjectKind::Proxy(_));
+            if is_proxy || self.own_property(object, key).is_some() {
                 return Some(self.key_to_value(key));
             }
         }
@@ -1065,14 +1260,10 @@ impl Vm {
             return Ok(());
         }
         let source = self.to_object(source)?;
-        for key in self.own_keys(source) {
-            if excluded.contains(&key) {
-                continue;
-            }
+        for key in self.property_keys(source)? {
             // A getter may have changed it.
-            let slot = self.own_property(source, key);
-            if let Some(slot) = slot.filter(|s| s.attributes.has(Attributes::ENUMERABLE)) {
-                let value = self.slot_value(slot, Value::from_cell(source))?;
+            if !excluded.contains(&key) && self.is_enumerable(source, key)? {
+                let value = self.get(source, key)?;
                 self.define(target, key, value, Attributes::DEFAULT);
             }
         }
@@ -1125,12 +1316,21 @@ impl Vm {
             let message = "the `prototype` of the right side of `instanceof` is not an object";
             return Err(self.throw(ErrorKind::TypeError, message));
         };
-        let mut current = object.prototype();
+        self.inherits_from(object, prototype)
+    }
+
+    /// Whether `prototype` is in the prototype chain of `object`.
+    pub(crate) fn inherits_from(
+        &mut self,
+        object: Gc<Object>,
+        prototype: Gc<Object>,
+    ) -> Result<bool, Throw> {
+        let mut current = self.get_prototype_of(object)?;
         while let Some(object) = current {
             if object == prototype {
                 return Ok(true);
             }
-            current = object.prototype();
+            current = self.get_prototype_of(object)?;
         }
         Ok(false)
     }
@@ -1139,6 +1339,34 @@ impl Vm {
 /// Returns the accessor in a slot that is marked as one.
 pub(crate) fn accessor(value: Value) -> Gc<Accessor> {
     value.downcast().expect("the slot holds an accessor")
+}
+
+/// Whether an object with the property `old` accepts a change to it.
+/// <https://tc39.es/ecma262/#sec-iscompatiblepropertydescriptor>
+pub(crate) fn is_compatible(is_extensible: bool, new: &Descriptor, old: Option<Slot>) -> bool {
+    let Some(old) = old else {
+        return is_extensible;
+    };
+    if old.attributes.has(Attributes::CONFIGURABLE) {
+        return true;
+    }
+    let changes = |new: Option<Value>, old| new.is_some_and(|new| !same_value(new, old));
+    let is_enumerable = old.attributes.has(Attributes::ENUMERABLE);
+    if new.configurable == Some(true) || new.enumerable.is_some_and(|e| e != is_enumerable) {
+        return false;
+    }
+    if old.attributes.has(Attributes::ACCESSOR) {
+        let old = accessor(old.value);
+        return !(new.is_data() || changes(new.get, old.get) || changes(new.set, old.set));
+    }
+    !new.is_accessor()
+        && (old.attributes.has(Attributes::WRITABLE)
+            || (new.writable != Some(true) && !changes(new.value, old.value)))
+}
+
+/// Whether a lookup must not go on to the prototype of an object without this property.
+fn hides_rest(object: &Object, key: PropertyKey) -> bool {
+    matches!(object.kind, ObjectKind::TypedArray(_)) && numeric_index(key).is_some()
 }
 
 /// Whether a property that does not exist yet can be created.

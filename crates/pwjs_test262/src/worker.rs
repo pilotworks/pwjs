@@ -13,18 +13,26 @@ use crate::runner::Outcome;
 
 /// What test262 expects from the host, as far as it is possible in JS.
 const HOST: &str = "
-var $262 = (function (evalScript, unsupported) {
+var $262 = (function (evalScript, detachArrayBuffer, unsupported) {
     // Nothing else is left on the global object.
     delete globalThis.evalScript;
+    delete globalThis.detachArrayBuffer;
     delete globalThis.unsupported;
     return {
         global: globalThis,
         gc: function () {},
         createRealm: unsupported,
+        agent: {
+            broadcast: unsupported,
+            getReport: unsupported,
+            monotonicNow: unsupported,
+            sleep: unsupported,
+            start: unsupported,
+        },
         evalScript: evalScript,
-        detachArrayBuffer: unsupported,
+        detachArrayBuffer: detachArrayBuffer,
     };
-})(evalScript, unsupported);
+})(evalScript, detachArrayBuffer, unsupported);
 ";
 
 /// Reads tests from the standard input and writes the outcomes to the standard
@@ -104,16 +112,11 @@ fn run_test(
 
 /// The globals of the standard that pwjs does not have yet. Remove them from here
 /// once they exist.
-const MISSING_GLOBALS: [&str; 9] = [
-    "ArrayBuffer",
-    "DataView",
-    "Float64Array",
-    "Int32Array",
-    "Int8Array",
-    "Proxy",
-    "Reflect",
-    "RegExp",
-    "Uint8Array",
+const MISSING_GLOBALS: [&str; 4] = [
+    "AsyncDisposableStack",
+    "DisposableStack",
+    "SuppressedError",
+    "Temporal",
 ];
 
 /// Whether an error message is about one of [`MISSING_GLOBALS`].

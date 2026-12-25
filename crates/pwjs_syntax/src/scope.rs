@@ -1175,6 +1175,7 @@ impl<'a> Analyzer<'a> {
                 | ExprKind::Bool(_)
                 | ExprKind::Number(_)
                 | ExprKind::BigInt(_)
+                | ExprKind::RegExp { .. }
                 | ExprKind::String(_)
                 | ExprKind::TemplateObject(_) => return Ok(()),
                 ExprKind::Template(template) => return self.visit_exprs(template.substitutions),

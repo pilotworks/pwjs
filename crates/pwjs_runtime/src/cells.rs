@@ -11,6 +11,7 @@ use crate::object::Object;
 use crate::property::PropertyKey;
 use crate::structure::Structure;
 use crate::value::Value;
+use crate::weak_refs::WeakCell;
 
 /// A string of UTF-16 code units, possibly with lone surrogates.
 ///
@@ -176,6 +177,13 @@ cells! {
     JsBigInt = 8 {
         fn extra_bytes(&self) -> usize {
             self.0.bits() as usize / 8
+        }
+    }
+    WeakCell = 10 {
+        const HAS_WEAK: bool = true;
+
+        fn clear_weak(&self, tracer: &Tracer<'_>) {
+            self.clear_dead(tracer);
         }
     }
     WeakTable = 9 {

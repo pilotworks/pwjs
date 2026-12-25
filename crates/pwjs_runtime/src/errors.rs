@@ -269,8 +269,8 @@ fn construct(vm: &mut Vm, this: Value, kind: ErrorKind, args: &[Value]) -> Resul
     let error = vm.new_error(kind, prototype, message);
     if let Some(options) = arg(args, 1).downcast::<Object>() {
         let key = vm.names.cause;
-        if let Some(slot) = vm.find_property(options, key) {
-            let cause = vm.slot_value(slot, Value::from_cell(options))?;
+        let options_value = Value::from_cell(options);
+        if let Some(cause) = vm.get_if_present(options, key, options_value)? {
             vm.define(error, key, cause, Attributes::HIDDEN);
         }
     }

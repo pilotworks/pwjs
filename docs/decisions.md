@@ -11,7 +11,7 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 | D-05 | `loop`/`match` dispatch on stable | Proposed |
 | D-06 | Three execution tiers | Proposed |
 | D-07 | Code generation library for the JIT | Open |
-| D-08 | RegExp engine | Open |
+| D-08 | RegExp engine: `regress` | Accepted |
 | D-09 | `Intl` | Deferred |
 | D-10 | Unicode data for identifiers: `unicode-id-start` | Proposed |
 | D-11 | Arena for the AST: `bumpalo` | Proposed |
@@ -61,9 +61,11 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 
 Choosing for the optimizing tier needs a prototype first, to check that deopt metadata and code patching can be expressed. Deadline: the start of M8 for baseline, the start of M10 for optimizing.
 
-## D-08: RegExp engine (open)
+## D-08: RegExp engine
 
-JS RegExp has lookaround and backreferences and works on UTF-16, so the `regex` crate does not fit. The two options are the `regress` crate or a custom backtracking VM. Leaning towards `regress` first, and a custom engine if RegExp needs a JIT. Deadline: the start of M6.
+**Why:** JS RegExp has lookaround and backreferences and works on UTF-16, so the `regex` crate does not fit. `regress` is a backtracking engine for exactly the JS syntax, including named groups, lookbehind, the `v` flag and modifiers, and it matches both UTF-16 and single units. The parser uses it too, for early errors.
+**Cost:** it only searches, so the `y` flag needs a second program that also matches any single character, see `RegExp::match_at`. A pattern that backtracks a lot cannot be interrupted. A few cases are wrong: backreferences to a name that several groups share, and complements with `v` and `i` together. They are in the list of known failures.
+**Revisit when:** RegExp shows up in benchmarks, or needs a JIT.
 
 ## D-09: `Intl` (deferred)
 

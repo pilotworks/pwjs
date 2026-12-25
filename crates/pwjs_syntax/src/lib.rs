@@ -6,6 +6,7 @@ pub mod ast;
 mod lexer;
 mod parser;
 mod printer;
+pub mod regexp;
 pub mod scope;
 pub mod stack;
 mod token;

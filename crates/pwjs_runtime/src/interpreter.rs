@@ -394,7 +394,7 @@ impl Vm {
                     let (base, key) = (get!(b), get!(c));
                     let object = check!(self.to_object(base));
                     let key = check!(self.to_property_key(key));
-                    let deleted = self.delete(object, key);
+                    let deleted = check!(self.delete_property(object, key));
                     if !deleted && code.is_strict_at(start) {
                         let message = format!("cannot delete `{}`", key.to_string_lossy());
                         check!(Err(self.throw(ErrorKind::TypeError, message)));
@@ -414,6 +414,11 @@ impl Vm {
                     } else {
                         set!(a, value);
                     }
+                }
+                Op::NewRegExp => {
+                    let source = code.constants[word!() as usize];
+                    let flags = code.constants[word!() as usize];
+                    set!(a, check!(self.regexp_literal(source, flags)));
                 }
                 Op::NewObject => {
                     let object = self.new_object(Some(self.object_prototype));
@@ -982,8 +987,9 @@ impl Vm {
         if global.lexical.is_some() {
             return Err(self.throw_uninitialized(code, name));
         }
-        match self.find_property(self.global_object, key_of(code, name)) {
-            Some(slot) => self.slot_value(slot, Value::from_cell(self.global_object)),
+        let global = self.global_object;
+        match self.get_if_present(global, key_of(code, name), Value::from_cell(global))? {
+            Some(value) => Ok(value),
             None if is_typeof => Ok(Value::UNDEFINED),
             None => Err(self.throw_undefined_global(code, name)),
         }
@@ -1018,7 +1024,7 @@ impl Vm {
             return Ok(());
         }
         let key = key_of(code, name);
-        if strict && self.find_property(self.global_object, key).is_none() {
+        if strict && !self.has_property(self.global_object, key)? {
             return Err(self.throw_undefined_global(code, name));
         }
         let global = Value::from_cell(self.global_object);

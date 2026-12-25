@@ -2394,6 +2394,14 @@ impl<'a, 't> Compiler<'a, 't> {
             ExprKind::Bool(false) => self.builder.emit(Op::LoadFalse, &[dst]),
             ExprKind::Number(value) => self.number(value, dst),
             ExprKind::BigInt(text) => self.bigint(text, dst),
+            ExprKind::RegExp { pattern, flags } => {
+                let mut units = |text: &str| {
+                    let units: Vec<_> = text.encode_utf16().collect();
+                    self.builder.string(&units)
+                };
+                let (pattern, flags) = (units(pattern), units(flags));
+                self.builder.emit(Op::NewRegExp, &[dst, pattern, flags]);
+            }
             ExprKind::String(value) => {
                 let value = self.builder.string(value);
                 self.builder.emit(Op::LoadConst, &[dst, value]);
@@ -3482,6 +3490,7 @@ impl<'a, 't> Compiler<'a, 't> {
                 | ExprKind::Bool(_)
                 | ExprKind::Number(_)
                 | ExprKind::BigInt(_)
+                | ExprKind::RegExp { .. }
                 | ExprKind::String(_)
                 | ExprKind::Ident(_)
                 | ExprKind::This

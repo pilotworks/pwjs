@@ -287,6 +287,24 @@ fn generators_and_async_functions() {
 }
 
 #[test]
+fn regular_expressions() {
+    assert_trees(&[
+        ("/a/g", "/a/g"),
+        ("a = /=/", "(= a /=/)"),
+        ("a / b / c", "(/ (/ a b) c)"),
+        ("/[/]\\//u.test(a)", "(call (. /[/]\\//u test) a)"),
+    ]);
+    assert_errors(
+        InvalidRegExp,
+        &["/(/", "/a**/", "/\\u{1/u", "/(?<a>.)(?<a>.)/"],
+    );
+    assert_errors(
+        Lex(LexErrorKind::InvalidRegExpFlags),
+        &["/a/gg", "/a/x", "/a/uv"],
+    );
+}
+
+#[test]
 fn optional_chains() {
     assert_trees(&[
         ("a?.b", "(chain (?. a b))"),
@@ -954,12 +972,7 @@ fn strict_mode_errors() {
 
 #[test]
 fn syntax_for_later_milestones_is_reported_as_unsupported() {
-    for (source, feature) in [
-        ("/a/g", "regular expressions"),
-        ("a = /=/", "regular expressions"),
-        ("import 'a'", "import"),
-        ("export var a", "export"),
-    ] {
+    for (source, feature) in [("import 'a'", "import"), ("export var a", "export")] {
         assert_eq!(error(source).0, Unsupported(feature), "{source:?}");
     }
     // `async` alone is an ordinary name.

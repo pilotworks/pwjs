@@ -6,7 +6,9 @@
 )]
 
 mod arrays;
+mod atomics;
 mod bigints;
+mod buffers;
 mod builtins;
 mod cells;
 mod classes;
@@ -32,14 +34,18 @@ mod object;
 mod operators;
 mod promises;
 mod property;
+mod proxies;
+mod regexps;
 mod rooted;
 mod stack;
 mod strings;
 mod structure;
 mod symbols;
+mod typed_arrays;
 mod uri;
 pub mod value;
 mod vm;
+mod weak_refs;
 
 pub use cells::{JsBigInt, JsString, Symbol};
 pub use convert::number_to_string;

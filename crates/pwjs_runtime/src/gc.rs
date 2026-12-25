@@ -84,6 +84,13 @@ impl Vm {
             protos,
             eval_function,
             promise_class,
+            regexp_class,
+            regexp_exec,
+            regexp_cache: _,
+            buffer_classes,
+            typed_arrays,
+            kept_alive,
+            registries,
             jobs,
             rejections,
             pending: exception,
@@ -112,9 +119,17 @@ impl Vm {
                 array_values,
                 eval_function,
                 promise_class,
+                regexp_class,
+                regexp_exec,
             ];
             jobs.iter().for_each(|job| job.trace(tracer));
             rejections.trace(tracer);
+            buffer_classes[..].trace(tracer);
+            kept_alive.trace(tracer);
+            for (prototype, class) in typed_arrays.iter() {
+                prototype.trace(tracer);
+                class.trace(tracer);
+            }
             functions.map(|function| *function).trace(tracer);
             for (_, symbol) in symbols.all() {
                 symbol.trace(tracer);
@@ -145,6 +160,12 @@ impl Vm {
         let clear_weak = |tracer: &Tracer<'_>| {
             // Without this, every property name ever used would stay.
             atoms.retain(|_, string| tracer.is_marked((*string).into()));
+            registries.retain(|registry| tracer.is_marked((*registry).into()));
+            for registry in registries.iter() {
+                if let ObjectKind::FinalizationRegistry(registry) = &registry.kind {
+                    registry.clear_dead(tracer);
+                }
+            }
         };
         // SAFETY: these are all roots, together with what native code holds on
         // the stack.
@@ -286,6 +307,7 @@ unsafe impl Trace for Object {
             | ObjectKind::Array(_)
             | ObjectKind::Date(_)
             | ObjectKind::RawJson
+            | ObjectKind::ArrayBuffer(_)
             | ObjectKind::Global
             // These come from the engine or the host API, which gives them no
             // way to hold on to values.
@@ -312,7 +334,14 @@ unsafe impl Trace for Object {
             ObjectKind::Closure(closure) => {
                 closure.values.iter().for_each(|value| value.get().trace(tracer));
             }
+            ObjectKind::Proxy(proxy) => proxy.trace(tracer),
+            ObjectKind::TypedArray(array) => array.view.buffer.trace(tracer),
+            ObjectKind::DataView(view) => view.buffer.trace(tracer),
+            ObjectKind::WeakRef(cell) => cell.trace(tracer),
+            ObjectKind::FinalizationRegistry(registry) => registry.trace(tracer),
             ObjectKind::Promise(data) => data.trace(tracer),
+            ObjectKind::RegExp(data) => data.trace(tracer),
+            ObjectKind::RegExpStringIterator(iterator) => iterator.trace(tracer),
             ObjectKind::Coroutine(coroutine) => coroutine.trace(tracer),
             ObjectKind::AsyncFromSyncIterator(iterator) => iterator.trace(tracer),
             ObjectKind::Map(table) | ObjectKind::Set(table) => table.trace(tracer),

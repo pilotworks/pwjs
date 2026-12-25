@@ -2,7 +2,7 @@
 
 Feature coverage of pwjs against ECMAScript, V8 and JSC.
 
-**Currently the language core, objects and exceptions run (M1 to M3), and part of M4.** The milestones in the tables come from the [roadmap](roadmap.md).
+**Currently the language and its builtins run (M1 to M6), except for `Intl` and the newer features listed below.** The milestones in the tables come from the [roadmap](roadmap.md).
 
 ## Legend
 
@@ -48,8 +48,8 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | `Object`, `Function` | M2–M4 | 🟡 | complete; test262 passes, apart from tests that need later features |
 | `Array` | M2–M4 | 🟡 | complete; test262 passes, apart from tests that need later features |
 | `Error` and its subclasses, `cause` | M3 | 🟡 | complete; test262 passes, apart from tests that need later features |
-| `Symbol` | M4 | 🟡 | complete, but nothing uses the symbols for RegExp and async iteration yet |
-| `String` | M4 | 🟡 | the methods that create regular expressions need M6. `localeCompare` uses a simple order of its own, as there is no `Intl` |
+| `Symbol` | M4 | 🟡 | complete; test262 passes, apart from tests that need later features |
+| `String` | M4 | 🟡 | complete. `localeCompare` uses a simple order of its own, as there is no `Intl` |
 | `Number`, `Math` | M4 | 🟡 | complete. `toLocaleString` always uses the English format |
 | `JSON` | M4 | 🟡 | complete, with `rawJSON` and the source text for revivers; test262 passes, apart from tests that need later features |
 | `Date` | M4 | 🟡 | complete. The locale methods always use the English format, and `toString` shows the IANA name of the time zone |
@@ -58,12 +58,12 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | Iterator helpers | M4 | 🟡 | complete, with `Iterator.concat`; test262 passes, apart from tests that need later features |
 | `Set` operations | M4 | 🟡 | complete; test262 passes, apart from tests that need later features |
 | `Promise` | M5 | 🟡 | complete, including `withResolvers`, `try` and `AggregateError`; test262 passes, apart from tests that need later features |
-| `RegExp` | M6 | ⬜ | `v` flag, named groups, lookbehind |
-| `RegExp.escape`, pattern modifiers | M6 | ⬜ | ES2025 |
-| `Proxy`, `Reflect` | M6 | ⬜ | |
-| `ArrayBuffer`, `TypedArray`, `DataView` | M6 | ⬜ | including resizable buffers and `Float16Array` |
-| `SharedArrayBuffer`, `Atomics` | M6 | ⬜ | real sharing between threads needs an agent model |
-| `WeakRef`, `FinalizationRegistry` | M6 | ⬜ | |
+| `RegExp` | M6 | 🟡 | complete, with the `v` flag, named groups and lookbehind. Known failures of the engine, see D-08. The static properties such as `RegExp.$1` are missing |
+| `RegExp.escape`, pattern modifiers | M6 | ✅ | |
+| `Proxy`, `Reflect` | M6 | 🟡 | complete; test262 passes, apart from tests that need later features |
+| `ArrayBuffer`, `TypedArray`, `DataView` | M6 | 🟡 | complete, with resizable buffers and `Float16Array`; test262 passes, apart from tests that need later features. A buffer has less than 4 GiB |
+| `SharedArrayBuffer`, `Atomics` | M6 | 🟡 | for a single thread: real sharing needs an agent model. `Atomics.wait` throws, as on the main thread of a browser, and `waitAsync` is missing |
+| `WeakRef`, `FinalizationRegistry` | M6 | 🟡 | complete; callbacks run after a script or job. As the GC scans the native stack conservatively, a target can stay longer than expected |
 
 ## Newer features
 

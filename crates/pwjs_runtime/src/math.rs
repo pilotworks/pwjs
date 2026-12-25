@@ -54,6 +54,7 @@ impl Vm {
             "exp": f64::exp,
             "expm1": f64::exp_m1,
             "floor": f64::floor,
+            "f16round": crate::buffers::f16_round,
             "fround": |n| f64::from(n as f32),
             "log": f64::ln,
             "log10": f64::log10,

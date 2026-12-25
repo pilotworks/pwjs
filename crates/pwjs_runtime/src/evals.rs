@@ -111,7 +111,7 @@ impl Vm {
     /// Defines the global functions that test262 expects from its host: `evalScript` runs a
     /// script, and `unsupported` fails with an error that scripts cannot catch.
     pub fn define_test_functions(&mut self) {
-        let methods: [(&str, u32, Builtin); 2] = [
+        let methods: [(&str, u32, Builtin); 3] = [
             ("evalScript", 1, |vm, _, args| {
                 let text = vm.to_js_string(arg(args, 0))?.to_string_lossy();
                 let arena = Arena::new();
@@ -127,6 +127,10 @@ impl Vm {
                 let script = ObjectKind::Function(Function::new(code, None));
                 let script = vm.alloc(Object::new(structure, script));
                 vm.execute(script, Value::UNDEFINED, &[], Value::UNDEFINED)
+            }),
+            ("detachArrayBuffer", 1, |vm, _, args| {
+                vm.detach_buffer(arg(args, 0))?;
+                Ok(Value::NULL)
             }),
             ("unsupported", 0, |vm, _, _| {
                 Err(vm.throw(ErrorKind::Unsupported, "this function of the host"))

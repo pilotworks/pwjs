@@ -110,11 +110,6 @@ impl Vm {
         Ok(!matcher.is_undefined() && to_boolean(matcher))
     }
 
-    /// Creates a regular expression from a pattern given as any value.
-    fn new_regexp(&mut self, _pattern: Value, _flags: &str) -> Result {
-        Err(self.throw(ErrorKind::Unsupported, "regular expressions"))
-    }
-
     /// Joins strings that are already converted.
     pub(crate) fn concat_strings(&mut self, strings: &[Value]) -> Result {
         if let [string] = strings {
@@ -699,8 +694,8 @@ fn replace(vm: &mut Vm, this: Value, args: &[Value], all: bool) -> Result {
             Some(template) => {
                 let matched = Match {
                     string: units,
+                    matched: wanted_units,
                     start,
-                    end: start + wanted_units.len(),
                     captures: &[],
                     groups: None,
                 };
@@ -734,8 +729,9 @@ fn replace(vm: &mut Vm, this: Value, args: &[Value], all: bool) -> Result {
 /// What a replacement text can refer to.
 pub(crate) struct Match<'a> {
     pub string: &'a [u16],
+    /// Not always a part of the string, as `exec` can return anything.
+    pub matched: &'a [u16],
     pub start: usize,
-    pub end: usize,
     /// Strings, or `undefined` for groups that did not take part.
     pub captures: &'a [Value],
     pub groups: Option<Gc<Object>>,
@@ -745,6 +741,7 @@ impl Match<'_> {
     /// <https://tc39.es/ecma262/#sec-getsubstitution>
     pub fn substitute(&self, vm: &mut Vm, template: &[u16], out: &mut Vec<u16>) -> Result<()> {
         const DOLLAR: u16 = b'$' as u16;
+        let end = self.start + self.matched.len();
         let digit = |index: usize| {
             let unit = *template.get(index)?;
             let digit = unit
@@ -763,10 +760,10 @@ impl Match<'_> {
             let mut used = 2;
             match next {
                 b'$' => out.push(DOLLAR),
-                b'&' => out.extend_from_slice(&self.string[self.start..self.end]),
+                b'&' => out.extend_from_slice(self.matched),
                 b'`' => out.extend_from_slice(&self.string[..self.start]),
                 b'\'' => {
-                    out.extend_from_slice(self.string.get(self.end..).unwrap_or(&[]));
+                    out.extend_from_slice(self.string.get(end..).unwrap_or(&[]));
                 }
                 b'0'..=b'9' => {
                     let first = digit(index + 1).unwrap_or(0);

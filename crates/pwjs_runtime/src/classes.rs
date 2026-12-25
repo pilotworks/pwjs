@@ -126,11 +126,7 @@ impl Vm {
                 let (base, this) = (get(b), get(b + 1));
                 let key = self.to_property_key(get(c))?;
                 let base = self.check_super(base, key)?;
-                let value = match self.find_property(base, key) {
-                    Some(slot) => self.slot_value(slot, this)?,
-                    None => Value::UNDEFINED,
-                };
-                set(a, value);
+                set(a, self.get_with_receiver(base, key, this)?);
             }
             Op::SetSuper => {
                 let (base, this) = (get(a), get(a + 1));

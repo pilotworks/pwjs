@@ -25,6 +25,16 @@ pub(crate) struct ArrayIterator {
     listing: Listing,
 }
 
+impl ArrayIterator {
+    pub fn new(object: Gc<Object>, listing: Listing) -> Self {
+        Self {
+            object: Cell::new(Some(object)),
+            next: Cell::new(0),
+            listing,
+        }
+    }
+}
+
 pub(crate) struct StringIterator {
     pub string: Gc<JsString>,
     next: Cell<usize>,
@@ -184,11 +194,7 @@ impl Vm {
     /// <https://tc39.es/ecma262/#sec-createarrayiterator>
     fn new_array_iterator(&mut self, this: Value, listing: Listing) -> Result {
         let object = self.to_object(this)?;
-        let kind = ObjectKind::ArrayIterator(ArrayIterator {
-            object: Cell::new(Some(object)),
-            next: Cell::new(0),
-            listing,
-        });
+        let kind = ObjectKind::ArrayIterator(ArrayIterator::new(object, listing));
         let structure = self.root_structure(Some(self.array_iterator_prototype));
         Ok(Value::from_cell(self.alloc(Object::new(structure, kind))))
     }
@@ -199,7 +205,12 @@ impl Vm {
         };
         // Getters can call this again, so the order matters.
         let index = state.next.get();
-        if index >= self.length_of(object)? {
+        let length = if matches!(object.kind, ObjectKind::TypedArray(_)) {
+            self.check_typed_array(Value::from_cell(object))?.1 as u64
+        } else {
+            self.length_of(object)?
+        };
+        if index >= length {
             state.object.set(None);
             return Ok(None);
         }

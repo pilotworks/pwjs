@@ -2,17 +2,16 @@
 # --update` adds new failures as `unclassified` and removes tests that pass by now.
 #
 # A test that fails in one mode only has `(strict)` or `(sloppy)` after its path.
-test/built-ins/Object/getOwnPropertyNames/15.2.3.4-4-1.js: needs JSON, M4
-test/built-ins/Object/seal/seal-bigint64array.js: needs typed arrays, M6
-test/built-ins/Object/seal/seal-biguint64array.js: needs typed arrays, M6
-test/built-ins/Object/seal/seal-float32array.js: needs typed arrays, M6
-test/built-ins/Object/seal/seal-int16array.js: needs typed arrays, M6
-test/built-ins/Object/seal/seal-uint16array.js: needs typed arrays, M6
-test/built-ins/Object/seal/seal-uint32array.js: needs typed arrays, M6
-test/built-ins/Object/seal/seal-uint8clampedarray.js: needs typed arrays, M6
-test/built-ins/Symbol/prototype/description/this-val-non-symbol.js: needs Proxy, M6
-test/language/expressions/typeof/built-in-ordinary-objects-no-call.js: needs Reflect, M6
-test/language/expressions/typeof/native-call.js: needs RegExp, M6
+test/annexB/built-ins/RegExp/RegExp-leading-escape-BMP.js: the source text of `eval` cannot have unpaired surrogates
+test/annexB/built-ins/RegExp/RegExp-trailing-escape-BMP.js: the source text of `eval` cannot have unpaired surrogates
+test/built-ins/RegExp/named-groups/duplicate-names-exec.js: a limit of the RegExp engine, see D-08
+test/built-ins/RegExp/named-groups/duplicate-names-match.js: a limit of the RegExp engine, see D-08
+test/built-ins/RegExp/named-groups/duplicate-names-test.js: a limit of the RegExp engine, see D-08
+test/built-ins/RegExp/unicodeSets/class-string-disjunction-ignorecase.js: a limit of the RegExp engine, see D-08
+test/built-ins/RegExp/unicodeSets/property-escape-complement-ignorecase.js: a limit of the RegExp engine, see D-08
+test/built-ins/RegExp/unicodeSets/property-escape-ignorecase-simple-case-folding.js: a limit of the RegExp engine, see D-08
 test/language/identifier-resolution/assign-to-global-undefined.js: finds out that the variable does not exist only after evaluating the value
-test/language/statements/class/elements/public-class-field-initialization-is-visible-to-proxy.js: needs Proxy, M6
-test/language/statements/class/subclass/builtin-objects/Proxy/no-prototype-throws.js: needs Proxy, M6
+test/language/literals/regexp/S7.8.5_A1.1_T2.js: the source text of `eval` cannot have unpaired surrogates
+test/language/literals/regexp/S7.8.5_A1.4_T2.js: the source text of `eval` cannot have unpaired surrogates
+test/language/literals/regexp/S7.8.5_A2.1_T2.js: the source text of `eval` cannot have unpaired surrogates
+test/language/literals/regexp/S7.8.5_A2.4_T2.js: the source text of `eval` cannot have unpaired surrogates
