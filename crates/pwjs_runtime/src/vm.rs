@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use pwjs_bytecode::{CodeBlock, GlobalKind};
 use pwjs_gc::{Cell, Gc, Heap, StackBase};
+use pwjs_syntax::stack;
 
 use crate::cells::{JsString, Symbol};
 use crate::code::Source;
@@ -26,8 +27,6 @@ pub struct Vm {
     pub(crate) stack: Stack,
     /// Where the next frame goes when native code calls a function.
     pub(crate) stack_top: NonNull<u64>,
-    /// How many times the interpreter has been entered from native code.
-    pub(crate) native_depth: u32,
     /// While a script runs, the part of the native stack to scan for roots.
     pub(crate) stack_base: Option<StackBase>,
     pub(crate) gc_pauses: u32,
@@ -182,7 +181,6 @@ impl Vm {
             heap,
             stack_top: stack.bottom(),
             stack,
-            native_depth: 0,
             stack_base: None,
             gc_pauses: 0,
             root_lists: RootLists::default(),
@@ -297,7 +295,8 @@ impl Vm {
         }
         StackBase::enter(|base| {
             self.stack_base = Some(base);
-            let result = self.run_verified(code, Source::new(name, source));
+            let source = Source::new(name, source);
+            let result = stack::enter(|| self.run_verified(code, source));
             let result = result.map_err(|Throw| self.take_error());
             self.stack_base = None;
             result

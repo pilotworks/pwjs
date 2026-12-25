@@ -30,7 +30,7 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | `for...in` | M2 | 🟡 | test262 passes, apart from tests that need later features |
 | `throw`, `try`/`catch`/`finally` | M3 | 🟡 | test262 passes, apart from tests that need later features |
 | Destructuring, spread, default and rest parameters | M4 | 🟡 | test262 passes, apart from tests that need later features |
-| Template literals, tagged templates | M4 | ⬜ | |
+| Template literals, tagged templates | M4 | 🟡 | test262 passes, apart from tests that need later features |
 | Classes, `super`, private members, static blocks | M4 | 🟡 | test262 passes, apart from tests that need later features. Private members cannot be added to a non-extensible object, which is still a [proposal](https://github.com/tc39/proposal-nonextensible-applies-to-private) but in test262 |
 | `for...of`, the iterator protocol | M4 | 🟡 | test262 passes, apart from tests that need later features |
 | BigInt | M4 | ⬜ | |
@@ -45,12 +45,12 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 
 | Group | Milestone | pwjs | Notes |
 |---|---|---|---|
-| `Object`, `Function` | M2–M4 | 🟡 | missing `Object.groupBy`, `Object.prototype.__proto__` and creating functions from strings |
-| `Array` | M2–M4 | 🟡 | missing `flat`, `flatMap`, `copyWithin`, `toSorted`, `toReversed`, `toSpliced`, `with` and `toLocaleString` |
+| `Object`, `Function` | M2–M4 | 🟡 | missing `Object.prototype.__proto__` and creating functions from strings |
+| `Array` | M2–M4 | 🟡 | complete; test262 passes, apart from tests that need later features |
 | `Error` and its subclasses, `cause` | M3 | 🟡 | `AggregateError` comes with `Promise`, M5 |
 | `Symbol` | M4 | 🟡 | complete, but nothing uses the symbols for RegExp and async iteration yet |
-| `String` | M4 | 🟡 | only conversion with `String`, `fromCharCode` and iteration. `normalize` needs Unicode data |
-| `Number`, `Math` | M4 | 🟡 | `Math` is complete. `Number` misses `toFixed`, `toPrecision`, `toExponential`, `toLocaleString` and `toString` with a radix |
+| `String` | M4 | 🟡 | the methods that create regular expressions need M6. `localeCompare` uses a simple order of its own, as there is no `Intl` |
+| `Number`, `Math` | M4 | 🟡 | complete. `toLocaleString` always uses the English format |
 | `JSON` | M4 | ⬜ | |
 | `Date` | M4 | ⬜ | needs the operating system's time zone data |
 | `Map`, `Set`, `WeakMap`, `WeakSet` | M4 | ⬜ | iterate correctly while being modified |
@@ -130,5 +130,6 @@ Each update adds a row, including the commit of the test262 suite because the nu
 | 2026-12-25 | end of M3 | `3bdf15a6` | 103,970 | 20,892 (20.1%) | 197 | 11,447 | 71,434 |
 | 2026-12-25 | M4: destructuring, spread, symbols, iterators | `3bdf15a6` | 103,970 | 26,274 (25.3%) | 161 | 7,800 | 69,735 |
 | 2026-12-25 | M4: classes | `3bdf15a6` | 103,970 | 33,930 (32.6%) | 179 | 5,235 | 64,626 |
+| 2026-12-25 | M4: templates, methods of String, Number and Array | `3bdf15a6` | 103,970 | 36,940 (35.5%) | 45 | 5,203 | 61,782 |
 
 Report the pass rate over all tests, skipped ones included, so that skipping tests does not improve the number.

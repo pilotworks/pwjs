@@ -345,6 +345,26 @@ fn fmt_unchained(expr: &Expr<'_>, f: &mut Formatter<'_>) -> fmt::Result {
             f.write_char(')')
         }
         ExprKind::NewTarget => f.write_str("new.target"),
+        ExprKind::Template(template) => {
+            f.write_str("(template")?;
+            for (i, part) in template.parts.iter().enumerate() {
+                f.write_char(' ')?;
+                fmt_string(part.cooked.unwrap_or(part.raw), f)?;
+                spaced(f, template.substitutions.get(i))?;
+            }
+            f.write_char(')')
+        }
+        ExprKind::TemplateObject(template) => {
+            f.write_str("(strings")?;
+            for part in template.parts {
+                f.write_char(' ')?;
+                match part.cooked {
+                    Some(cooked) => fmt_string(cooked, f)?,
+                    None => f.write_char('_')?,
+                }
+            }
+            f.write_char(')')
+        }
         ExprKind::PrivateName(name) => f.write_str(name),
         ExprKind::New { callee, args } => {
             write!(f, "(new {callee}")?;

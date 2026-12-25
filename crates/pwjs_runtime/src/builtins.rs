@@ -8,7 +8,7 @@ use crate::cells::{Accessor, JsString, Symbol};
 use crate::convert::to_boolean;
 use crate::error::{ErrorKind, Throw};
 use crate::errors::to_string_value;
-use crate::iterators::{array_from, object_from_entries};
+use crate::iterators::{array_from, object_from_entries, object_group_by};
 use crate::object::{
     BoundFunction, NativeCall, NativeFunction, Object, ObjectKind, accessor, is_callable,
 };
@@ -17,6 +17,7 @@ use crate::property::{Attributes, Descriptor, PropertyKey, Slot};
 use crate::rooted::RootedVec;
 use crate::value::Value;
 use crate::vm::Vm;
+use crate::{number_format, strings};
 
 pub(crate) type Result<T = Value> = std::result::Result<T, Throw>;
 /// The most arguments that `apply` passes, which is less than the stack holds.
@@ -63,16 +64,17 @@ impl Vm {
         self.define(global, key, Value::from_cell(global), Attributes::HIDDEN);
 
         let prototype = self.object_prototype;
-        let methods: [(&str, u32, Builtin); 5] = [
+        let methods: [(&str, u32, Builtin); 6] = [
             ("hasOwnProperty", 1, object_has_own_property),
             ("isPrototypeOf", 1, object_is_prototype_of),
             ("propertyIsEnumerable", 1, object_property_is_enumerable),
+            ("toLocaleString", 0, object_to_locale_string),
             ("toString", 0, object_to_string),
             ("valueOf", 0, object_value_of),
         ];
         self.define_methods(prototype, &methods);
         let class = self.define_class("Object", 1, Box::new(object_constructor), prototype);
-        let methods: [(&str, u32, Builtin); 22] = [
+        let methods: [(&str, u32, Builtin); 23] = [
             ("assign", 2, object_assign),
             ("create", 2, object_create),
             ("defineProperties", 2, object_define_properties),
@@ -93,6 +95,7 @@ impl Vm {
             ("getOwnPropertyNames", 1, object_get_own_property_names),
             ("getOwnPropertySymbols", 1, object_get_own_property_symbols),
             ("getPrototypeOf", 1, object_get_prototype_of),
+            ("groupBy", 2, object_group_by),
             ("hasOwn", 2, object_has_own),
             ("is", 2, object_is),
             ("isExtensible", 1, object_is_extensible),
@@ -164,13 +167,11 @@ impl Vm {
         }
 
         let prototype = self.number_prototype;
-        let methods: [(&str, u32, Builtin); 2] = [
-            ("toString", 1, number_to_string_method),
-            ("valueOf", 0, number_value_of),
-        ];
-        self.define_methods(prototype, &methods);
+        self.define_methods(prototype, &number_format::METHODS);
+        self.define_methods(prototype, &[("valueOf", 0, number_value_of)]);
         self.define_class("Number", 1, Box::new(number_constructor), prototype);
 
+        self.install_string_methods();
         let prototype = self.string_prototype;
         let methods: [(&str, u32, Builtin); 2] = [
             ("toString", 0, string_value_of),
@@ -178,7 +179,11 @@ impl Vm {
         ];
         self.define_methods(prototype, &methods);
         let class = self.define_class("String", 1, Box::new(string_constructor), prototype);
-        let methods: [(&str, u32, Builtin); 1] = [("fromCharCode", 1, string_from_char_code)];
+        let methods: [(&str, u32, Builtin); 3] = [
+            ("fromCharCode", 1, string_from_char_code),
+            ("fromCodePoint", 1, strings::from_code_point),
+            ("raw", 1, strings::raw),
+        ];
         self.define_methods(class, &methods);
 
         let prototype = self.boolean_prototype;
@@ -193,6 +198,7 @@ impl Vm {
         self.install_iterators();
         self.install_number_functions();
         self.install_math();
+        self.install_uri_functions();
     }
 
     pub(crate) fn new_native(&mut self, function: NativeFunction) -> Gc<Object> {
@@ -580,6 +586,11 @@ fn object_freeze(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
 }
 
 /// <https://tc39.es/ecma262/#sec-setintegritylevel>
+/// Makes all properties of an object read-only, which is new and ordinary.
+pub(crate) fn freeze(vm: &mut Vm, object: Gc<Object>) {
+    restrict(vm, Value::from_cell(object), true).expect("ordinary objects can be frozen");
+}
+
 fn restrict(vm: &mut Vm, target: Value, freeze: bool) -> Result {
     let Some(object) = target.downcast::<Object>() else {
         return Ok(target);
@@ -709,6 +720,12 @@ pub(crate) fn object_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result 
         }
     };
     Ok(vm.new_string_from(&format!("[object {tag}]")))
+}
+
+/// <https://tc39.es/ecma262/#sec-object.prototype.tolocalestring>
+fn object_to_locale_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
+    let method = vm.get_value(this, vm.names.to_string)?;
+    vm.call(method, this, &[])
 }
 
 /// <https://tc39.es/ecma262/#sec-object.prototype.valueof>
@@ -886,25 +903,8 @@ fn primitive_value_of(
     Err(vm.throw(ErrorKind::TypeError, message))
 }
 
-fn number_value_of(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
+pub(crate) fn number_value_of(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
     primitive_value_of(vm, this, Value::is_number, "number")
-}
-
-fn number_to_string_method(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
-    let value = number_value_of(vm, this, args)?;
-    let radix = match arg(args, 0) {
-        radix if radix.is_undefined() => 10.0,
-        radix => vm.to_integer(radix)?,
-    };
-    if !(2.0..=36.0).contains(&radix) {
-        let message = "a radix must be between 2 and 36";
-        return Err(vm.throw(ErrorKind::RangeError, message));
-    }
-    if radix != 10.0 {
-        let message = "Number.prototype.toString with a radix";
-        return Err(vm.throw(ErrorKind::Unsupported, message));
-    }
-    to_string_value(vm, value)
 }
 
 fn string_value_of(vm: &mut Vm, this: Value, _: &[Value]) -> Result {

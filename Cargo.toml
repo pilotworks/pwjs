@@ -15,6 +15,7 @@ pwjs_gc = { path = "crates/pwjs_gc" }
 pwjs_jit = { path = "crates/pwjs_jit" }
 pwjs_runtime = { path = "crates/pwjs_runtime" }
 pwjs_syntax = { path = "crates/pwjs_syntax" }
+unicode-normalization = "0.1.25"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

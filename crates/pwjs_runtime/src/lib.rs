@@ -19,14 +19,17 @@ mod globals;
 mod interpreter;
 mod iterators;
 mod math;
+mod number_format;
 mod numbers;
 mod object;
 mod operators;
 mod property;
 mod rooted;
 mod stack;
+mod strings;
 mod structure;
 mod symbols;
+mod uri;
 pub mod value;
 mod vm;
 

@@ -567,17 +567,23 @@ fn deep_nesting_and_long_chains() {
         ("(class extends a{constructor(){super(", "a", ")}})"),
     ] {
         let mut deepest = 0;
-        for n in 1.. {
+        for n in (1..).step_by(9) {
             let source = [open.repeat(n), middle.into(), close.repeat(n)].concat();
             if parse_script(&Arena::new(), &source).is_err() {
                 break;
             }
             // Printing recurses as well.
-            drop(compile(&source).to_string());
+            match try_compile(&source) {
+                Ok(code) => drop(code.to_string()),
+                Err(kind) => {
+                    assert_eq!(kind, CompileErrorKind::TooDeep, "{open}");
+                    break;
+                }
+            }
             deepest = n;
         }
-        // A class takes more levels than most.
-        let least = if open.contains("class") { 10 } else { 25 };
+        // Frames are several times larger in debug builds.
+        let least = if cfg!(debug_assertions) { 10 } else { 40 };
         assert!(deepest >= least, "{open}: {deepest}");
     }
     let n = 20_000;

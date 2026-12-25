@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use crate::ast::*;
 use crate::parser::{ParseError, ParseErrorKind};
+use crate::stack;
 use crate::token::Span;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -176,7 +177,7 @@ pub fn analyze_scopes<'a>(program: &Program<'a>) -> Result<ScopeTree<'a>, ParseE
     };
     analyzer.push_scope(ScopeKind::Script, None);
     analyzer.hoist(program.body)?;
-    analyzer.visit_stmts(program.body)?;
+    stack::enter(|| analyzer.visit_stmts(program.body))?;
     analyzer.resolve_references()?;
     analyzer.map_arguments();
     Ok(analyzer.tree)
@@ -473,6 +474,7 @@ impl<'a> Analyzer<'a> {
     }
 
     fn visit_stmt(&mut self, stmt: &Stmt<'a>) -> Result<()> {
+        check_depth(stmt.span)?;
         match stmt.kind {
             StmtKind::Empty
             | StmtKind::Debugger
@@ -820,14 +822,18 @@ impl<'a> Analyzer<'a> {
     }
 
     fn visit_expr(&mut self, expr: &Expr<'a>) -> Result<()> {
+        check_depth(expr.span)?;
         // Loops on the left operand and the callee, where chains nest without
         // limit.
         let mut expr = expr;
         loop {
             expr = match expr.kind {
-                ExprKind::Null | ExprKind::Bool(_) | ExprKind::Number(_) | ExprKind::String(_) => {
-                    return Ok(());
-                }
+                ExprKind::Null
+                | ExprKind::Bool(_)
+                | ExprKind::Number(_)
+                | ExprKind::String(_)
+                | ExprKind::TemplateObject(_) => return Ok(()),
+                ExprKind::Template(template) => return self.visit_exprs(template.substitutions),
                 ExprKind::Ident(name) => {
                     let span = expr.span;
                     self.refer(Ident { name, span });
@@ -991,6 +997,14 @@ fn declares_lexically(stmts: &[Stmt<'_>]) -> bool {
         StmtKind::Function(_) | StmtKind::Class(_) => true,
         _ => false,
     })
+}
+
+fn check_depth(span: Span) -> Result<()> {
+    if stack::is_exhausted() {
+        let kind = ParseErrorKind::TooDeep;
+        return Err(ParseError { kind, span });
+    }
+    Ok(())
 }
 
 fn redeclaration(name: Ident<'_>) -> ParseError {

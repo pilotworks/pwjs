@@ -23,12 +23,12 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use pwjs_syntax::Span;
 use pwjs_syntax::ast::*;
 use pwjs_syntax::scope::{Binding, BindingId, BindingKind, ScopeId, ScopeKind, ScopeTree};
+use pwjs_syntax::{Span, stack};
 
 use crate::builder::{Builder, Label, Reg};
-use crate::code::{CodeBlock, CodeKind, Global, GlobalKind};
+use crate::code::{self, CodeBlock, CodeKind, Global, GlobalKind, TemplateStrings};
 use crate::op::Op;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +42,8 @@ pub struct CompileError {
 pub enum CompileErrorKind {
     /// Valid JavaScript that pwjs does not compile yet.
     Unsupported(&'static str),
+    /// The program is nested too deeply for the native stack.
+    TooDeep,
     /// More registers or captured variables than the encoding allows.
     FunctionTooLarge,
 }
@@ -50,6 +52,7 @@ impl fmt::Display for CompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.kind {
             CompileErrorKind::Unsupported(feature) => write!(f, "not supported yet: {feature}"),
+            CompileErrorKind::TooDeep => f.write_str("source is nested too deeply"),
             CompileErrorKind::FunctionTooLarge => f.write_str("function has too many variables"),
         }
     }
@@ -63,6 +66,10 @@ type Result<T, E = CompileError> = std::result::Result<T, E>;
 ///
 /// Running the code returns the completion value of the script.
 pub fn compile_script<'a>(program: &Program<'a>, scopes: &ScopeTree<'a>) -> Result<CodeBlock> {
+    stack::enter(|| compile_program(program, scopes))
+}
+
+fn compile_program<'a>(program: &Program<'a>, scopes: &ScopeTree<'a>) -> Result<CodeBlock> {
     let slots = env_slots(scopes);
     let mut compiler = Compiler::new(scopes, &slots, ScopeTree::SCRIPT, program.strict);
     let completion = compiler.builder.alloc();
@@ -125,6 +132,7 @@ struct Compiler<'a, 't> {
     is_derived: bool,
     builder: Builder,
     functions: Vec<CodeBlock>,
+    templates: Vec<TemplateStrings>,
     /// Where the variables of this function that are not captured live.
     registers: HashMap<BindingId, Reg>,
     /// The environments created by the open scopes of this function.
@@ -266,6 +274,7 @@ impl<'a, 't> Compiler<'a, 't> {
             is_derived: false,
             builder: Builder::default(),
             functions: Vec::new(),
+            templates: Vec::new(),
             registers: HashMap::new(),
             envs: Vec::new(),
             initialized: HashSet::new(),
@@ -304,6 +313,7 @@ impl<'a, 't> Compiler<'a, 't> {
             code: self.builder.code,
             constants: self.builder.constants,
             functions: self.functions,
+            templates: self.templates,
             globals: Vec::new(),
             handlers: self.builder.handlers,
             positions: self.builder.positions,
@@ -667,6 +677,7 @@ impl<'a, 't> Compiler<'a, 't> {
     }
 
     fn stmt(&mut self, stmt: &'a Stmt<'a>) -> Result<()> {
+        check_depth(stmt.span)?;
         let mark = self.builder.mark();
         let labels = std::mem::take(&mut self.pending_labels);
         // These have the value `undefined` unless something in them has another.
@@ -1054,6 +1065,7 @@ impl<'a, 't> Compiler<'a, 't> {
     /// Takes `value` apart. It must not be in the register of a variable that the
     /// pattern assigns.
     fn bind(&mut self, pattern: &Pattern<'a>, value: Reg, binds: Binds) -> Result<()> {
+        check_depth(pattern.span())?;
         let mark = self.builder.mark();
         match pattern {
             Pattern::Ident(name) if binds == Binds::New => {
@@ -1860,6 +1872,7 @@ impl<'a, 't> Compiler<'a, 't> {
 
     /// Like [`Self::expr`], and names an anonymous function `name`.
     fn named_expr(&mut self, expr: &Expr<'a>, name: &str, dst: Reg) -> Result<()> {
+        check_depth(expr.span)?;
         let mark = self.builder.mark();
         match expr.kind {
             ExprKind::Null => self.builder.emit(Op::LoadNull, &[dst]),
@@ -1906,6 +1919,8 @@ impl<'a, 't> Compiler<'a, 't> {
                 self.read(self.place(Ident { name, span }), dst);
             }
             ExprKind::Class(class) => self.class(class, ClassName::Known(name), dst)?,
+            ExprKind::Template(template) => self.template(template, dst)?,
+            ExprKind::TemplateObject(template) => self.template_object(template, dst),
             ExprKind::Binary { .. }
             | ExprKind::Logical { .. }
             | ExprKind::Call { .. }
@@ -2003,6 +2018,7 @@ impl<'a, 't> Compiler<'a, 't> {
 
     /// Evaluates `expr` without using the result.
     fn effect(&mut self, expr: &Expr<'a>) -> Result<()> {
+        check_depth(expr.span)?;
         let mark = self.builder.mark();
         match expr.kind {
             ExprKind::Paren(inner) => self.effect(inner)?,
@@ -2303,6 +2319,51 @@ impl<'a, 't> Compiler<'a, 't> {
             self.append(arg, array)?;
         }
         Ok(array)
+    }
+
+    /// Compiles a template without a tag.
+    #[inline(never)]
+    fn template(&mut self, template: &Template<'a>, dst: Reg) -> Result<()> {
+        let first = self.builder.mark();
+        let mut substitutions = template.substitutions.iter();
+        for part in template.parts {
+            let text = part.cooked.expect("the parser checked the escapes");
+            if !text.is_empty() {
+                let reg = self.builder.alloc();
+                let text = self.builder.string(text);
+                self.builder.emit(Op::LoadConst, &[reg, text]);
+            }
+            if let Some(expr) = substitutions.next() {
+                let reg = self.builder.alloc();
+                self.expr(expr, reg)?;
+                // Comes before evaluating the next one.
+                self.builder
+                    .emit_at(expr.span.start, Op::ToString, &[reg, reg]);
+            }
+        }
+        let count = self.builder.mark() - first;
+        if count == 0 {
+            let empty = self.builder.string(&[]);
+            self.builder.emit(Op::LoadConst, &[dst, empty]);
+            return Ok(());
+        }
+        let source = self.builder.positions.last().map_or(0, |last| last.1);
+        self.builder
+            .emit_at(source, Op::Concat, &[dst, first, count]);
+        Ok(())
+    }
+
+    fn template_object(&mut self, template: &Template<'a>, dst: Reg) {
+        let parts = template.parts.iter();
+        let parts = parts.map(|part| code::TemplatePart {
+            cooked: part.cooked.map(Into::into),
+            raw: part.raw.into(),
+        });
+        let index = self.templates.len() as u32;
+        self.templates.push(TemplateStrings {
+            parts: parts.collect(),
+        });
+        self.builder.emit(Op::LoadTemplateObject, &[dst, index]);
     }
 
     // References
@@ -2821,7 +2882,9 @@ impl<'a, 't> Compiler<'a, 't> {
                 | ExprKind::Super
                 | ExprKind::NewTarget
                 | ExprKind::PrivateName(_)
+                | ExprKind::TemplateObject(_)
                 | ExprKind::Function(_) => return false,
+                ExprKind::Template(template) => return any(template.substitutions),
                 ExprKind::SuperCall(args) => return any(args),
                 ExprKind::Update { target: t, .. } => return target(t),
                 ExprKind::Sequence(exprs) => return any(exprs),
@@ -2894,6 +2957,7 @@ impl<'a, 't> Compiler<'a, 't> {
 
     /// Jumps to `label` if `test` converts to `when`, otherwise continues.
     fn jump_if(&mut self, test: &Expr<'a>, label: Label, when: bool) -> Result<()> {
+        check_depth(test.span)?;
         let test = test.without_parens();
         match test.kind {
             ExprKind::Bool(value) => {
@@ -2940,6 +3004,14 @@ impl<'a, 't> Compiler<'a, 't> {
         }
         Ok(())
     }
+}
+
+fn check_depth(span: Span) -> Result<()> {
+    if stack::is_exhausted() {
+        let kind = CompileErrorKind::TooDeep;
+        return Err(CompileError { kind, span });
+    }
+    Ok(())
 }
 
 impl JumpTarget<'_> {

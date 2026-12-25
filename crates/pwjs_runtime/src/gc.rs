@@ -54,7 +54,6 @@ impl Vm {
             stack,
             stack_top,
             stack_base,
-            native_depth: _,
             gc_pauses: _,
             root_lists,
             globals,
@@ -236,6 +235,9 @@ unsafe impl Trace for Code {
         self.constants.trace(tracer);
         self.keys.trace(tracer);
         self.functions.trace(tracer);
+        for site in &self.templates {
+            site.object.get().trace(tracer);
+        }
     }
 }
 

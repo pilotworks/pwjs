@@ -28,7 +28,7 @@ pwjs_syntax ← pwjs_bytecode ← pwjs_runtime ← pwjs_jit ← pwjs ← cli, te
 ## Frontend
 
 - **The lexer** runs on demand from the parser, because `/` is a division or a RegExp depending on context. It always returns `/` and `}` as punctuators; the parser calls `relex_regexp` or `relex_template_continuation` where the grammar needs something else.
-- **The parser** is recursive descent, with an operator stack for binary expressions so that each level of nesting uses little native stack. A depth limit turns excessively nested input into an error instead of a stack overflow. The limit is lower in debug builds, whose frames are much larger.
+- **The parser** is recursive descent, with an operator stack for binary expressions so that each level of nesting uses little native stack. Excessively nested input is an error instead of a stack overflow. Everything that recurses along with the input or the script checks how much of the native stack is in use, see `pwjs_syntax::stack`. The limit assumes a stack of 2 MiB.
 - **Cover grammar**: `(a, b)` can be an expression or arrow function parameters, and `[a, b]` an array or a pattern. They are parsed as expressions and converted when `=>`, `=`, `in` or `of` appears. What is only valid in a pattern, such as `{ a = 1 }`, is an error that waits until it is clear that no pattern follows.
 - **The AST** lives in an arena and is dropped once bytecode is generated. Chains such as `a + b + c` and `f()()()` nest to the left without limit, so code that walks the AST must loop on that side instead of recursing.
 - **Syntax that is not supported yet** gives a separate `Unsupported` error, distinct from real syntax errors.

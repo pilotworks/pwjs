@@ -383,3 +383,45 @@ pub(crate) fn object_from_entries(vm: &mut Vm, _: Value, args: &[Value]) -> Resu
     })?;
     Ok(Value::from_cell(result))
 }
+
+/// Calls `visit` with the key that `callback` returns for each value, and that value.
+/// <https://tc39.es/ecma262/#sec-groupby>
+pub(crate) fn group_by(
+    vm: &mut Vm,
+    items: Value,
+    callback: Value,
+    mut visit: impl FnMut(&mut Vm, Value, Value) -> Result<()>,
+) -> Result<()> {
+    if is_nullish(items) {
+        let message = format!("{} is not iterable", describe(items));
+        return Err(vm.throw(ErrorKind::TypeError, message));
+    }
+    if !is_callable(callback) {
+        return Err(vm.throw_not_callable(callback));
+    }
+    let iterator = vm.get_iterator(items)?;
+    let mut index = 0.0;
+    vm.iterate(iterator, |vm, value| {
+        let key = vm.call(callback, Value::UNDEFINED, &[value, Value::from_f64(index)])?;
+        index += 1.0;
+        visit(vm, key, value)
+    })
+}
+
+/// <https://tc39.es/ecma262/#sec-object.groupby>
+pub(crate) fn object_group_by(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    let groups = vm.new_object(None);
+    group_by(vm, arg(args, 0), arg(args, 1), |vm, key, value| {
+        let key = vm.to_property_key(key)?;
+        let group = match vm.own_property(groups, key) {
+            Some(slot) => slot.value.downcast().expect("the groups are arrays"),
+            None => {
+                let group = vm.new_array(0);
+                vm.define(groups, key, Value::from_cell(group), Attributes::DEFAULT);
+                group
+            }
+        };
+        vm.append_element(group, Some(value))
+    })?;
+    Ok(Value::from_cell(groups))
+}

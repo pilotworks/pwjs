@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 
+use pwjs_gc::Gc;
 use pwjs_syntax::{is_line_terminator, is_whitespace, parse_power_of_two_radix};
 
 use crate::cells::{JsString, Symbol};
@@ -202,6 +203,20 @@ impl Vm {
             Some(int) => Ok(int),
             None => self.to_number(value).map(f64_to_int32),
         }
+    }
+
+    /// <https://tc39.es/ecma262/#sec-tostring>
+    pub(crate) fn to_string(&mut self, value: Value) -> Result<Value, Throw> {
+        self.to_js_string(value).map(Value::from_cell)
+    }
+
+    pub(crate) fn to_js_string(&mut self, value: Value) -> Result<Gc<JsString>, Throw> {
+        if let Some(string) = value.downcast() {
+            return Ok(string);
+        }
+        let mut units = Vec::new();
+        self.append_string(value, &mut units)?;
+        Ok(self.alloc(JsString::new(units)))
     }
 
     /// Appends the result of <https://tc39.es/ecma262/#sec-tostring> to `out`.

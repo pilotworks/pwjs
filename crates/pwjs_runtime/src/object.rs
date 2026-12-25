@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 use pwjs_gc::Gc;
 use pwjs_syntax::ast::FunctionKind;
+use pwjs_syntax::stack;
 
 use crate::cells::{Accessor, Environment, JsString, KeyIterator, Symbol};
 use crate::code::Code;
@@ -20,10 +21,6 @@ use crate::rooted::RootedVec;
 use crate::structure::Structure;
 use crate::value::Value;
 use crate::vm::Vm;
-
-/// How often native code may call into the engine again, before that counts as a
-/// stack overflow. Sized for a 2 MiB native stack, like the limit of the parser.
-const MAX_NATIVE_DEPTH: u32 = if cfg!(debug_assertions) { 40 } else { 400 };
 
 pub struct Object {
     pub(crate) structure: Cell<Gc<Structure>>,
@@ -750,14 +747,14 @@ impl Vm {
 
     /// Runs `f`, which may end up here again. Throws once that nests too deeply
     /// for the native stack.
-    fn nested<R>(&mut self, f: impl FnOnce(&mut Self) -> Result<R, Throw>) -> Result<R, Throw> {
-        if self.native_depth == MAX_NATIVE_DEPTH {
+    pub(crate) fn nested<R>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<R, Throw>,
+    ) -> Result<R, Throw> {
+        if stack::is_exhausted() {
             return Err(self.throw_stack_overflow());
         }
-        self.native_depth += 1;
-        let result = f(self);
-        self.native_depth -= 1;
-        result
+        f(self)
     }
 
     /// Calls any value, throwing if it is not a function.

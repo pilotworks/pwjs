@@ -12,3 +12,4 @@ workspace = true
 pwjs_bytecode.workspace = true
 pwjs_gc.workspace = true
 pwjs_syntax.workspace = true
+unicode-normalization.workspace = true

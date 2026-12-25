@@ -4,17 +4,10 @@ use std::fmt;
 
 use crate::ast::*;
 use crate::lexer::{LexError, LexErrorKind, Lexer};
+use crate::stack;
 use crate::token::{Span, Token, TokenKind, TokenValue};
 
 use TokenKind as T;
-
-/// Nested statements and expressions allowed before the parser gives up rather
-/// than overflow the native stack.
-///
-/// Sized for a 2 MiB stack, the default for Rust threads. Unoptimized builds use
-/// several times more stack per level. `deep_nesting_is_an_error` in
-/// `tests/parser.rs` covers both.
-const MAX_DEPTH: u32 = if cfg!(debug_assertions) { 80 } else { 400 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseError {
@@ -163,6 +156,10 @@ type Result<T, E = ParseError> = std::result::Result<T, E>;
 /// Conflicting declarations such as `let a; let a;` are accepted here.
 /// [`analyze_scopes`](crate::scope::analyze_scopes) reports them.
 pub fn parse_script<'a>(arena: &'a Arena, source: &'a str) -> Result<Program<'a>> {
+    stack::enter(|| parse_program(arena, source))
+}
+
+fn parse_program<'a>(arena: &'a Arena, source: &'a str) -> Result<Program<'a>> {
     let mut lexer = Lexer::new(source)?;
     let current = lexer.next_token()?;
     let mut parser = Parser {
@@ -171,7 +168,6 @@ pub fn parse_script<'a>(arena: &'a Arena, source: &'a str) -> Result<Program<'a>
         lexer,
         current,
         prev_end: 0,
-        depth: 0,
         pattern_only: None,
         rest_with_comma: Vec::new(),
         context: Context::default(),
@@ -191,7 +187,6 @@ struct Parser<'a> {
     current: Token<'a>,
     /// Where the last consumed token ended.
     prev_end: u32,
-    depth: u32,
     /// Something in the expression just parsed that is only valid if it turns out
     /// to be a pattern, such as `{ a = 1 }`.
     pattern_only: Option<ParseError>,
@@ -339,13 +334,10 @@ impl<'a> Parser<'a> {
 
     /// Runs a parse function that can end up calling itself.
     fn nested<R>(&mut self, parse: impl FnOnce(&mut Self) -> Result<R>) -> Result<R> {
-        if self.depth == MAX_DEPTH {
+        if stack::is_exhausted() {
             return Err(self.error(ParseErrorKind::TooDeep));
         }
-        self.depth += 1;
-        let result = parse(self);
-        self.depth -= 1;
-        result
+        parse(self)
     }
 
     fn with_in<R>(&mut self, parse: impl FnOnce(&mut Self) -> Result<R>) -> Result<R> {
@@ -1300,9 +1292,8 @@ impl<'a> Parser<'a> {
                 continue;
             }
             let member_start = self.current.span;
-            // Counts as another level, as compiling a class needs a lot of stack.
             let is_derived = heritage.is_some();
-            let member = self.with_in(|p| p.nested(|p| p.parse_class_member(is_derived)))?;
+            let member = self.with_in(|p| p.parse_class_member(is_derived))?;
             let is_constructor =
                 |member: &ClassMember<'_>| matches!(member.kind, ClassMemberKind::Constructor(_));
             if is_constructor(&member) && members.iter().any(is_constructor) {
@@ -1864,7 +1855,14 @@ impl<'a> Parser<'a> {
                     return Err(self.unexpected(None));
                 }
                 T::TemplateNoSubstitution | T::TemplateHead => {
-                    return Err(self.unsupported("tagged templates"));
+                    let args = self.with_in(Self::parse_tagged_template)?;
+                    let callee = self.arena.alloc(expr);
+                    let optional = false;
+                    ExprKind::Call {
+                        callee,
+                        args,
+                        optional,
+                    }
                 }
                 T::Dot | T::QuestionDot if !optional => {
                     if self.at(T::QuestionDot) {
@@ -2000,6 +1998,72 @@ impl<'a> Parser<'a> {
         }
         self.advance()?;
         Ok(ExprKind::Array(self.arena.alloc_slice(&elements)))
+    }
+
+    // Templates
+
+    fn parse_template(&mut self) -> Result<ExprKind<'a>> {
+        let (parts, substitutions) = self.parse_template_parts(true)?;
+        Ok(ExprKind::Template(self.arena.alloc(Template {
+            parts,
+            substitutions: self.arena.alloc_slice(&substitutions),
+        })))
+    }
+
+    /// Returns the arguments for the tag.
+    fn parse_tagged_template(&mut self) -> Result<&'a [Expr<'a>]> {
+        let start = self.current.span.start;
+        let (parts, mut args) = self.parse_template_parts(false)?;
+        let template = self.arena.alloc(Template {
+            parts,
+            substitutions: &[],
+        });
+        args.insert(0, self.expr(start, ExprKind::TemplateObject(template)));
+        Ok(self.arena.alloc_slice(&args))
+    }
+
+    /// Escapes only have to be valid if `needs_cooked` is set.
+    fn parse_template_parts(
+        &mut self,
+        needs_cooked: bool,
+    ) -> Result<(&'a [TemplatePart<'a>], Vec<Expr<'a>>)> {
+        let mut parts = Vec::new();
+        let mut substitutions = Vec::new();
+        loop {
+            let Token {
+                kind, span, value, ..
+            } = self.advance_in_template()?;
+            let TokenValue::Template { cooked, raw } = value else {
+                unreachable!("template tokens carry their text");
+            };
+            if cooked.is_none() && needs_cooked {
+                return Err(error_at(
+                    span,
+                    ParseErrorKind::Lex(LexErrorKind::InvalidEscape),
+                ));
+            }
+            parts.push(TemplatePart {
+                cooked: cooked.map(|units| self.arena.alloc_slice(&units)),
+                raw: self.arena.alloc_slice(&raw),
+            });
+            if matches!(kind, T::TemplateNoSubstitution | T::TemplateTail) {
+                break;
+            }
+            substitutions.push(self.parse_expression()?);
+            if !self.at(T::RBrace) {
+                return Err(self.unexpected(Some("`}`")));
+            }
+        }
+        Ok((self.arena.alloc_slice(&parts), substitutions))
+    }
+
+    /// Returns the next part of a template. The `}` in front of it was read as a token
+    /// of its own.
+    fn advance_in_template(&mut self) -> Result<Token<'a>> {
+        if self.at(T::RBrace) {
+            self.current = self.lexer.relex_template_continuation(&self.current)?;
+        }
+        self.advance()
     }
 
     // Object literals
@@ -2225,9 +2289,7 @@ impl<'a> Parser<'a> {
                 return Err(self.unsupported("regular expressions"));
             }
             T::BigInt => return Err(self.unsupported("BigInt")),
-            T::TemplateNoSubstitution | T::TemplateHead => {
-                return Err(self.unsupported("template literals"));
-            }
+            T::TemplateNoSubstitution | T::TemplateHead => self.with_in(Self::parse_template)?,
             T::LBrace => self.with_in(Self::parse_object)?,
             T::LBracket => self.with_in(Self::parse_array)?,
             T::This => {

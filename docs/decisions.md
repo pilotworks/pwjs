@@ -15,6 +15,7 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 | D-09 | `Intl` | Deferred |
 | D-10 | Unicode data for identifiers: `unicode-id-start` | Proposed |
 | D-11 | Arena for the AST: `bumpalo` | Proposed |
+| D-12 | Unicode normalization: `unicode-normalization` | Accepted |
 
 ## D-01: Write it in Rust
 
@@ -77,3 +78,8 @@ JS RegExp has lookaround and backreferences and works on UTF-16, so the `regex` 
 **Why:** all nodes live until bytecode is generated and are then dropped together. With `bumpalo`, nodes are `Copy`, allocation is cheap, and there is no recursive `Drop`, which would overflow the stack on an expression like `a + a + ...` with tens of thousands of terms.
 **Cost:** the AST carries the arena's lifetime, and nodes cannot hold types that need `Drop`, such as `Vec` or `String`.
 **Revisit when:** the AST has to be kept or modified after parsing, for example to build tools.
+
+## D-12: Unicode normalization
+
+**Why:** `String.prototype.normalize` and `localeCompare` need the decomposition tables of Unicode, which Rust's standard library does not have.
+**Cost:** one more dependency in `pwjs_runtime`, and the Unicode version follows the crate version.

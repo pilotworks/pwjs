@@ -26,6 +26,8 @@ pub enum Operand {
     Int,
     /// An index into the nested functions.
     Function,
+    /// An index into the templates.
+    Template,
     /// The number of slots or arguments.
     Count,
     /// The word offset of an instruction.
@@ -144,6 +146,9 @@ ops! {
     /// Object, key, function.
     DefineGetter [Src Src Src] [],
     DefineSetter [Src Src Src] [],
+    /// Loads the array of strings that the tag of a template gets, always the same one
+    /// for the same place in the source.
+    LoadTemplateObject [Dst] [Template],
     /// Creates an array with this many holes.
     NewArray [Dst] [Count],
     /// Array, value. Fills the hole at an index.
@@ -255,6 +260,9 @@ ops! {
     /// Unary plus, which rejects BigInts.
     ToNumber [Dst Src] [Ic],
     ToNumeric [Dst Src] [Ic],
+    ToString [Dst Src] [],
+    /// Destination, first register. Joins the strings in this many registers.
+    Concat [Dst Src] [Count],
     Not [Dst Src] [],
     Typeof [Dst Src] [],
 

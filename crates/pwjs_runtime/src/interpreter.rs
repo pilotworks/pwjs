@@ -411,8 +411,17 @@ impl Vm {
                     let arguments = unsafe { self.create_arguments(frame, env) };
                     set!(a, Value::from_cell(arguments));
                 }
+                Op::ToString => {
+                    let value = get!(b);
+                    let string = if value.downcast::<JsString>().is_some() {
+                        value
+                    } else {
+                        check!(self.to_string(value))
+                    };
+                    set!(a, string);
+                }
                 // In a function of their own, to keep the frame of this one small.
-                Op::CreateRest | Op::CopyRest => {
+                Op::CreateRest | Op::CopyRest | Op::Concat | Op::LoadTemplateObject => {
                     let word = word!();
                     // SAFETY: `frame` is on the stack, and the instruction is
                     // verified.
@@ -747,6 +756,16 @@ impl Vm {
                     self.define(rest, key, value, Attributes::DEFAULT);
                 }
                 set(a, Value::from_cell(rest));
+            }
+            Op::Concat => {
+                // SAFETY: `verify` checked that the registers exist.
+                let strings = unsafe { frame.slice(b, word) };
+                set(a, self.concat_strings(strings)?);
+            }
+            Op::LoadTemplateObject => {
+                // SAFETY: `frame` is on the stack.
+                let code = unsafe { frame.code() };
+                set(a, self.template_object(&code.templates[word as usize]));
             }
             Op::ArrayPush => self.append_element(object(get(a)), Some(get(b)))?,
             Op::ArrayHole => self.append_element(object(get(a)), None)?,

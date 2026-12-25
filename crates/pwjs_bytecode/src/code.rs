@@ -39,6 +39,7 @@ pub struct CodeBlock {
     pub code: Vec<u32>,
     pub constants: Vec<Constant>,
     pub functions: Vec<CodeBlock>,
+    pub templates: Vec<TemplateStrings>,
     /// What a script declares globally, to set up before it runs.
     pub globals: Vec<Global>,
     /// Where to continue after an exception. The first one that covers the
@@ -70,6 +71,19 @@ pub enum CodeKind {
 pub enum Constant {
     Number(f64),
     String(Box<[u16]>),
+}
+
+/// The text of a template with a tag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplateStrings {
+    pub parts: Vec<TemplatePart>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TemplatePart {
+    /// `None` if it contains an invalid escape.
+    pub cooked: Option<Box<[u16]>>,
+    pub raw: Box<[u16]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,6 +198,7 @@ impl CodeBlock {
                 Operand::Dst | Operand::Src => value < self.registers,
                 Operand::Const => (value as usize) < self.constants.len(),
                 Operand::Function => (value as usize) < self.functions.len(),
+                Operand::Template => (value as usize) < self.templates.len(),
                 Operand::Ic => value < self.ics,
                 Operand::Target => {
                     let backward = value <= instruction.offset;
@@ -200,6 +215,7 @@ impl CodeBlock {
                 Op::CallSpread | Op::SuperCallSpread => (c, 2),
                 Op::NewClass | Op::SetSuper => (a, 2),
                 Op::GetSuper => (b, 2),
+                Op::Concat => (b, count),
                 Op::GetIterator | Op::IteratorClose | Op::IteratorAbandon => (a, 3),
                 Op::IteratorNext | Op::IteratorStep | Op::IteratorRest => (b, 3),
                 _ => (0, 0),
@@ -302,6 +318,7 @@ impl CodeBlock {
                 Operand::Int => write!(f, "{}", value as i32)?,
                 Operand::Function => write!(f, "#{}", nested_path(path, value as usize))?,
                 Operand::Count => write!(f, "{value}")?,
+                Operand::Template => write!(f, "template {value}")?,
                 Operand::Target => write!(f, "-> {value}")?,
                 Operand::Ic => write!(f, "ic{value}")?,
             }

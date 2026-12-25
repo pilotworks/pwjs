@@ -18,9 +18,10 @@ use crate::vm::Vm;
 /// 2^53 - 1, the largest length an object can have.
 const MAX_LENGTH: u64 = (1 << 53) - 1;
 
-pub(crate) const ARRAY_METHODS: [(&str, u32, Builtin); 28] = [
+pub(crate) const ARRAY_METHODS: [(&str, u32, Builtin); 35] = [
     ("at", 1, at),
     ("concat", 1, concat),
+    ("copyWithin", 2, copy_within),
     ("every", 1, every),
     ("fill", 1, fill),
     ("filter", 1, filter),
@@ -28,6 +29,8 @@ pub(crate) const ARRAY_METHODS: [(&str, u32, Builtin); 28] = [
     ("findIndex", 1, find_index),
     ("findLast", 1, find_last),
     ("findLastIndex", 1, find_last_index),
+    ("flat", 0, flat),
+    ("flatMap", 1, flat_map),
     ("forEach", 1, for_each),
     ("includes", 1, includes),
     ("indexOf", 1, index_of),
@@ -44,9 +47,13 @@ pub(crate) const ARRAY_METHODS: [(&str, u32, Builtin); 28] = [
     ("some", 1, some),
     ("sort", 1, sort),
     ("splice", 2, splice),
-    ("toLocaleString", 0, to_string),
+    ("toLocaleString", 0, to_locale_string),
+    ("toReversed", 0, to_reversed),
+    ("toSorted", 1, to_sorted),
+    ("toSpliced", 2, to_spliced),
     ("toString", 0, to_string),
     ("unshift", 1, unshift),
+    ("with", 2, with),
 ];
 
 fn key_at(vm: &mut Vm, index: u64) -> PropertyKey {
@@ -94,6 +101,11 @@ impl Vm {
         let n = self.to_number(value)?;
         // Adding zero turns -0 into 0.
         Ok(if n.is_nan() { 0.0 } else { n.trunc() + 0.0 })
+    }
+
+    /// <https://tc39.es/ecma262/#sec-isarray>
+    pub(crate) fn is_array(&mut self, object: Gc<Object>) -> Result<bool> {
+        Ok(object.is_array())
     }
 
     /// <https://tc39.es/ecma262/#sec-lengthofarraylike>
@@ -519,30 +531,198 @@ fn sort(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     if length < 2 {
         return Ok(Value::from_cell(object));
     }
-    // `undefined` sorts after everything else, and holes after that.
     let values = RootedVec::new(vm);
-    let mut undefined = 0;
     for index in 0..length {
-        match vm.get_present(object, index)? {
-            Some(value) if value.is_undefined() => undefined += 1,
-            Some(value) => values.push(value),
-            None => {}
+        if let Some(value) = vm.get_present(object, index)? {
+            values.push(value);
         }
     }
-    let order = sorted_order(vm, &values, compare)?;
-    let mut index = 0;
-    for position in order {
-        vm.put(object, index, Some(values.get(position)))?;
-        index += 1;
+    let count = values.len() as u64;
+    for (value, index) in sorted(vm, &values, compare)?.into_iter().zip(0..) {
+        vm.put(object, index, Some(value))?;
     }
-    for _ in 0..undefined {
-        vm.put(object, index, Some(Value::UNDEFINED))?;
-        index += 1;
-    }
-    for hole in index..length {
+    // Holes go to the end.
+    for hole in count..length {
         vm.put(object, hole, None)?;
     }
     Ok(Value::from_cell(object))
+}
+
+/// Returns the values in order, with `undefined` after everything else.
+fn sorted(vm: &mut Vm, values: &RootedVec, compare: Value) -> Result<RootedVec> {
+    let defined = RootedVec::new(vm);
+    for value in values.values().iter().filter(|value| !value.is_undefined()) {
+        defined.push(*value);
+    }
+    let result = RootedVec::new(vm);
+    for position in sorted_order(vm, &defined, compare)? {
+        result.push(defined.get(position));
+    }
+    for _ in defined.len()..values.len() {
+        result.push(Value::UNDEFINED);
+    }
+    Ok(result)
+}
+
+/// Reads all elements of an object, holes as `undefined`, for a method that returns a new
+/// array of this length.
+fn all_values(vm: &mut Vm, object: Gc<Object>, length: u64) -> Result<RootedVec> {
+    vm.result_array(length)?;
+    let values = RootedVec::new(vm);
+    for index in 0..length {
+        values.push(vm.get_index(object, index)?);
+    }
+    Ok(values)
+}
+
+fn to_sorted(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let compare = arg(args, 0);
+    if !compare.is_undefined() {
+        vm.check_callable(compare)?;
+    }
+    let object = vm.to_object(this)?;
+    let length = vm.length_of(object)?;
+    let values = all_values(vm, object, length)?;
+    let values = sorted(vm, &values, compare)?;
+    Ok(Value::from_cell(vm.array_from(&values)))
+}
+
+fn to_reversed(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let length = vm.length_of(object)?;
+    vm.result_array(length)?;
+    let values = RootedVec::new(vm);
+    for index in (0..length).rev() {
+        values.push(vm.get_index(object, index)?);
+    }
+    Ok(Value::from_cell(vm.array_from(&values)))
+}
+
+/// <https://tc39.es/ecma262/#sec-array.prototype.tospliced>
+fn to_spliced(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let length = vm.length_of(object)?;
+    let start = vm.to_position(arg(args, 0), length, 0)?;
+    let removed = match args {
+        [] => 0,
+        [_] => length - start,
+        _ => vm.to_integer(args[1])?.clamp(0.0, (length - start) as f64) as u64,
+    };
+    let items = args.get(2..).unwrap_or(&[]);
+    let new_length = length - removed + items.len() as u64;
+    vm.check_length(new_length)?;
+    vm.result_array(new_length)?;
+    let values = RootedVec::new(vm);
+    for index in 0..start {
+        values.push(vm.get_index(object, index)?);
+    }
+    values.extend(items);
+    for index in start + removed..length {
+        values.push(vm.get_index(object, index)?);
+    }
+    Ok(Value::from_cell(vm.array_from(&values)))
+}
+
+/// <https://tc39.es/ecma262/#sec-array.prototype.with>
+fn with(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let length = vm.length_of(object)?;
+    let relative = vm.to_integer(arg(args, 0))?;
+    let position = if relative < 0.0 {
+        length as f64 + relative
+    } else {
+        relative
+    };
+    if position < 0.0 || position >= length as f64 {
+        return Err(vm.throw(ErrorKind::RangeError, "the index is outside the array"));
+    }
+    vm.result_array(length)?;
+    let values = RootedVec::new(vm);
+    for index in 0..length {
+        let value = if index == position as u64 {
+            arg(args, 1)
+        } else {
+            vm.get_index(object, index)?
+        };
+        values.push(value);
+    }
+    Ok(Value::from_cell(vm.array_from(&values)))
+}
+
+/// <https://tc39.es/ecma262/#sec-array.prototype.copywithin>
+fn copy_within(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let length = vm.length_of(object)?;
+    let to = vm.to_position(arg(args, 0), length, 0)?;
+    let from = vm.to_position(arg(args, 1), length, 0)?;
+    let end = vm.to_position(arg(args, 2), length, length)?;
+    let count = end.saturating_sub(from).min(length - to);
+    let mut copy = |offset: u64| {
+        let value = vm.get_present(object, from + offset)?;
+        vm.put(object, to + offset, value)
+    };
+    // Backwards if the target would overwrite the source.
+    if from < to && to < from + count {
+        (0..count).rev().try_for_each(&mut copy)?;
+    } else {
+        (0..count).try_for_each(&mut copy)?;
+    }
+    Ok(Value::from_cell(object))
+}
+
+/// Appends the elements of `source` to `target`, with those of arrays in it instead of
+/// the arrays, down to `depth` levels.
+/// <https://tc39.es/ecma262/#sec-flattenintoarray>
+fn flatten(
+    vm: &mut Vm,
+    target: Gc<Object>,
+    (source, length): (Gc<Object>, u64),
+    start: u64,
+    depth: f64,
+    callback: Option<&Callback>,
+) -> Result<u64> {
+    let mut next = start;
+    for index in 0..length {
+        let Some(mut value) = vm.get_present(source, index)? else {
+            continue;
+        };
+        if let Some(callback) = callback {
+            value = callback.call(vm, value, index)?;
+        }
+        match value.downcast::<Object>() {
+            Some(array) if depth > 0.0 && vm.is_array(array)? => {
+                let length = vm.length_of(array)?;
+                let source = (array, length);
+                next = vm.nested(|vm| flatten(vm, target, source, next, depth - 1.0, None))?;
+            }
+            _ => {
+                vm.check_length(next + 1)?;
+                vm.create_index(target, next, value)?;
+                next += 1;
+            }
+        }
+    }
+    Ok(next)
+}
+
+fn flat(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    let length = vm.length_of(object)?;
+    let depth = match arg(args, 0) {
+        depth if depth.is_undefined() => 1.0,
+        depth => vm.to_integer(depth)?,
+    };
+    let array = vm.species_array(object, 0)?;
+    flatten(vm, array, (object, length), 0, depth, None)?;
+    Ok(Value::from_cell(array))
+}
+
+fn flat_map(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let callback = Callback::new(vm, this, args)?;
+    let array = vm.species_array(callback.object, 0)?;
+    let source = (callback.object, callback.length);
+    flatten(vm, array, source, 0, 1.0, Some(&callback))?;
+    Ok(Value::from_cell(array))
 }
 
 /// Returns the positions of `values` in sorted order. This is a stable merge
@@ -828,13 +1008,40 @@ fn fold(
 
 fn join(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let object = vm.to_object(this)?;
+    without_cycle(vm, object, |vm| join_elements(vm, object, arg(args, 0)))
+}
+
+/// <https://tc39.es/ecma262/#sec-array.prototype.tolocalestring>
+fn to_locale_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
+    let object = vm.to_object(this)?;
+    without_cycle(vm, object, |vm| {
+        let length = vm.length_of(object)?;
+        let mut units = Vec::new();
+        let key = vm.key_from_str("toLocaleString");
+        for index in 0..length {
+            if index > 0 {
+                units.push(u16::from(b','));
+            }
+            let value = vm.get_index(object, index)?;
+            if !is_nullish(value) {
+                let method = vm.get_value(value, key)?;
+                let text = vm.call(method, value, &[])?;
+                vm.append_string(text, &mut units)?;
+            }
+            vm.check_string_length(units.len())?;
+        }
+        Ok(vm.new_string(units))
+    })
+}
+
+fn without_cycle(vm: &mut Vm, object: Gc<Object>, join: impl FnOnce(&mut Vm) -> Result) -> Result {
     // Engines agree on this for an array inside itself, although the spec would
     // recurse forever.
     if vm.joining.contains(&object) {
         return Ok(vm.new_string([]));
     }
     vm.joining.push(object);
-    let result = join_elements(vm, object, arg(args, 0));
+    let result = join(vm);
     vm.joining.pop();
     result
 }

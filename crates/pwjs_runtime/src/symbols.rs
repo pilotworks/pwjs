@@ -3,7 +3,7 @@
 use pwjs_gc::Gc;
 
 use crate::builtins::{Builtin, Result, arg};
-use crate::cells::{JsString, Symbol};
+use crate::cells::Symbol;
 use crate::convert::Hint;
 use crate::error::ErrorKind;
 use crate::object::{Object, ObjectKind};
@@ -89,7 +89,7 @@ fn constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     }
     let description = match arg(args, 0) {
         value if value.is_undefined() => None,
-        value => Some(to_string_cell(vm, value)?),
+        value => Some(vm.to_js_string(value)?),
     };
     let symbol = vm.alloc(Symbol {
         description,
@@ -99,18 +99,9 @@ fn constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     Ok(Value::from_cell(symbol))
 }
 
-fn to_string_cell(vm: &mut Vm, value: Value) -> Result<Gc<JsString>> {
-    if let Some(string) = value.downcast() {
-        return Ok(string);
-    }
-    let mut units = Vec::new();
-    vm.append_string(value, &mut units)?;
-    Ok(vm.alloc(JsString::new(units)))
-}
-
 /// <https://tc39.es/ecma262/#sec-symbol.for>
 fn symbol_for(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
-    let key = to_string_cell(vm, arg(args, 0))?;
+    let key = vm.to_js_string(arg(args, 0))?;
     if let Some(symbol) = vm.symbol_registry.get(key.units()) {
         return Ok(Value::from_cell(*symbol));
     }

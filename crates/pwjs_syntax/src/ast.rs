@@ -504,6 +504,11 @@ pub enum ExprKind<'a> {
     SuperCall(&'a [Expr<'a>]),
     /// `new.target`
     NewTarget,
+    /// A template literal without a tag.
+    Template(&'a Template<'a>),
+    /// The first argument of a call with a template: `tag`a${b}`` is a call with
+    /// this and `b`.
+    TemplateObject(&'a Template<'a>),
     /// `#name`, only as the left side of `in`. The name starts with `#`.
     PrivateName(&'a str),
     Member(Member<'a>),
@@ -530,6 +535,21 @@ pub enum ExprKind<'a> {
     /// Marks where the parts of a chain with `?.` end. If one of them finds
     /// `undefined` or `null`, this is `undefined`.
     OptionalChain(&'a Expr<'a>),
+}
+
+/// The text of a template has one part more than there are substitutions.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Template<'a> {
+    pub parts: &'a [TemplatePart<'a>],
+    /// Empty for templates with a tag, where these are arguments.
+    pub substitutions: &'a [Expr<'a>],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TemplatePart<'a> {
+    /// `None` if it contains an invalid escape, which needs a tag.
+    pub cooked: Option<&'a [u16]>,
+    pub raw: &'a [u16],
 }
 
 /// What an assignment or update writes to.

@@ -1,14 +1,15 @@
 //! Bytecode in the form that the interpreter runs.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::ops::Range;
 use std::rc::Rc;
 
-use pwjs_bytecode::{CodeBlock, CodeKind, Constant, Handler, Op, Operand};
+use pwjs_bytecode::{CodeBlock, CodeKind, Constant, Handler, Op, Operand, TemplateStrings};
 use pwjs_gc::Gc;
 use pwjs_syntax::ast::FunctionKind;
 use pwjs_syntax::is_line_terminator;
 
+use crate::object::Object;
 use crate::property::PropertyKey;
 use crate::value::Value;
 use crate::vm::Vm;
@@ -74,11 +75,19 @@ pub(crate) struct Code {
     /// For each constant that names a global variable, its index in the VM.
     pub globals: Box<[u32]>,
     pub functions: Box<[Gc<Code>]>,
+    pub templates: Box<[TemplateSite]>,
     pub handlers: Box<[Handler]>,
     positions: Box<[(u32, u32)]>,
     source: Rc<Source>,
     /// Where the function is in the source.
     range: Range<u32>,
+}
+
+/// A template with a tag.
+pub(crate) struct TemplateSite {
+    pub strings: TemplateStrings,
+    /// The array that the tag gets, once it has been called.
+    pub object: Cell<Option<Gc<Object>>>,
 }
 
 impl Code {
@@ -150,6 +159,10 @@ impl Vm {
         let functions = block.functions.into_iter();
         let functions = functions.map(|function| self.load(function, source));
         let functions = functions.collect();
+        let templates = block.templates.into_iter().map(|strings| TemplateSite {
+            strings,
+            object: Cell::new(None),
+        });
         self.alloc(Code {
             name: block.name,
             kind,
@@ -166,6 +179,7 @@ impl Vm {
             keys: keys.into(),
             globals: globals.into(),
             functions,
+            templates: templates.collect(),
             handlers: block.handlers.into(),
             positions: block.positions.into(),
             source: source.clone(),

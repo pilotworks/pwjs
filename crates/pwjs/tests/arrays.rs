@@ -488,10 +488,8 @@ fn native_recursion_is_limited() {
     assert_errors(
         ErrorKind::RangeError,
         &[
-            "var a = []; for (var i = 0; i < 1e3; i++) a = [a]; '' + a",
             "function f() { [1].map(f) } f()",
             "function f() { f.apply(null, arguments) } f(1)",
-            "var f = () => 1; for (var i = 0; i < 1e3; i++) f = f.bind(); f()",
             "function f() { [2, 1].sort(f) } f()",
             "function f() { new (f.bind()) } new f",
             "var o = {}; o.toString = Array.prototype.toString; o.join = () => '' + o; '' + o",
@@ -514,4 +512,19 @@ fn print_converts_like_js() {
         .eval("print([1, 2], { toString() { return 'x' } }, null); print()")
         .unwrap();
     assert_eq!(*lines.borrow(), ["1,2 x null", ""]);
+}
+
+#[test]
+fn deeply_nested_objects_are_an_error() {
+    for source in [
+        "var a = []; for (var i = 0; i < 1e5; i++) a = [a]; '' + a",
+        "var f = () => 1; for (var i = 0; i < 1e4; i++) f = f.bind(); f()",
+        "var a = []; for (var i = 0; i < 1e5; i++) a = [a]; a.flat(Infinity)",
+    ] {
+        let mut runtime = Runtime::new();
+        // Everything stays alive, so collecting for each object would take forever.
+        runtime.set_gc_stress(None);
+        let err = runtime.eval(source).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::RangeError, "{source}");
+    }
 }

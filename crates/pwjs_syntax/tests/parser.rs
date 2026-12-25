@@ -200,6 +200,21 @@ fn arrays() {
 }
 
 #[test]
+fn templates() {
+    assert_trees(&[
+        ("`a${b}c`", r#"(template "a" b "c")"#),
+        ("``", r#"(template "")"#),
+        ("`${`${a}`}`", r#"(template "" (template "" a "") "")"#),
+        ("a.b`c${d}`", r#"(call (. a b) (strings "c" "") d)"#),
+        (r"a`\u`", "(call a (strings _))"),
+        ("new a`b`(c)", r#"(new (call a (strings "b")) c)"#),
+        ("`${{a: {}}}`", r#"(template "" (object (a (object))) "")"#),
+    ]);
+    assert_errors(Lex(LexErrorKind::InvalidEscape), &[r"`\u`", r"`a${b}\x`"]);
+    assert_errors(Lex(LexErrorKind::UnterminatedTemplate), &["`a${b}"]);
+}
+
+#[test]
 fn optional_chains() {
     assert_trees(&[
         ("a?.b", "(chain (?. a b))"),
@@ -874,8 +889,6 @@ fn syntax_for_later_milestones_is_reported_as_unsupported() {
         ("with (a) b", "with"),
         ("/a/g", "regular expressions"),
         ("a = /=/", "regular expressions"),
-        ("`a`", "template literals"),
-        ("a`b`", "tagged templates"),
         ("1n", "BigInt"),
         ("function* f() {}", "generators"),
         ("async function f() {}", "async functions"),
@@ -969,8 +982,8 @@ fn deep_nesting_is_an_error() {
         ("new class{a=", "a", "}"),
     ] {
         let nest = |n: usize| [open.repeat(n), middle.into(), close.repeat(n)].concat();
-        // A class takes more levels than most.
-        let least = if open.contains("class") { 15 } else { 25 };
+        // Frames are several times larger in debug builds.
+        let least = if cfg!(debug_assertions) { 10 } else { 40 };
         parse(&nest(least));
         assert_eq!(error(&nest(10_000)).0, TooDeep, "{open}");
         // The deepest accepted source must also be printable.

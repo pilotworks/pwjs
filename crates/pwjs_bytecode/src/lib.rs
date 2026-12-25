@@ -7,6 +7,8 @@ mod code;
 mod compiler;
 mod op;
 
-pub use code::{CodeBlock, CodeKind, Constant, Global, GlobalKind, Handler, Instruction};
+pub use code::{
+    CodeBlock, CodeKind, Constant, Global, GlobalKind, Handler, Instruction, TemplateStrings,
+};
 pub use compiler::{CompileError, CompileErrorKind, compile_script};
 pub use op::{Op, Operand};

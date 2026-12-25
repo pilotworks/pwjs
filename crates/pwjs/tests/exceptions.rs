@@ -270,8 +270,8 @@ new Thing().e.stack";
     // It belongs to where the error was created, and is limited.
     assert_returns(&[
         (
-            "function f() { return new Error('a') } var e = f(); try { throw e } catch (x) { return x.stack.indexOf }",
-            "undefined",
+            "function f() { return new Error('a') } var e = f(); try { throw e } catch (x) { return x.stack.indexOf('at f ') > 0 }",
+            "true",
         ),
         (
             "function f(n) { return n ? f(n - 1) : new Error } var s = f(50).stack, n = 0; for (var i = 0; i < s.length; i++) if (s[i] == '\\n') n++; return n",
