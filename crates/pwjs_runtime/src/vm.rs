@@ -89,6 +89,8 @@ pub struct Vm {
     pub(crate) async_modules: u64,
     /// Only this VM has a pointer to it, except for the values of the host.
     pub(crate) identity: Rc<()>,
+    /// See `ic.rs`.
+    pub(crate) prototype_epoch: u32,
     /// The microtasks to run once the current script or job is done.
     pub(crate) jobs: Jobs,
     /// Promises that nothing had handled when they were rejected.
@@ -295,6 +297,7 @@ impl Vm {
             started_module_env: None,
             async_modules: 0,
             identity: Rc::new(()),
+            prototype_epoch: 0,
             jobs: Jobs::default(),
             rejections: Vec::new(),
             eval_function: Value::UNDEFINED,

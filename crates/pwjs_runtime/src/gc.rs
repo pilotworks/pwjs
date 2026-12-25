@@ -96,6 +96,7 @@ impl Vm {
             started_module_env,
             async_modules: _,
             identity: _,
+            prototype_epoch: _,
             jobs,
             rejections,
             pending: exception,
@@ -235,10 +236,14 @@ unsafe impl Trace for Globals {
     }
 }
 
-// SAFETY: a string only refers to its property key.
+// SAFETY: reports the property key, and the parts of a rope.
 unsafe impl Trace for JsString {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         self.key.get().trace(tracer);
+        if let Some((first, last)) = self.parts() {
+            first.trace(tracer);
+            last.trace(tracer);
+        }
     }
 }
 

@@ -86,6 +86,11 @@ impl Structure {
         })
     }
 
+    /// Whether this is `parent` with one more property.
+    pub fn extends(&self, parent: Gc<Structure>, key: PropertyKey, attributes: Attributes) -> bool {
+        self.parent == Some((parent, key, attributes))
+    }
+
     /// Returns the keys in the order they were added.
     pub fn keys(&self) -> Vec<PropertyKey> {
         self.with_table(|table| {

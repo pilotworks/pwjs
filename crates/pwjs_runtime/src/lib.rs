@@ -24,6 +24,7 @@ mod evals;
 mod gc;
 mod globals;
 mod host;
+mod ic;
 mod interpreter;
 mod iterator_helpers;
 mod iterators;

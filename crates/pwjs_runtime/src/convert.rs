@@ -21,7 +21,7 @@ pub(crate) fn to_boolean(value: Value) -> bool {
     } else if let Some(n) = value.as_f64() {
         n != 0.0 && !n.is_nan()
     } else if let Some(string) = value.downcast::<JsString>() {
-        !string.units().is_empty()
+        !string.is_empty()
     } else if let Some(bigint) = value.downcast::<JsBigInt>() {
         bigint.0 != num_bigint::BigInt::ZERO
     } else {

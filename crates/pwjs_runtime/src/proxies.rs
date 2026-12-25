@@ -497,7 +497,9 @@ impl Vm {
             is_callable: target.is_callable(),
             is_constructor: target.is_constructor(),
         });
-        let proxy = Object::new(self.null_structure, proxy);
+        // Not shared, as inline caches must not take a proxy for an ordinary object.
+        let structure = self.dictionary(self.null_structure, None);
+        let proxy = Object::new(structure, proxy);
         Ok(Value::from_cell(self.alloc(proxy)))
     }
 

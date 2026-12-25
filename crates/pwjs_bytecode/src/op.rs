@@ -155,7 +155,7 @@ ops! {
     NewObject [Dst] [],
     /// Object, value. Defines a property of an object literal, which ignores
     /// setters and the prototype.
-    DefineNamed [Src Src] [Const],
+    DefineNamed [Src Src] [Const Ic],
     /// Object, key, value.
     DefineKeyed [Src Src Src] [],
     /// Object, key, function.

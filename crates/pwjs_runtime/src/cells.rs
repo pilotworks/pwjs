@@ -1,6 +1,6 @@
 //! The types that live in the GC heap, other than objects.
 
-use std::cell::Cell as StdCell;
+use std::cell::{Cell as StdCell, OnceCell};
 
 use num_bigint::BigInt;
 use pwjs_gc::{Cell, Gc, Tracer};
@@ -16,29 +16,99 @@ use crate::weak_refs::WeakCell;
 
 /// A string of UTF-16 code units, possibly with lone surrogates.
 ///
-/// Always flat for now. Latin-1 storage and ropes are part of milestone M7, so
-/// only [`Self::units`] may depend on the representation.
+/// Joining two long strings only refers to both, which is called a rope. The first use of
+/// the units puts them together, so only this type knows about ropes.
 pub struct JsString {
-    units: Box<[u16]>,
+    length: usize,
+    /// Empty as long as this is a rope.
+    units: OnceCell<Box<[u16]>>,
+    parts: StdCell<Option<(Gc<JsString>, Gc<JsString>)>>,
     /// This string as a property key, once something needed that.
     pub(crate) key: StdCell<Option<PropertyKey>>,
 }
 
+thread_local! {
+    /// Bytes from ropes that were put together, which the heap does not know about yet.
+    static FLATTENED: StdCell<usize> = const { StdCell::new(0) };
+}
+
 impl JsString {
+    /// Shorter results are not worth a rope.
+    const MIN_ROPE: usize = 24;
+
     pub fn new(units: impl Into<Box<[u16]>>) -> Self {
+        let units = units.into();
         Self {
+            length: units.len(),
             units: units.into(),
+            parts: StdCell::new(None),
             key: StdCell::new(None),
         }
     }
 
+    /// Joins two strings.
+    pub(crate) fn join(a: Gc<JsString>, b: Gc<JsString>) -> Self {
+        let length = a.length + b.length;
+        if length < Self::MIN_ROPE {
+            return Self::new([a.units(), b.units()].concat());
+        }
+        Self {
+            length,
+            units: OnceCell::new(),
+            parts: StdCell::new(Some((a, b))),
+            key: StdCell::new(None),
+        }
+    }
+
+    /// Returns the bytes that ropes took since the last call.
+    pub(crate) fn take_flattened_bytes() -> usize {
+        FLATTENED.take()
+    }
+
+    pub fn len(&self) -> usize {
+        self.length
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+
+    #[inline]
     pub fn units(&self) -> &[u16] {
-        &self.units
+        match self.units.get() {
+            Some(units) => units,
+            None => self.flatten(),
+        }
+    }
+
+    #[cold]
+    fn flatten(&self) -> &[u16] {
+        let (first, last) = self.parts.get().expect("a string without units is a rope");
+        // From the end, as ropes usually grow there. Not recursive, as they can be deep.
+        let mut units = vec![0; self.length];
+        let mut end = self.length;
+        let mut open = vec![first, last];
+        while let Some(string) = open.pop() {
+            if let Some(part) = string.units.get() {
+                units[end - part.len()..end].copy_from_slice(part);
+                end -= part.len();
+            } else if let Some((first, last)) = string.parts.get() {
+                open.extend([first, last]);
+            }
+        }
+        FLATTENED.set(FLATTENED.get() + size_of_val(&*units));
+        self.parts.set(None);
+        self.units.get_or_init(|| units.into())
+    }
+
+    /// Returns both parts of a rope, for the GC.
+    pub(crate) fn parts(&self) -> Option<(Gc<JsString>, Gc<JsString>)> {
+        self.parts.get()
     }
 
     /// Replaces lone surrogates.
     pub fn to_string_lossy(&self) -> String {
-        String::from_utf16_lossy(&self.units)
+        String::from_utf16_lossy(self.units())
     }
 }
 
@@ -139,7 +209,7 @@ macro_rules! cells {
 cells! {
     JsString = 0 {
         fn extra_bytes(&self) -> usize {
-            size_of_val(&*self.units)
+            self.units.get().map_or(0, |units| size_of_val(&**units))
         }
     }
     Object = 1 {
@@ -154,8 +224,14 @@ cells! {
         }
     }
     Code = 4 {
+        const HAS_WEAK: bool = true;
+
+        fn clear_weak(&self, tracer: &Tracer<'_>) {
+            self.ics.iter().for_each(|ic| ic.clear_dead(tracer));
+        }
+
         fn extra_bytes(&self) -> usize {
-            size_of_val(&*self.words)
+            size_of_val(&*self.words) + size_of_val(&*self.ics)
         }
     }
     Structure = 5 {

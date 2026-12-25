@@ -434,7 +434,9 @@ impl Vm {
                 namespace.exports.insert(key, export);
             }
             let kind = ObjectKind::Namespace(Box::new(namespace));
-            vm.alloc(Object::new(vm.null_structure, kind))
+            // Not shared, for the inline caches.
+            let structure = vm.dictionary(vm.null_structure, None);
+            vm.alloc(Object::new(structure, kind))
         });
         let tag = self.new_string_from("Module");
         let key = self.symbols.to_string_tag;

@@ -350,20 +350,27 @@ impl Vm {
 
                 Op::GetNamed => {
                     let name = word!();
-                    pc += 1;
+                    let ic = &code.ics[word!() as usize];
                     let base = get!(b);
-                    set!(a, check!(self.get_value(base, key_of(&code, name))));
+                    if let Some(object) = base.downcast::<Object>()
+                        && let Some(value) = ic.load_own(&object)
+                    {
+                        set!(a, value);
+                        continue;
+                    }
+                    set!(a, check!(self.get_cached(base, key_of(&code, name), ic)));
                 }
                 Op::SetNamed => {
                     let name = word!();
-                    pc += 1;
+                    let ic = &code.ics[word!() as usize];
                     let (base, value) = (get!(a), get!(b));
-                    check!(self.set_value(
-                        base,
-                        key_of(&code, name),
-                        value,
-                        code.is_strict_at(start)
-                    ));
+                    if let Some(object) = base.downcast::<Object>()
+                        && ic.store_own(&object, value)
+                    {
+                        continue;
+                    }
+                    let (key, strict) = (key_of(&code, name), code.is_strict_at(start));
+                    check!(self.set_cached(base, key, value, strict, ic));
                 }
                 Op::GetKeyed => {
                     pc += 1;
@@ -606,8 +613,9 @@ impl Vm {
                 }
                 Op::DefineNamed => {
                     let name = word!();
+                    let ic = &code.ics[word!() as usize];
                     let key = key_of(&code, name);
-                    self.define(object(get!(a)), key, get!(b), Attributes::DEFAULT);
+                    self.define_cached(object(get!(a)), key, get!(b), ic);
                 }
                 Op::DefineKeyed => {
                     let key = check!(self.to_property_key(get!(b)));

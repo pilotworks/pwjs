@@ -417,7 +417,7 @@ impl Vm {
                 })
             }
             key => (key == self.names.length).then(|| Slot {
-                value: Value::from_f64(string.units().len() as f64),
+                value: Value::from_f64(string.len() as f64),
                 attributes: Attributes::NONE,
             }),
         }
@@ -471,6 +471,7 @@ impl Vm {
         }
         let structure = object.structure.get();
         let Some((slot, old_attributes)) = structure.lookup(key) else {
+            self.note_prototype_change(&object);
             let next = self.extend_structure(structure, key, attributes);
             object.structure.set(next);
             object.slots.borrow_mut().push(value);
@@ -478,6 +479,7 @@ impl Vm {
             return;
         };
         if attributes != old_attributes {
+            self.note_prototype_change(&object);
             self.make_dictionary(object)
                 .set_attributes(slot, attributes);
         }
@@ -512,6 +514,7 @@ impl Vm {
         } else if matches!(object.kind, ObjectKind::Global) {
             self.globals.set_property(key, None);
         } else {
+            self.note_prototype_change(&object);
             let kept = self.make_dictionary(object).remove(key);
             if let Some(kept) = kept {
                 let mut slots = object.slots.borrow_mut();
@@ -586,7 +589,7 @@ impl Vm {
         match &object.kind {
             ObjectKind::Primitive(value) => {
                 if let Some(string) = value.downcast::<JsString>() {
-                    keys.extend((0..string.units().len() as u32).map(PropertyKey::Index));
+                    keys.extend((0..string.len() as u32).map(PropertyKey::Index));
                     has_length = true;
                 }
             }
@@ -642,6 +645,9 @@ impl Vm {
             }
             ancestor = current.prototype();
         }
+        self.note_prototype_change(&object);
+        // Marks the new one as a prototype.
+        self.root_structure(prototype);
         let structure = object.structure.get();
         let structure = if structure.has_no_properties() && !structure.is_dictionary {
             self.root_structure(prototype)

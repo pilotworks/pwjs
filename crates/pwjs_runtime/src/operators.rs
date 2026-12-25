@@ -4,6 +4,7 @@
 use std::cmp::Ordering;
 
 use pwjs_bytecode::Op;
+use pwjs_gc::Gc;
 
 use crate::bigints::{Numeric, compare_with_number, string_to_bigint};
 use crate::cells::{JsBigInt, JsString, Symbol};
@@ -133,11 +134,21 @@ impl Vm {
                 _ => Err(self.throw_mixed()),
             };
         }
-        let mut units = Vec::new();
-        self.append_string(a, &mut units)?;
-        self.append_string(b, &mut units)?;
-        self.check_string_length(units.len())?;
-        Ok(self.new_string(units))
+        let (a, b) = (self.to_js_string(a)?, self.to_js_string(b)?);
+        self.join_strings(a, b).map(Value::from_cell)
+    }
+
+    pub(crate) fn join_strings(
+        &mut self,
+        a: Gc<JsString>,
+        b: Gc<JsString>,
+    ) -> Result<Gc<JsString>, Throw> {
+        if a.is_empty() || b.is_empty() {
+            return Ok(if a.is_empty() { b } else { a });
+        }
+        self.check_string_length(a.len() + b.len())?;
+        self.heap.add_bytes(JsString::take_flattened_bytes());
+        Ok(self.alloc(JsString::join(a, b)))
     }
 
     /// <https://tc39.es/ecma262/#sec-islooselyequal>

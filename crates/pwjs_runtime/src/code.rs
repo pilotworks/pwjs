@@ -13,6 +13,7 @@ use pwjs_syntax::is_line_terminator;
 
 use crate::bigints::parse_literal;
 use crate::cells::JsBigInt;
+use crate::ic::PropertyIc;
 use crate::object::Object;
 use crate::property::PropertyKey;
 use crate::value::Value;
@@ -85,6 +86,8 @@ pub(crate) struct Code {
     pub mapped_params: Box<[Option<u32>]>,
     pub registers: u32,
     pub words: Box<[u32]>,
+    /// For the instructions with a name. Those have been renumbered.
+    pub ics: Box<[PropertyIc]>,
     pub constants: Box<[Value]>,
     /// For each constant that is a string, the property key it stands for.
     pub keys: Box<[Option<PropertyKey>]>,
@@ -153,9 +156,18 @@ impl Vm {
             CodeKind::Script => None,
             CodeKind::Function(kind) => Some(kind),
         };
+        let mut ics = Vec::new();
+        let mut words = block.code.clone();
         let mut keys = vec![None; block.constants.len()];
         let mut globals = vec![u32::MAX; block.constants.len()];
         for instruction in block.instructions() {
+            if matches!(
+                instruction.op,
+                Op::GetNamed | Op::SetNamed | Op::DefineNamed
+            ) {
+                words[instruction.end as usize - 1] = ics.len() as u32;
+                ics.push(PropertyIc::default());
+            }
             if instruction.op.word_operands().first() != Some(&Operand::Const) {
                 continue;
             }
@@ -204,7 +216,8 @@ impl Vm {
             uses_arguments: block.uses_arguments,
             mapped_params: block.mapped_params.into(),
             registers: block.registers,
-            words: block.code.into(),
+            words: words.into(),
+            ics: ics.into(),
             constants,
             keys: keys.into(),
             globals: globals.into(),
