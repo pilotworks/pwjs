@@ -5,7 +5,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 | Milestone | Contents | Status |
 |---|---|---|
 | M0 | Project scaffold | In progress: waiting for the first CI run |
-| M1 | Core language | Not started |
+| M1 | Core language | In progress: lexer done |
 | M2 | Objects and prototypes | Not started |
 | M3 | GC, exceptions, test262 | Not started |
 | M4 | ES2015+ and core builtins | Not started |

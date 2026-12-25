@@ -27,7 +27,7 @@ pwjs_syntax ← pwjs_bytecode ← pwjs_runtime ← pwjs_jit ← pwjs ← cli, te
 
 ## Frontend
 
-- **The lexer** runs on demand from the parser, because `/` is a division or a RegExp depending on context.
+- **The lexer** runs on demand from the parser, because `/` is a division or a RegExp depending on context. It always returns `/` and `}` as punctuators; the parser calls `relex_regexp` or `relex_template_continuation` where the grammar needs something else.
 - **The parser** is recursive descent, with precedence climbing for expressions. A depth limit turns excessively nested input into an error instead of a stack overflow.
 - **Cover grammar**: `(a, b)` can be an expression or arrow function parameters. It is parsed as an expression and converted when `=>` appears.
 - **The AST** lives in an arena and is dropped once bytecode is generated.

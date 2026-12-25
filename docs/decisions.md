@@ -13,6 +13,7 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 | D-07 | Code generation library for the JIT | Open |
 | D-08 | RegExp engine | Open |
 | D-09 | `Intl` | Deferred |
+| D-10 | Unicode data for identifiers: `unicode-id-start` | Proposed |
 
 ## D-01: Write it in Rust
 
@@ -62,3 +63,9 @@ JS RegExp has lookaround and backreferences and works on UTF-16, so the `regex` 
 ## D-09: `Intl` (deferred)
 
 `Intl` (ECMA-402) is a separate spec and brings in a lot of locale data. When it is done, ICU4X is the main candidate, and it has to sit behind a feature flag.
+
+## D-10: Unicode data for identifiers
+
+**Why:** the spec defines names through the `ID_Start` and `ID_Continue` properties. Rust's standard library has neither, and `unicode-ident` uses the slightly different `XID` variants.
+**Cost:** one more dependency in `pwjs_syntax`, and the Unicode version follows the crate version.
+**Revisit when:** pwjs has its own Unicode tables for RegExp or `String.prototype.normalize`.

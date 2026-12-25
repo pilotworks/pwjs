@@ -2,7 +2,7 @@
 
 pwjs is a JavaScript engine written in Rust, modeled on the architecture of JavaScriptCore.
 
-**Status: workspace scaffold in place (M0), cannot run JavaScript yet.** Most crates are still empty. Update this line at each new milestone.
+**Status: working on M1, `pwjs_syntax` has a lexer, cannot run JavaScript yet.** Most crates are still empty. Update this line at each new milestone.
 
 ## Read before changing things
 
