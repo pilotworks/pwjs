@@ -176,6 +176,10 @@ Features that pwjs does not support yet end the script with an error that JS cod
 
 Translates each bytecode straight to machine code, with no IR and no register allocation. JS registers stay on the VM stack in the same layout, so entering the JIT in the middle of a loop (OSR) only takes a jump to the address that matches the pc.
 
+Machine code keeps nothing outside of the frame between two instructions. Where it cannot go on, because an instruction has no translation or a fast path does not apply, it returns the pc. The interpreter runs that one instruction, and enters the machine code again at the next one that has an entry. So only the interpreter calls functions, throws, allocates and collects garbage, and none of these need to know about the JIT. See `pwjs_runtime::jit`.
+
+A function is compiled once its calls and rounds of loops add up to 100. `PWJS_JIT` sets another number, where 1 compiles everything at once and 0 turns the JIT off.
+
 ### Tier 3: optimizing
 
 1. Build SSA from bytecode and feedback.

@@ -10,7 +10,7 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 | D-04 | Non-moving GC with conservative native stack scanning | Accepted |
 | D-05 | `loop`/`match` dispatch on stable | Proposed |
 | D-06 | Three execution tiers | Proposed |
-| D-07 | Code generation library for the JIT | Open |
+| D-07 | Code generation for the JIT: own encoder for baseline | Accepted, open for optimizing |
 | D-08 | RegExp engine: `regress` | Accepted |
 | D-09 | `Intl` | Deferred |
 | D-10 | Unicode data for identifiers: `unicode-id-start` | Proposed |
@@ -55,12 +55,11 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 **Why:** V8 and JSC have four tiers to smooth out the performance curve, but every extra tier is another backend to maintain.
 **Revisit when:** benchmarks show too large a gap between baseline and optimizing.
 
-## D-07: Code generation library for the JIT (open)
+## D-07: Code generation for the JIT
 
-- **Baseline:** leaning towards `dynasm-rs`, for exact control over the generated code and fast compilation.
-- **Optimizing:** weighing Cranelift as the backend behind a custom IR against writing a backend.
-
-Choosing for the optimizing tier needs a prototype first, to check that deopt metadata and code patching can be expressed. Deadline: the start of M8 for baseline, the start of M10 for optimizing.
+**Baseline:** an encoder of our own in `pwjs_jit`, for the few dozen instructions that it needs. A library such as `dynasm-rs` would bring a macro language and more platforms than there are uses for so far. The only dependency is `libc`, for memory that can be executed.
+**Cost:** every new instruction needs an encoding and a test that runs it, and x86-64 needs an encoder of its own. Until then, the interpreter does everything there.
+**Optimizing:** still open. Weighing Cranelift as the backend behind a custom IR against writing a backend, which needs a prototype to check that deopt metadata can be expressed. Deadline: the start of M10.
 
 ## D-08: RegExp engine
 

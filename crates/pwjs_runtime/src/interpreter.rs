@@ -71,7 +71,10 @@ impl Vm {
 
     /// Returns the entry for each word of the bytecode, or null.
     #[inline(always)]
-    fn machine_code(&self, code: &Code) -> *const usize {
+    fn machine_code<const JIT: bool>(&self, code: &Code) -> *const usize {
+        if !JIT {
+            return std::ptr::null();
+        }
         match code.jit.code.get() {
             Some(Some(compiled)) => compiled.entries.as_ptr(),
             _ => std::ptr::null(),
@@ -80,7 +83,10 @@ impl Vm {
 
     /// Counts a call or a round of a loop, and compiles the function if that makes enough.
     #[inline(always)]
-    fn heat_up(&self, code: &Code) {
+    fn heat_up<const JIT: bool>(&self, code: &Code) {
+        if !JIT {
+            return;
+        }
         let heat = code.jit.heat.get().saturating_add(1);
         code.jit.heat.set(heat);
         if let Some((compiler, threshold)) = self.jit_compiler
@@ -111,6 +117,16 @@ impl Vm {
 
     /// Runs from `pc` on until the frame returns. It must be the top of the stack.
     pub(crate) fn run_frame(&mut self, frame: Frame, pc: u32) -> Result<Value, Throw> {
+        if self.jit_compiler.is_some() {
+            self.interpret::<true>(frame, pc)
+        } else {
+            self.interpret::<false>(frame, pc)
+        }
+    }
+
+    /// `JIT` is whether there can be machine code. Without it, looking for that would only
+    /// cost time.
+    fn interpret<const JIT: bool>(&mut self, frame: Frame, pc: u32) -> Result<Value, Throw> {
         let mut frame = frame;
         // The next word to read.
         let mut pc = pc;
@@ -118,7 +134,7 @@ impl Vm {
         let mut code = unsafe { frame.code() };
         let mut words = code.words.as_ptr();
         // The entries of the machine code for `code`, or null.
-        let mut machine_code = self.machine_code(&code);
+        let mut machine_code = self.machine_code::<JIT>(&code);
 
         // The safety of the macros below: `CodeBlock::verify` checked that every
         // instruction is complete, and that registers, constants and jump
@@ -146,7 +162,7 @@ impl Vm {
         }
 
         loop {
-            if !machine_code.is_null() {
+            if JIT && !machine_code.is_null() {
                 // SAFETY: there is an entry for each word of the code.
                 let entry = unsafe { *machine_code.add(pc as usize) };
                 if entry != 0 {
@@ -183,7 +199,7 @@ impl Vm {
                             (code, self.stack_top) = unsafe { (frame.code(), frame.end()) };
                             self.top_frame = Some(frame);
                             words = code.words.as_ptr();
-                            machine_code = self.machine_code(&code);
+                            machine_code = self.machine_code::<JIT>(&code);
                             pc = handler.target;
                             set!(handler.register, exception);
                             continue;
@@ -252,7 +268,7 @@ impl Vm {
                     // SAFETY: the caller is still on the stack below.
                     (code, self.stack_top) = unsafe { (frame.code(), frame.end()) };
                     words = code.words.as_ptr();
-                    machine_code = self.machine_code(&code);
+                    machine_code = self.machine_code::<JIT>(&code);
                     pc = to.pc;
                     set!(to.dst, value);
                 }};
@@ -274,8 +290,8 @@ impl Vm {
                     frame = pushed;
                     code = call.code;
                     words = code.words.as_ptr();
-                    self.heat_up(&code);
-                    machine_code = self.machine_code(&code);
+                    self.heat_up::<JIT>(&code);
+                    machine_code = self.machine_code::<JIT>(&code);
                     pc = 0;
                     // SAFETY: `frame` was just pushed.
                     self.stack_top = unsafe { frame.end() };
@@ -788,8 +804,8 @@ impl Vm {
                     // SAFETY: as for `word!`, which would also advance `pc`.
                     pc = unsafe { *words.add(pc as usize) };
                     if op == Op::Loop && machine_code.is_null() {
-                        self.heat_up(&code);
-                        machine_code = self.machine_code(&code);
+                        self.heat_up::<JIT>(&code);
+                        machine_code = self.machine_code::<JIT>(&code);
                     }
                 }
                 Op::JumpIfTrue => {
