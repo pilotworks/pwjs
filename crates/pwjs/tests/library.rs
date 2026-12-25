@@ -29,7 +29,9 @@ macro_rules! scripts {
 }
 
 scripts! {
+    calls,
     inline_caches,
+    inlining,
     loops,
     ropes,
     proxy,

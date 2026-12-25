@@ -7,14 +7,24 @@
 //! Where a guess turns out to be wrong, the code puts all numbers back into the frame and
 //! returns to the interpreter, like the baseline code does. Nothing else has to be undone, as
 //! an instruction checks everything before it changes anything.
+//!
+//! Small functions that the loop calls become a part of its code. Their registers live where
+//! those of a real frame would be, right after the frame of the caller. So to return to the
+//! interpreter from there, the code only has to fill in the headers of the frames.
 
 use std::collections::HashMap;
 
-use pwjs_bytecode::{Instruction, Op};
+use pwjs_bytecode::{Instruction, Op, Operand};
 use pwjs_runtime::Value;
-use pwjs_runtime::jit::{Kind, LoopRequest, OptimizedLoop};
+use pwjs_runtime::jit::{
+    CallKind, CallResult, EXPECTED, Kind, LoopCallee, LoopFunction, LoopRequest, OptimizedLoop,
+    THROWN,
+};
 
 use crate::arm64::{Assembler, Cond, Float, Label, Reg, ZERO};
+use crate::baseline::{
+    ARGUMENT_COUNT, CALLEE, CALLER, CODE, HEADER_WORDS, NEW_TARGET, RETURN, SAVED_PC, THIS,
+};
 use crate::memory::CodeMemory;
 
 const FRAME: Reg = Reg(19);
@@ -31,6 +41,7 @@ const DOUBLE_OFFSET: u64 = 1 << 49;
 
 /// Bigger loops are not worth the time, and hardly fit the registers.
 const MAX_INSTRUCTIONS: usize = 400;
+const MAX_REGISTERS: usize = 4000;
 
 /// Where a register of the frame is at some point of the program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,10 +67,45 @@ impl Place {
 
 type State = Vec<Place>;
 
+/// What to do for an instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// What the interpreter does.
+    Normal,
+    /// Call this function, whose instructions come next.
+    Enter(usize),
+    /// Return from a function that is a part of the loop.
+    Return,
+    /// Call a function of the engine.
+    CallNative,
+    /// Leave the loop. This never happened before, or it ends the loop anyway.
+    Leave { is_expected: bool },
+}
+
+/// An instruction. Its operands are registers of the first frame, also in other functions.
+#[derive(Clone, Copy)]
+struct Node {
+    i: Instruction,
+    /// The index of its function.
+    function: usize,
+    step: Step,
+}
+
+/// Where a function is in the loop.
+#[derive(Clone, Copy, Default)]
+struct Site {
+    /// Its register 0, as a register of the first frame.
+    base: u16,
+    /// The caller, and the call as it is in the bytecode.
+    call: Option<(usize, Instruction)>,
+}
+
 struct Exit {
     label: Label,
     state: State,
     position: u32,
+    function: usize,
+    is_expected: bool,
 }
 
 struct Edge {
@@ -71,9 +117,16 @@ struct Edge {
 struct Compiler<'a> {
     asm: Assembler,
     request: &'a LoopRequest<'a>,
-    instructions: Vec<Instruction>,
-    /// The index of the instruction at each position.
-    index: HashMap<u32, usize>,
+    nodes: Vec<Node>,
+    sites: Vec<Site>,
+    /// How many registers there are, with those of all functions.
+    count: usize,
+    /// The registers of each function that have to start as `undefined`.
+    undefined: Vec<Vec<u16>>,
+    /// The function that code is being generated for.
+    function: usize,
+    /// The index of the instruction at each position of a function.
+    index: HashMap<(usize, u32), usize>,
     ints: Vec<Option<Reg>>,
     floats: Vec<Option<Float>>,
     /// The state before each instruction. `None` if nothing leads there.
@@ -85,32 +138,170 @@ struct Compiler<'a> {
 
 /// Returns `None` if the loop has instructions that this cannot translate.
 pub fn compile(request: &LoopRequest<'_>) -> Option<OptimizedLoop> {
-    let code = &request.code;
-    let first = Instruction::decode(code.words, request.start)?;
-    let all = std::iter::successors(Some(first), |previous| {
-        Instruction::decode(code.words, previous.end)
-    });
-    let instructions: Vec<_> = all.take_while(|i| i.offset <= request.end).collect();
-    if instructions.len() > MAX_INSTRUCTIONS || !instructions.iter().all(is_supported) {
-        return None;
-    }
-    let index = instructions.iter().enumerate();
-    let index = index.map(|(index, i)| (i.offset, index)).collect();
-    let (ints, floats) = assign_registers(&instructions, request.kinds.len());
+    let functions = request.functions.len();
     let mut c = Compiler {
         asm: Assembler::default(),
         request,
+        nodes: Vec::new(),
+        sites: vec![Site::default(); functions],
+        count: request.kinds.len(),
+        undefined: vec![Vec::new(); functions],
+        function: 0,
+        index: HashMap::new(),
+        ints: Vec::new(),
+        floats: Vec::new(),
+        states: Vec::new(),
         labels: Vec::new(),
-        states: vec![None; instructions.len()],
-        instructions,
-        index,
-        ints,
-        floats,
         exits: Vec::new(),
         edges: Vec::new(),
     };
+    c.add_function(0, request.start, request.end)?;
+    let index = c.nodes.iter().enumerate();
+    c.index = index
+        .map(|(index, node)| ((node.function, node.i.offset), index))
+        .collect();
+    c.states = vec![None; c.nodes.len()];
+    c.assign_registers();
     c.infer();
     c.emit()
+}
+
+// Functions
+
+/// Changes the operands that are registers to those of the first frame.
+fn move_operands(mut i: Instruction, base: u16) -> Option<Instruction> {
+    for (operand, kind) in i.narrow.iter_mut().zip(i.op.narrow_operands()) {
+        if matches!(kind, Operand::Dst | Operand::Src) {
+            *operand = operand.checked_add(base)?;
+        }
+    }
+    Some(i)
+}
+
+/// Returns the registers with `this` and the arguments of a call.
+fn arguments(i: &Instruction) -> std::ops::Range<u16> {
+    let first = i.narrow[2];
+    first..first + i.words[0] as u16 + u16::from(i.op == Op::CallMethod)
+}
+
+/// Returns the registers of a function that it can read before it writes to them, apart from
+/// the first `passed`. Returns `None` for jumps backward.
+fn read_before_written(function: &LoopFunction<'_>, passed: u32) -> Option<Vec<u16>> {
+    let words = function.request.words;
+    let decode = |offset| Instruction::decode(words, offset);
+    let is_passed: Vec<_> = (0..function.registers).map(|r| r < passed).collect();
+    let mut written: HashMap<u32, Vec<bool>> = HashMap::from([(0, is_passed)]);
+    let mut result = Vec::new();
+    for i in std::iter::successors(decode(0), |previous| decode(previous.end)) {
+        let Some(mut state) = written.remove(&i.offset) else {
+            continue;
+        };
+        let (mut reads, write) = operands(&i);
+        if is_call(i.op) {
+            reads.extend(arguments(&i));
+        }
+        for register in reads {
+            if !state[usize::from(register)] && !result.contains(&register) {
+                result.push(register);
+            }
+        }
+        if let Some(register) = write {
+            state[usize::from(register)] = true;
+        }
+        let has_target = i.op.word_operands().first() == Some(&Operand::Target);
+        let target = has_target.then_some(i.words[0]);
+        if target.is_some_and(|target| target <= i.offset) {
+            return None;
+        }
+        let ends = matches!(
+            i.op,
+            Op::Jump | Op::Return | Op::ReturnUndefined | Op::Throw
+        );
+        for next in target.into_iter().chain((!ends).then_some(i.end)) {
+            let joined = written.entry(next).or_insert_with(|| state.clone());
+            for (joined, new) in joined.iter_mut().zip(&state) {
+                *joined &= *new;
+            }
+        }
+    }
+    Some(result)
+}
+
+fn is_call(op: Op) -> bool {
+    matches!(op, Op::Call | Op::CallMethod | Op::New)
+}
+
+impl<'a> Compiler<'a> {
+    /// Adds the instructions between two positions, with those of the functions they call.
+    fn add_function(&mut self, function: usize, start: u32, end: u32) -> Option<()> {
+        let part = &self.request.functions[function];
+        let words = part.request.words;
+        let base = self.sites[function].base;
+        let decode = |offset| Instruction::decode(words, offset);
+        let instructions = std::iter::successors(decode(start), |previous| decode(previous.end));
+        for original in instructions.take_while(|i| i.offset <= end) {
+            let i = move_operands(original, base)?;
+            let callee = part
+                .calls
+                .iter()
+                .find(|(position, _)| *position == i.offset);
+            let step = match (i.op, callee.map(|(_, callee)| *callee)) {
+                (_, Some(LoopCallee::Unknown)) => Step::Leave { is_expected: false },
+                (Op::Call | Op::CallMethod, Some(LoopCallee::Native)) => Step::CallNative,
+                (Op::Call | Op::CallMethod, Some(LoopCallee::Function(callee))) => {
+                    Step::Enter(callee)
+                }
+                (Op::Throw, _) => Step::Leave { is_expected: false },
+                (Op::Return | Op::ReturnUndefined, _) if function == 0 => {
+                    Step::Leave { is_expected: true }
+                }
+                (Op::Return | Op::ReturnUndefined, _) => Step::Return,
+                (Op::Loop, _) if function != 0 => return None,
+                _ if is_supported(&i) => Step::Normal,
+                _ => return None,
+            };
+            self.nodes.push(Node { i, function, step });
+            if self.nodes.len() > MAX_INSTRUCTIONS {
+                return None;
+            }
+            if let Step::Enter(callee) = step {
+                let inner = &self.request.functions[callee];
+                let callee_base = usize::from(base) + part.registers as usize + HEADER_WORDS;
+                self.sites[callee] = Site {
+                    base: u16::try_from(callee_base).ok()?,
+                    call: Some((function, original)),
+                };
+                let end = callee_base + inner.registers as usize;
+                self.count = self.count.max(end);
+                // All registers must have a small offset.
+                if end > MAX_REGISTERS {
+                    return None;
+                }
+                let passed = i.words[0].min(inner.params);
+                self.undefined[callee] = read_before_written(inner, passed)?;
+                self.add_function(callee, 0, u32::MAX)?;
+            }
+        }
+        Some(())
+    }
+
+    /// Returns the registers of a function, as registers of the first frame.
+    fn registers(&self, function: usize) -> std::ops::Range<u16> {
+        let base = self.sites[function].base;
+        base..base + self.request.functions[function].registers as u16
+    }
+
+    /// Returns the registers that a call copies, with where they go.
+    fn parameters(&self, i: &Instruction, callee: usize) -> impl Iterator<Item = (u16, u16)> {
+        let params = self.request.functions[callee].params as u16;
+        let to = self.registers(callee).take(usize::from(params));
+        let skipped = usize::from(i.op == Op::CallMethod);
+        arguments(i).skip(skipped).zip(to)
+    }
+
+    fn part(&self) -> &'a LoopFunction<'a> {
+        &self.request.functions[self.function]
+    }
 }
 
 fn is_supported(i: &Instruction) -> bool {
@@ -159,6 +350,8 @@ fn is_supported(i: &Instruction) -> bool {
             | Op::SetKeyed
             | Op::GetNamed
             | Op::SetNamed
+            | Op::LoadThis
+            | Op::LoadOuterEnv
     )
 }
 
@@ -174,6 +367,8 @@ fn operands(i: &Instruction) -> (Vec<u16>, Option<u16>) {
         | Op::LoadFalse
         | Op::LoadEmpty
         | Op::GetOuter
+        | Op::LoadThis
+        | Op::LoadOuterEnv
         | Op::GetGlobal => (vec![], Some(a)),
         Op::Move
         | Op::Increment
@@ -183,8 +378,13 @@ fn operands(i: &Instruction) -> (Vec<u16>, Option<u16>) {
         | Op::Not
         | Op::GetEnv
         | Op::GetNamed => (vec![b], Some(a)),
-        Op::Jump | Op::Loop => (vec![], None),
-        Op::JumpIfTrue | Op::JumpIfFalse | Op::CheckInitialized | Op::SetGlobal => (vec![a], None),
+        Op::Jump | Op::Loop | Op::ReturnUndefined => (vec![], None),
+        Op::JumpIfTrue
+        | Op::JumpIfFalse
+        | Op::CheckInitialized
+        | Op::SetGlobal
+        | Op::Return
+        | Op::Throw => (vec![a], None),
         Op::SetEnv => (vec![a, c], None),
         Op::SetOuter => (vec![c], None),
         Op::SetNamed => (vec![a, b], None),
@@ -193,41 +393,55 @@ fn operands(i: &Instruction) -> (Vec<u16>, Option<u16>) {
     }
 }
 
-/// Gives the registers of the processor to the registers of the frame that the loop uses
-/// most. Each can get one of both kinds, as its type can change.
-fn assign_registers(
-    instructions: &[Instruction],
-    count: usize,
-) -> (Vec<Option<Reg>>, Vec<Option<Float>>) {
-    let mut uses = vec![0_usize; count];
-    for i in instructions {
-        let (reads, write) = operands(i);
-        let is_arithmetic = !matches!(
-            i.op,
-            Op::GetNamed | Op::SetNamed | Op::GetEnv | Op::SetEnv | Op::GetGlobal
-        );
-        for register in reads.into_iter().chain(write) {
-            uses[usize::from(register)] += if is_arithmetic { 2 } else { 1 };
+impl Compiler<'_> {
+    /// Gives the registers of the processor to the registers of the frame that the loop uses
+    /// most. Each can get one of both kinds, as its type can change.
+    fn assign_registers(&mut self) {
+        let count = self.count;
+        let mut uses = vec![0_usize; count];
+        for node in &self.nodes {
+            let i = &node.i;
+            let mut used = Vec::new();
+            match node.step {
+                Step::Normal => {
+                    let (reads, write) = operands(i);
+                    used.extend(reads.into_iter().chain(write));
+                }
+                Step::Enter(callee) => {
+                    used.extend(self.parameters(i, callee).flat_map(|(from, to)| [from, to]));
+                }
+                Step::Return if i.op == Op::Return => used.push(i.narrow[0]),
+                Step::Return | Step::CallNative | Step::Leave { .. } => {}
+            }
+            let is_arithmetic = !matches!(
+                i.op,
+                Op::GetNamed | Op::SetNamed | Op::GetEnv | Op::SetEnv | Op::GetGlobal
+            );
+            for register in used {
+                uses[usize::from(register)] += if is_arithmetic { 2 } else { 1 };
+            }
         }
+        let mut order: Vec<_> = (0..count).filter(|register| uses[*register] > 0).collect();
+        order.sort_by_key(|register| std::cmp::Reverse(uses[*register]));
+        let (mut ints, mut floats) = (vec![None; count], vec![None; count]);
+        for (register, own) in order.iter().zip(INT_REGISTERS) {
+            ints[*register] = Some(Reg(own));
+        }
+        for (register, own) in order.iter().zip(FLOAT_REGISTERS) {
+            floats[*register] = Some(Float(own));
+        }
+        (self.ints, self.floats) = (ints, floats);
     }
-    let mut order: Vec<_> = (0..count).filter(|register| uses[*register] > 0).collect();
-    order.sort_by_key(|register| std::cmp::Reverse(uses[*register]));
-    let (mut ints, mut floats) = (vec![None; count], vec![None; count]);
-    for (register, own) in order.iter().zip(INT_REGISTERS) {
-        ints[*register] = Some(Reg(own));
-    }
-    for (register, own) in order.iter().zip(FLOAT_REGISTERS) {
-        floats[*register] = Some(Float(own));
-    }
-    (ints, floats)
 }
 
 // Types
 
 impl Compiler<'_> {
     /// Whether earlier code gave up at the instruction. Then it calculates with doubles.
-    fn has_failed(&self, i: &Instruction) -> bool {
-        self.request.failed.contains(&i.offset)
+    fn has_failed(&self, node: &Node) -> bool {
+        self.request
+            .failed
+            .contains(&(node.function, node.i.offset))
     }
 
     /// Returns where a result goes, if there is a register for it.
@@ -242,13 +456,15 @@ impl Compiler<'_> {
 
     fn initial_state(&self) -> State {
         let kinds = self.request.kinds.iter().zip(0..);
-        kinds
+        let mut state: State = kinds
             .map(|(kind, register)| match kind {
                 Kind::Int32 => self.fit(register, Place::Int),
                 Kind::Double => self.fit(register, Place::Float),
                 Kind::Other => Place::Frame,
             })
-            .collect()
+            .collect();
+        state.resize(self.count, Place::Frame);
+        state
     }
 
     /// Finds out where everything is before each instruction, until nothing changes.
@@ -257,8 +473,7 @@ impl Compiler<'_> {
         self.states[0] = Some(self.initial_state());
         while let Some(at) = open.pop() {
             let mut state = self.states[at].clone().expect("something led here");
-            let i = self.instructions[at];
-            self.transfer(&i, &mut state);
+            self.transfer(&self.nodes[at], &mut state);
             for next in self.successors(at) {
                 let joined = match &self.states[next] {
                     None => state.clone(),
@@ -283,9 +498,15 @@ impl Compiler<'_> {
 
     /// Returns the instructions in the loop that can come next.
     fn successors(&self, at: usize) -> Vec<usize> {
-        let i = &self.instructions[at];
-        let target = || self.index.get(&i.words[0]).copied();
-        let next = || Some(at + 1).filter(|next| *next < self.instructions.len());
+        let node = &self.nodes[at];
+        let i = &node.i;
+        match node.step {
+            Step::Leave { .. } => return Vec::new(),
+            Step::Return => return vec![self.index[&self.way_back(node.function)]],
+            Step::Normal | Step::Enter(_) | Step::CallNative => {}
+        }
+        let target = || self.index.get(&(node.function, i.words[0])).copied();
+        let next = || Some(at + 1).filter(|next| *next < self.nodes.len());
         let (a, b) = match i.op {
             Op::Jump | Op::Loop => (target(), None),
             Op::JumpIfTrue | Op::JumpIfFalse => (target(), next()),
@@ -294,8 +515,49 @@ impl Compiler<'_> {
         a.into_iter().chain(b).collect()
     }
 
+    /// Returns where the caller of a function goes on.
+    fn way_back(&self, function: usize) -> (usize, u32) {
+        let (caller, call) = self.sites[function].call.expect("it was called");
+        (caller, call.end)
+    }
+
+    /// Returns the register for the result of a function.
+    fn result_of(&self, function: usize) -> u16 {
+        let (caller, call) = self.sites[function].call.expect("it was called");
+        self.sites[caller].base + call.narrow[0]
+    }
+
     /// Changes the state the way the instruction does.
-    fn transfer(&self, i: &Instruction, state: &mut State) {
+    fn transfer(&self, node: &Node, state: &mut State) {
+        let i = &node.i;
+        match node.step {
+            Step::Normal => {}
+            Step::Leave { .. } => return,
+            Step::CallNative => {
+                state[usize::from(i.narrow[0])] = Place::Frame;
+                return;
+            }
+            Step::Enter(callee) => {
+                for (from, to) in self.parameters(i, callee) {
+                    state[usize::from(to)] = self.fit(to, state[usize::from(from)]);
+                }
+                return;
+            }
+            Step::Return => {
+                let place = if i.op == Op::Return {
+                    state[usize::from(i.narrow[0])]
+                } else {
+                    Place::Frame
+                };
+                // Nothing needs the registers of the function any more.
+                for register in self.registers(node.function) {
+                    state[usize::from(register)] = Place::Frame;
+                }
+                let dst = self.result_of(node.function);
+                state[usize::from(dst)] = self.fit(dst, place);
+                return;
+            }
+        }
         let (_, Some(dst)) = operands(i) else {
             return;
         };
@@ -312,16 +574,19 @@ impl Compiler<'_> {
         let place = match i.op {
             Op::Move => state[b],
             Op::LoadInt => Place::Int,
-            Op::LoadConst => number(self.request.code.constants[i.words[0] as usize]),
+            Op::LoadConst => {
+                let constants = self.request.functions[node.function].request.constants;
+                number(constants[i.words[0] as usize])
+            }
             Op::Add | Op::Sub | Op::Mul
-                if (state[b], state[c]) == (Place::Int, Place::Int) && !self.has_failed(i) =>
+                if (state[b], state[c]) == (Place::Int, Place::Int) && !self.has_failed(node) =>
             {
                 Place::Int
             }
             Op::Add | Op::Sub | Op::Mul | Op::Div => Place::Float,
             Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr => Place::Int,
             Op::Increment | Op::Decrement | Op::ToNumber | Op::ToNumeric => {
-                if state[b] == Place::Int && !self.has_failed(i) {
+                if state[b] == Place::Int && !self.has_failed(node) {
                     Place::Int
                 } else {
                     Place::Float
@@ -347,7 +612,7 @@ impl Compiler<'_> {
         self.asm.mov_imm(INT32, INT32_TAG);
         self.asm.mov_imm(DOUBLE, DOUBLE_OFFSET);
         self.asm.mov_imm(NOT_CELL, INT32_TAG | 2);
-        self.labels = self.instructions.iter().map(|_| self.asm.label()).collect();
+        self.labels = self.nodes.iter().map(|_| self.asm.label()).collect();
 
         // The values are still what the guess was made from, or the caller checked that.
         let first = self.states[0].clone().expect("the loop starts there");
@@ -367,13 +632,15 @@ impl Compiler<'_> {
                 }
             }
         }
-        for at in 0..self.instructions.len() {
+        for at in 0..self.nodes.len() {
+            self.function = self.nodes[at].function;
             let label = self.labels[at];
             self.asm.bind(label);
             if let Some(state) = self.states[at].clone() {
                 let give_up_at = self.request.give_up_at;
-                if give_up_at.is_some_and(|wanted| wanted % self.instructions.len() == at) {
-                    self.leave(&state, self.instructions[at].offset);
+                if give_up_at.is_some_and(|wanted| wanted % self.nodes.len() == at) {
+                    let exit = self.exit(&state, self.nodes[at].i.offset);
+                    self.asm.jump(exit);
                     continue;
                 }
                 self.instruction(at, &state);
@@ -387,12 +654,13 @@ impl Compiler<'_> {
         }
         for exit in std::mem::take(&mut self.exits) {
             self.asm.bind(exit.label);
-            self.leave(&exit.state, exit.position);
+            self.leave(&exit);
         }
         let memory = CodeMemory::new(&self.asm.finish()?)?;
         Some(OptimizedLoop {
             enter: memory.address(0).addr(),
             memory: Box::new(memory),
+            words: self.count,
         })
     }
 
@@ -405,27 +673,107 @@ impl Compiler<'_> {
     }
 
     /// Puts all numbers back, and returns to the interpreter.
-    fn leave(&mut self, state: &State, position: u32) {
-        for (place, register) in state.iter().zip(0..) {
+    fn leave(&mut self, exit: &Exit) {
+        for (place, register) in exit.state.iter().zip(0..) {
             if *place != Place::Frame {
                 self.boxed(Reg(9), register, *place);
                 self.asm.store(Reg(9), FRAME, offset(register));
             }
         }
-        self.asm.mov_imm(Reg(0), position.into());
+        // For an exception, the frames are already there.
+        if exit.position != THROWN {
+            self.create_frames(exit.function);
+        }
+        let mut function = exit.function as u32;
+        if exit.is_expected {
+            function |= EXPECTED;
+        }
+        let result = u64::from(exit.position) | u64::from(function) << 32;
+        self.asm.mov_imm(Reg(0), result);
         self.asm.restore_all_registers();
         self.asm.ret();
     }
 
-    /// Returns a label that leaves the loop at `position`, with everything as in `state`.
+    /// Returns a label that leaves the loop at `position`, with everything as in `state`,
+    /// because a guess was wrong.
     fn exit(&mut self, state: &State, position: u32) -> Label {
+        self.add_exit(state, position, false)
+    }
+
+    fn add_exit(&mut self, state: &State, position: u32, is_expected: bool) -> Label {
         let label = self.asm.label();
         self.exits.push(Exit {
             label,
             state: state.clone(),
             position,
+            function: self.function,
+            is_expected,
         });
         label
+    }
+
+    /// Calculates the address of a register of the first frame.
+    fn address(&mut self, dst: Reg, register: u16) {
+        self.asm.mov_imm(dst, offset(register) as u64);
+        self.asm.add(dst, FRAME, dst);
+    }
+
+    /// Completes the frames of a function and its callers up to the first one, which calls
+    /// left out apart from `this` and the callee. Leaves registers 0 to 8 alone.
+    fn create_frames(&mut self, function: usize) {
+        let Some((caller, call)) = self.sites[function].call else {
+            return;
+        };
+        self.fill_header(caller, call, function);
+        self.set_top(function);
+    }
+
+    fn fill_header(&mut self, caller: usize, call: Instruction, function: usize) {
+        if let Some((outer, call)) = self.sites[caller].call {
+            self.fill_header(outer, call, caller);
+        }
+        let caller_base = self.sites[caller].base;
+        self.asm.mov_imm(Reg(9), call.offset.into());
+        self.store_header(caller, SAVED_PC, Reg(9));
+        self.address(Reg(9), caller_base);
+        self.store_header(function, CALLER, Reg(9));
+        let return_to = u64::from(call.end) | u64::from(call.narrow[0]) << 32;
+        for (word, value) in [
+            (ARGUMENT_COUNT, call.words[0].into()),
+            (NEW_TARGET, Value::UNDEFINED.to_bits()),
+            (CODE, self.request.functions[function].code),
+            (RETURN, return_to),
+            (SAVED_PC, 0),
+        ] {
+            self.asm.mov_imm(Reg(9), value);
+            self.store_header(function, word, Reg(9));
+        }
+    }
+
+    /// Makes the frame of a function the current one.
+    fn set_top(&mut self, function: usize) {
+        let helpers = self.part().request.helpers;
+        let registers = self.registers(function);
+        self.address(Reg(9), registers.end);
+        self.asm.store(Reg(9), VM, helpers.vm_stack_top);
+        self.address(Reg(9), registers.start);
+        self.asm.store(Reg(9), VM, helpers.vm_top_frame);
+    }
+
+    /// Stores a word of the header of a function's frame.
+    fn store_header(&mut self, function: usize, word: usize, src: Reg) {
+        match usize::from(self.sites[function].base) {
+            0 => self.asm.store_below(src, FRAME, word),
+            base => self.asm.store(src, FRAME, (base - word) * 8),
+        }
+    }
+
+    /// Loads a word of the header of the current function's frame.
+    fn load_header(&mut self, dst: Reg, word: usize) {
+        match usize::from(self.sites[self.function].base) {
+            0 => self.asm.load_below(dst, FRAME, word),
+            base => self.asm.load(dst, FRAME, (base - word) * 8),
+        }
     }
 
     /// Moves everything to where the instruction `target` expects it.
@@ -447,11 +795,15 @@ impl Compiler<'_> {
         }
     }
 
-    /// Returns a label that leads to a position in or outside of the loop.
+    /// Returns a label that leads to a position of the function, in or outside of the loop.
     fn way_to(&mut self, state: &State, position: u32) -> Label {
-        let Some(&target) = self.index.get(&position) else {
-            return self.exit(state, position);
-        };
+        match self.index.get(&(self.function, position)) {
+            Some(&target) => self.way_to_node(state, target),
+            None => self.add_exit(state, position, true),
+        }
+    }
+
+    fn way_to_node(&mut self, state: &State, target: usize) -> Label {
         if self.states[target].as_ref() == Some(state) {
             return self.labels[target];
         }
@@ -586,44 +938,79 @@ impl Compiler<'_> {
 
     /// Goes on with the next instruction.
     fn fall_through(&mut self, at: usize, state: &State) {
-        let next = self.instructions[at].end;
         match self.states.get(at + 1) {
             Some(Some(expected)) if expected == state => {}
+            Some(Some(_)) => {
+                let way = self.way_to_node(state, at + 1);
+                self.asm.jump(way);
+            }
             _ => {
-                let way = self.way_to(state, next);
+                let way = self.way_to(state, self.nodes[at].i.end);
                 self.asm.jump(way);
             }
         }
     }
 
     fn instruction(&mut self, at: usize, state: &State) {
-        let i = self.instructions[at];
+        let node = self.nodes[at];
+        let i = node.i;
         let [a, b, c] = i.narrow;
         let place = |register: u16| state[usize::from(register)];
-        let helpers = self.request.code.helpers;
+        let request = &self.part().request;
+        let helpers = request.helpers;
         let mut after = state.clone();
-        self.transfer(&i, &mut after);
+        self.transfer(&node, &mut after);
+        match node.step {
+            Step::Normal => {}
+            Step::Leave { is_expected } => {
+                let exit = self.add_exit(state, i.offset, is_expected);
+                self.asm.jump(exit);
+                return;
+            }
+            Step::Return => {
+                let dst = self.result_of(node.function);
+                if i.op == Op::Return {
+                    self.move_register(dst, a, state);
+                } else {
+                    self.load_value(dst, Value::UNDEFINED);
+                }
+                let target = self.index[&self.way_back(node.function)];
+                let way = self.way_to_node(&after, target);
+                self.asm.jump(way);
+                return;
+            }
+            Step::Enter(callee) => {
+                self.enter(&i, callee, state);
+                self.fall_through(at, &after);
+                return;
+            }
+            Step::CallNative => {
+                self.call_native(&i, state);
+                self.fall_through(at, &after);
+                return;
+            }
+        }
         match i.op {
-            Op::Move => match place(b) {
-                Place::Frame => {
-                    self.asm.load(Reg(9), FRAME, offset(b));
-                    self.write_value(a, Reg(9));
+            Op::Move => self.move_register(a, b, state),
+            Op::LoadThis => {
+                self.load_header(Reg(0), THIS);
+                if !request.strict {
+                    let exit = self.exit(state, i.offset);
+                    self.unless_object(Reg(0), exit);
                 }
-                Place::Int => {
-                    let src = self.int(b);
-                    self.write_int(a, src);
-                }
-                Place::Float => {
-                    let src = self.float(b);
-                    self.write_float(a, src);
-                }
-            },
+                self.write_value(a, Reg(0));
+            }
+            Op::LoadOuterEnv => {
+                self.load_header(Reg(0), CALLEE);
+                self.call(helpers.outer_environment as usize);
+                self.write_value(a, Reg(0));
+            }
             Op::LoadInt => {
                 self.asm.mov_imm(Reg(10), i.words[0].into());
                 self.write_int(a, Reg(10));
             }
             Op::LoadConst => {
-                let value = self.request.code.constants[i.words[0] as usize];
+                let value = request.constants[i.words[0] as usize];
                 if let Some(int) = value.as_i32() {
                     self.asm.mov_imm(Reg(10), (int as u32).into());
                     self.write_int(a, Reg(10));
@@ -640,7 +1027,7 @@ impl Compiler<'_> {
             Op::LoadTrue => self.load_value(a, Value::TRUE),
             Op::LoadFalse => self.load_value(a, Value::FALSE),
             Op::LoadEmpty => self.load_value(a, Value::EMPTY),
-            Op::Add | Op::Sub | Op::Mul | Op::Div => self.arithmetic(&i, state),
+            Op::Add | Op::Sub | Op::Mul | Op::Div => self.arithmetic(&node, state),
             Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr => {
                 let exit = self.exit(state, i.offset);
                 let x = self.read_bits(Reg(10), b, state, exit);
@@ -658,7 +1045,7 @@ impl Compiler<'_> {
             Op::Increment | Op::Decrement => {
                 let exit = self.exit(state, i.offset);
                 self.asm.mov_imm(Reg(10), 1);
-                if place(b) == Place::Int && !self.has_failed(&i) {
+                if place(b) == Place::Int && !self.has_failed(&node) {
                     let x = self.int(b);
                     if i.op == Op::Increment {
                         self.asm.adds32(Reg(13), x, Reg(10));
@@ -680,7 +1067,7 @@ impl Compiler<'_> {
             }
             Op::ToNumber | Op::ToNumeric => {
                 let exit = self.exit(state, i.offset);
-                if place(b) == Place::Int && !self.has_failed(&i) {
+                if place(b) == Place::Int && !self.has_failed(&node) {
                     let x = self.int(b);
                     self.write_int(a, x);
                 } else {
@@ -763,7 +1150,8 @@ impl Compiler<'_> {
                 self.write_value(a, Reg(9));
             }
             Op::SetEnv => {
-                let exit = self.exit(state, i.offset);
+                // The interpreter does the first change since a collection.
+                let exit = self.add_exit(state, i.offset, true);
                 self.boxed(Reg(10), c, place(c));
                 self.asm.load(Reg(9), FRAME, offset(a));
                 self.check_dirty(Reg(9), helpers.environment_dirty, exit);
@@ -771,7 +1159,7 @@ impl Compiler<'_> {
                 self.asm.store(Reg(10), Reg(9), offset(b));
             }
             Op::GetOuter => {
-                self.asm.load_below(Reg(0), FRAME, crate::baseline::CALLEE);
+                self.load_header(Reg(0), CALLEE);
                 self.asm.mov_imm(Reg(1), b.into());
                 self.asm.mov_imm(Reg(2), c.into());
                 self.call(helpers.get_outer as usize);
@@ -779,7 +1167,7 @@ impl Compiler<'_> {
             }
             Op::SetOuter => {
                 self.boxed(Reg(3), c, place(c));
-                self.asm.load_below(Reg(0), FRAME, crate::baseline::CALLEE);
+                self.load_header(Reg(0), CALLEE);
                 self.asm.mov_imm(Reg(1), a.into());
                 self.asm.mov_imm(Reg(2), b.into());
                 self.call(helpers.set_outer as usize);
@@ -787,7 +1175,7 @@ impl Compiler<'_> {
             Op::GetGlobal => {
                 let exit = self.exit(state, i.offset);
                 self.asm.mov(Reg(0), VM);
-                let index = self.request.code.globals[i.words[0] as usize];
+                let index = request.globals[i.words[0] as usize];
                 self.asm.mov_imm(Reg(1), index.into());
                 self.call(helpers.get_global as usize);
                 self.write_unless_empty(a, exit);
@@ -796,7 +1184,7 @@ impl Compiler<'_> {
                 let exit = self.exit(state, i.offset);
                 self.boxed(Reg(2), a, place(a));
                 self.asm.mov(Reg(0), VM);
-                let index = self.request.code.globals[i.words[0] as usize];
+                let index = request.globals[i.words[0] as usize];
                 self.asm.mov_imm(Reg(1), index.into());
                 self.call(helpers.set_global as usize);
                 self.asm.cmp(Reg(0), ZERO);
@@ -827,9 +1215,10 @@ impl Compiler<'_> {
     /// If the next instruction jumps depending on the boolean in register 13, which was also
     /// stored in `register`, this does that and goes on after it.
     fn jump_on_bool(&mut self, at: usize, register: u16, state: &State) -> bool {
-        let Some(next) = self.instructions.get(at + 1).copied() else {
+        let Some(node) = self.nodes.get(at + 1).copied() else {
             return false;
         };
+        let next = node.i;
         let wanted = match next.op {
             Op::JumpIfTrue => Cond::Ne,
             Op::JumpIfFalse => Cond::Eq,
@@ -849,6 +1238,119 @@ impl Compiler<'_> {
         let otherwise = self.way_to(state, next.end);
         self.asm.jump(otherwise);
         true
+    }
+
+    fn move_register(&mut self, dst: u16, src: u16, state: &State) {
+        match state[usize::from(src)] {
+            Place::Frame => {
+                self.asm.load(Reg(9), FRAME, offset(src));
+                self.write_value(dst, Reg(9));
+            }
+            Place::Int => {
+                let src = self.int(src);
+                self.write_int(dst, src);
+            }
+            Place::Float => {
+                let src = self.float(src);
+                self.write_float(dst, src);
+            }
+        }
+    }
+
+    /// Jumps if the value is not an object.
+    fn unless_object(&mut self, value: Reg, otherwise: Label) {
+        let helpers = self.part().request.helpers;
+        self.asm.and(Reg(9), value, NOT_CELL);
+        self.asm.cmp(Reg(9), ZERO);
+        self.asm.jump_if(Cond::Ne, otherwise);
+        self.asm.mov_imm(Reg(12), Value::UNDEFINED.to_bits());
+        self.asm.cmp(value, Reg(12));
+        self.asm.jump_if(Cond::Ls, otherwise);
+        self.asm.load8(Reg(9), value, helpers.cell_kind);
+        self.asm.mov_imm(Reg(12), helpers.object_kind.into());
+        self.asm.cmp(Reg(9), Reg(12));
+        self.asm.jump_if(Cond::Ne, otherwise);
+    }
+
+    /// Goes on in a function that is a part of the loop, if the callee has its code.
+    fn enter(&mut self, i: &Instruction, callee: usize, state: &State) {
+        let helpers = self.part().request.helpers;
+        let exit = self.exit(state, i.offset);
+        let [_, b, c] = i.narrow;
+        let function = Reg(10);
+        self.boxed(function, b, state[usize::from(b)]);
+        self.unless_object(function, exit);
+        self.asm.load8(Reg(9), function, helpers.object_tag);
+        self.asm.mov_imm(Reg(12), helpers.function_tag.into());
+        self.asm.cmp(Reg(9), Reg(12));
+        self.asm.jump_if(Cond::Ne, exit);
+        self.asm.load(Reg(9), function, helpers.function_code);
+        self.asm
+            .mov_imm(Reg(12), self.request.functions[callee].code);
+        self.asm.cmp(Reg(9), Reg(12));
+        self.asm.jump_if(Cond::Ne, exit);
+        self.store_header(callee, CALLEE, function);
+        if i.op == Op::CallMethod {
+            self.boxed(Reg(9), c, state[usize::from(c)]);
+        } else {
+            self.asm.mov_imm(Reg(9), Value::UNDEFINED.to_bits());
+        }
+        self.store_header(callee, THIS, Reg(9));
+        let parameters: Vec<_> = self.parameters(i, callee).collect();
+        for (from, to) in parameters {
+            self.move_register(to, from, state);
+        }
+        let base = self.sites[callee].base;
+        for register in self.undefined[callee].clone() {
+            self.load_value(base + register, Value::UNDEFINED);
+        }
+    }
+
+    /// Calls a function of the engine. It can run JS, collect garbage and throw.
+    fn call_native(&mut self, i: &Instruction, state: &State) {
+        let request = &self.part().request;
+        let helpers = request.helpers;
+        let exit = self.exit(state, i.offset);
+        let thrown = self.exit(state, THROWN);
+        let [a, b, c] = i.narrow;
+        let base = self.sites[self.function].base;
+        for register in arguments(i) {
+            let place = state[usize::from(register)];
+            if place != Place::Frame {
+                self.boxed(Reg(9), register, place);
+                self.asm.store(Reg(9), FRAME, offset(register));
+            }
+        }
+        self.create_frames(self.function);
+        self.boxed(Reg(2), b, state[usize::from(b)]);
+        self.asm.mov(Reg(0), VM);
+        self.address(Reg(1), base);
+        let kind = if i.op == Op::CallMethod {
+            CallKind::Method
+        } else {
+            CallKind::Function
+        };
+        let ic = request.call_ics + i.words[1] as usize * helpers.call_ic_size;
+        for (register, value) in [
+            (3, u64::from(c - base)),
+            (4, u64::from(i.words[0]) | (kind as u64) << 32),
+            (5, u64::from(i.offset) | u64::from(i.end) << 32),
+            (6, u64::from(a - base)),
+            (7, ic as u64),
+        ] {
+            self.asm.mov_imm(Reg(register), value);
+        }
+        self.call(helpers.call_native as usize);
+        self.asm.mov_imm(Reg(9), CallResult::THROWN as u64);
+        self.asm.cmp(Reg(0), Reg(9));
+        self.asm.jump_if(Cond::Eq, thrown);
+        if self.function != 0 {
+            self.set_top(0);
+        }
+        self.asm.mov_imm(Reg(9), CallResult::EXIT as u64);
+        self.asm.cmp(Reg(0), Reg(9));
+        self.asm.jump_if(Cond::Eq, exit);
+        self.write_value(a, Reg(1));
     }
 
     fn load_value(&mut self, register: u16, value: Value) {
@@ -900,11 +1402,12 @@ impl Compiler<'_> {
         }
     }
 
-    fn arithmetic(&mut self, i: &Instruction, state: &State) {
+    fn arithmetic(&mut self, node: &Node, state: &State) {
+        let i = &node.i;
         let exit = self.exit(state, i.offset);
         let [a, b, c] = i.narrow;
         let places = (state[usize::from(b)], state[usize::from(c)]);
-        if places == (Place::Int, Place::Int) && i.op != Op::Div && !self.has_failed(i) {
+        if places == (Place::Int, Place::Int) && i.op != Op::Div && !self.has_failed(node) {
             let (x, y, result) = (self.int(b), self.int(c), Reg(13));
             match i.op {
                 Op::Add => self.asm.adds32(result, x, y),
@@ -942,7 +1445,8 @@ impl Compiler<'_> {
     }
 
     fn named(&mut self, i: &Instruction, state: &State) {
-        let helpers = self.request.code.helpers;
+        let request = &self.part().request;
+        let helpers = request.helpers;
         let exit = self.exit(state, i.offset);
         let (slow, done) = (self.asm.label(), self.asm.label());
         let [a, b, _] = i.narrow;
@@ -950,7 +1454,7 @@ impl Compiler<'_> {
         let base_register = if is_get { b } else { a };
         let (base, ic, slot, slots) = (Reg(0), Reg(1), Reg(10), Reg(11));
         self.boxed(base, base_register, state[usize::from(base_register)]);
-        let address = self.request.code.ics[i.words[1] as usize];
+        let address = request.ics[i.words[1] as usize];
         self.asm.mov_imm(ic, address as u64);
         self.asm.and(Reg(9), base, NOT_CELL);
         self.asm.cmp(Reg(9), ZERO);
@@ -972,7 +1476,7 @@ impl Compiler<'_> {
             self.asm.load_indexed(Reg(9), slots, slot);
             self.write_value(a, Reg(9));
         } else {
-            self.check_dirty(base, helpers.object_dirty, exit);
+            self.check_dirty(base, helpers.object_dirty, slow);
             self.boxed(Reg(9), b, state[usize::from(b)]);
             self.asm.load(slot, ic, helpers.ic_fast_slot);
             self.asm.load(slots, base, helpers.object_slots);

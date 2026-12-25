@@ -1,0 +1,25 @@
+6765
+args 0/2/3/4 150/2/3/4 299/2/3/4 300
+few 0/undefined/undefined 150/undefined/undefined 299/undefined/undefined 300
+classes 9 609 1205 300
+returns_object 1 1 299 300
+without_new TypeError TypeError TypeError 300
+not_function TypeError TypeError TypeError 300
+of_null TypeError TypeError TypeError 300
+thrown deep0 deep150 deep299 300
+native_throws 0 300 598 300
+native_error RangeError RangeError RangeError 300
+sloppy_this objectnumbertrue objectnumbertrue objectnumbertrue 300
+RangeError true
+RangeError true
+RangeError true
+true true
+12497500
+generators 0 1500 2990 300
+stack true true true 300
+callbacks 123 150123 299123 300
+getter_calls 2 302 600 300
+1023
+5334
+default_params 3 303 601 300
+finally_return 1 151 300 300

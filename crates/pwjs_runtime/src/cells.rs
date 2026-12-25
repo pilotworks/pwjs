@@ -246,15 +246,16 @@ cells! {
         const HAS_CHANGING: bool = true;
 
         fn can_change(&self) -> bool {
-            !self.templates.is_empty()
+            !self.templates.is_empty() || self.jit.has_inlined()
         }
 
         fn clear_weak(&self, tracer: &Tracer<'_>) {
             self.ics.iter().for_each(|ic| ic.clear_dead(tracer));
+            self.call_ics.iter().for_each(|ic| ic.clear_dead(tracer));
         }
 
         fn extra_bytes(&self) -> usize {
-            size_of_val(&*self.words) + size_of_val(&*self.ics)
+            size_of_val(&*self.words) + size_of_val(&*self.ics) + size_of_val(&*self.call_ics)
         }
     }
     Structure = 5 {

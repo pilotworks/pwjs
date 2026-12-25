@@ -13,7 +13,7 @@ use pwjs_syntax::is_line_terminator;
 
 use crate::bigints::parse_literal;
 use crate::cells::JsBigInt;
-use crate::ic::PropertyIc;
+use crate::ic::{CallIc, PropertyIc};
 use crate::jit::{CompiledCode, Kind, OptimizedLoop};
 use crate::object::Object;
 use crate::property::PropertyKey;
@@ -89,6 +89,8 @@ pub(crate) struct Code {
     pub words: Box<[u32]>,
     /// For the instructions with a name. Those have been renumbered.
     pub ics: Box<[PropertyIc]>,
+    /// For calls, which have been renumbered too.
+    pub call_ics: Box<[CallIc]>,
     pub jit: JitState,
     pub constants: Box<[Value]>,
     /// For each constant that is a string, the property key it stands for.
@@ -109,6 +111,8 @@ pub(crate) struct Code {
 pub(crate) struct JitState {
     /// The entries of `code` for machine code, or null.
     pub entries: Cell<*const usize>,
+    /// Where machine code can call the function without help, or 0.
+    pub direct: Cell<usize>,
     /// Grows with each call and each round of a loop.
     pub heat: Cell<u32>,
     /// Set once the compiler had a look at the function, which can be in vain.
@@ -123,6 +127,7 @@ impl Default for JitState {
     fn default() -> Self {
         Self {
             entries: Cell::new(std::ptr::null()),
+            direct: Cell::new(0),
             heat: Cell::default(),
             code: OnceCell::default(),
             loop_counters: OnceCell::default(),
@@ -131,15 +136,30 @@ impl Default for JitState {
     }
 }
 
+impl JitState {
+    /// Whether the code of a loop contains other functions.
+    pub fn has_inlined(&self) -> bool {
+        let loops = self.loops.borrow();
+        loops.iter().any(|(_, state)| !state.inlined.is_empty())
+    }
+}
+
 /// What is known about a busy loop.
 pub(crate) struct LoopState {
     /// The kinds that the code was compiled for.
     pub kinds: Box<[Kind]>,
     pub code: OptimizedLoop,
+    /// The functions that `code` contains. Keeps their constants and inline caches.
+    pub inlined: Box<[Gc<Code>]>,
+    /// How to get to the function of each index that `code` can return.
+    pub paths: Box<[CallPath]>,
     /// How often a guess was wrong, and at which instructions.
     pub failures: Cell<u32>,
-    pub failed: RefCell<Vec<u32>>,
+    pub failed: RefCell<Vec<(CallPath, u32)>>,
 }
+
+/// The positions of the calls that lead from a loop to a function in its machine code.
+pub(crate) type CallPath = Vec<u32>;
 
 /// A template with a tag.
 pub(crate) struct TemplateSite {
@@ -194,7 +214,7 @@ impl Vm {
             CodeKind::Script => None,
             CodeKind::Function(kind) => Some(kind),
         };
-        let mut ics = Vec::new();
+        let (mut ics, mut call_ics) = (Vec::new(), Vec::new());
         let mut words = block.code.clone();
         let mut keys = vec![None; block.constants.len()];
         let mut globals = vec![u32::MAX; block.constants.len()];
@@ -205,6 +225,13 @@ impl Vm {
             ) {
                 words[instruction.end as usize - 1] = ics.len() as u32;
                 ics.push(PropertyIc::default());
+            }
+            if matches!(
+                instruction.op,
+                Op::Call | Op::CallMethod | Op::New | Op::SuperCall
+            ) {
+                words[instruction.end as usize - 1] = call_ics.len() as u32;
+                call_ics.push(CallIc::default());
             }
             if instruction.op.word_operands().first() != Some(&Operand::Const) {
                 continue;
@@ -256,6 +283,7 @@ impl Vm {
             registers: block.registers,
             words: words.into(),
             ics: ics.into(),
+            call_ics: call_ics.into(),
             jit: JitState::default(),
             constants,
             keys: keys.into(),

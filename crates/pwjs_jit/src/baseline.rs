@@ -25,13 +25,17 @@ const DOUBLE_OFFSET: u64 = 1 << 49;
 const MIN_RUN: usize = 3;
 /// Where the callee is, in words below the registers of a frame.
 pub(crate) const CALLEE: usize = 4;
-const ARGUMENT_COUNT: usize = 1;
-const NEW_TARGET: usize = 2;
-const THIS: usize = 3;
-const CODE: usize = 5;
-const RETURN: usize = 6;
-const CALLER: usize = 7;
-const HEADER_WORDS: u32 = 8;
+pub(crate) const ARGUMENT_COUNT: usize = 1;
+pub(crate) const NEW_TARGET: usize = 2;
+pub(crate) const THIS: usize = 3;
+pub(crate) const CODE: usize = 5;
+pub(crate) const RETURN: usize = 6;
+pub(crate) const CALLER: usize = 7;
+pub(crate) const SAVED_PC: usize = 8;
+pub(crate) const HEADER_WORDS: usize = 8;
+
+/// Calls with more arguments than this always use the helper.
+const MAX_DIRECT_ARGUMENTS: u32 = 6;
 
 struct Compiler<'a> {
     asm: Assembler,
@@ -493,6 +497,13 @@ impl Compiler<'_> {
         let exit = self.exit(i);
         let thrown = self.thrown;
         let [a, b, c] = i.narrow;
+        let helpers = self.request.helpers;
+        let ic = self.request.call_ics + i.words[1] as usize * helpers.call_ic_size;
+        if kind != CallKind::Construct && i.words[0] <= MAX_DIRECT_ARGUMENTS {
+            let slow = self.asm.label();
+            self.call_directly(i, kind, ic, slow);
+            self.asm.bind(slow);
+        }
         self.asm.mov(Reg(0), VM);
         self.asm.mov(Reg(1), FRAME);
         self.get(Reg(2), b);
@@ -502,7 +513,8 @@ impl Compiler<'_> {
         self.asm
             .mov_imm(Reg(5), u64::from(i.offset) | u64::from(i.end) << 32);
         self.asm.mov_imm(Reg(6), a.into());
-        self.call(self.request.helpers.call as usize);
+        self.asm.mov_imm(Reg(7), ic as u64);
+        self.call(helpers.call as usize);
         let returned = self.asm.label();
         for (address, label) in [
             (CallResult::EXIT, exit),
@@ -517,6 +529,82 @@ impl Compiler<'_> {
         self.asm.jump_to(Reg(0));
         self.asm.bind(returned);
         self.set(a, Reg(1));
+    }
+
+    /// Creates the frame like `Stack::push`, if the callee is a function with machine code and
+    /// has at least as many parameters as there are arguments.
+    fn call_directly(&mut self, i: &Instruction, kind: CallKind, ic: usize, slow: Label) {
+        let helpers = self.request.helpers;
+        let [a, b, c] = i.narrow;
+        let count = i.words[0];
+        let (callee, code, address, registers) = (Reg(2), Reg(3), Reg(4), Reg(5));
+        let (header, frame, end, scratch) = (Reg(7), Reg(8), Reg(13), Reg(9));
+        // The optimizing compiler needs to know what the call leads to.
+        self.asm.mov_imm(scratch, ic as u64);
+        self.asm.load8(scratch, scratch, helpers.call_ic_is_known);
+        self.asm.cmp(scratch, ZERO);
+        self.asm.jump_if(Cond::Eq, slow);
+        self.get(callee, b);
+        self.unless_object(callee, slow);
+        self.asm.load8(scratch, callee, helpers.object_tag);
+        self.asm.mov_imm(Reg(12), helpers.function_tag.into());
+        self.asm.cmp(scratch, Reg(12));
+        self.asm.jump_if(Cond::Ne, slow);
+        self.asm.load(code, callee, helpers.function_code);
+        self.asm.load(address, code, helpers.code_direct);
+        self.asm.cmp(address, ZERO);
+        self.asm.jump_if(Cond::Eq, slow);
+        self.asm.load32(scratch, code, helpers.code_params);
+        self.asm.mov_imm(Reg(12), count.into());
+        self.asm.cmp(scratch, Reg(12));
+        self.asm.jump_if(Cond::Lo, slow);
+        self.asm.load32(registers, code, helpers.code_registers);
+        self.asm.load(header, VM, helpers.vm_stack_top);
+        self.asm.add_imm(frame, header, HEADER_WORDS as u32 * 8);
+        self.asm.add_scaled(end, frame, registers);
+        self.asm.load(scratch, VM, helpers.vm_stack_end);
+        self.asm.cmp(scratch, end);
+        self.asm.jump_if(Cond::Lo, slow);
+
+        let word = |below: usize| (HEADER_WORDS - below) * 8;
+        self.asm.mov_imm(scratch, count.into());
+        self.asm.store(scratch, header, word(ARGUMENT_COUNT));
+        self.asm.mov_imm(Reg(12), Value::UNDEFINED.to_bits());
+        self.asm.store(Reg(12), header, word(NEW_TARGET));
+        let first = if kind == CallKind::Method {
+            self.get(scratch, c);
+            self.asm.store(scratch, header, word(THIS));
+            c + 1
+        } else {
+            self.asm.store(Reg(12), header, word(THIS));
+            c
+        };
+        self.asm.store(callee, header, word(CALLEE));
+        self.asm.store(code, header, word(CODE));
+        self.asm
+            .mov_imm(scratch, u64::from(i.end) | u64::from(a) << 32);
+        self.asm.store(scratch, header, word(RETURN));
+        self.asm.store(FRAME, header, word(CALLER));
+        self.asm.store(ZERO, header, word(SAVED_PC));
+        self.asm.mov_imm(scratch, i.offset.into());
+        self.asm.store_below(scratch, FRAME, SAVED_PC);
+        for index in 0..count as u16 {
+            self.get(scratch, first + index);
+            self.asm.store(scratch, frame, register(index));
+        }
+        let (fill, filled) = (self.asm.label(), self.asm.label());
+        self.asm.add_imm(scratch, frame, count * 8);
+        self.asm.bind(fill);
+        self.asm.cmp(scratch, end);
+        self.asm.jump_if(Cond::Hs, filled);
+        self.asm.store(Reg(12), scratch, 0);
+        self.asm.add_imm(scratch, scratch, 8);
+        self.asm.jump(fill);
+        self.asm.bind(filled);
+        self.asm.store(end, VM, helpers.vm_stack_top);
+        self.asm.store(frame, VM, helpers.vm_top_frame);
+        self.asm.mov(FRAME, frame);
+        self.asm.jump_to(address);
     }
 
     /// The code that all functions end with.
@@ -537,7 +625,7 @@ impl Compiler<'_> {
         self.asm.bind(go);
         self.asm.load_below(Reg(11), FRAME, RETURN);
         self.asm.load_below(Reg(12), FRAME, CALLER);
-        self.asm.sub_imm(Reg(13), FRAME, HEADER_WORDS * 8);
+        self.asm.sub_imm(Reg(13), FRAME, HEADER_WORDS as u32 * 8);
         self.asm.store(Reg(13), VM, helpers.vm_stack_top);
         self.asm.store(Reg(12), VM, helpers.vm_top_frame);
         self.asm.mov(FRAME, Reg(12));
@@ -694,7 +782,7 @@ impl Compiler<'_> {
             self.set(a, Reg(9));
         } else {
             self.get(Reg(9), b);
-            self.check_dirty(base, helpers.object_dirty, exit);
+            self.check_dirty(base, helpers.object_dirty, slow);
             self.asm.store_indexed(Reg(9), slots, slot);
         }
         self.asm.jump(done);

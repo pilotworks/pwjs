@@ -3,17 +3,20 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use pwjs_bytecode::{Handler, Op};
+use pwjs_bytecode::{Handler, Instruction, Op};
 use pwjs_gc::Gc;
 use pwjs_syntax::ast::Flow;
 
 use crate::cells::{Accessor, Environment, JsBigInt, JsString, Symbol};
-use crate::code::Code;
-use crate::code::LoopState;
+use crate::code::{CallPath, Code, LoopState};
 use crate::convert::{number_to_string, to_boolean};
 use crate::error::{ErrorKind, Pending, Throw};
+use crate::ic::Callee;
 use crate::iterators::Iterator;
-use crate::jit::{Compiler, Enter, HELPERS, Kind, LoopRequest, Request, THROWN};
+use crate::jit::{
+    Compiler, EXPECTED, Enter, HELPERS, Kind, LoopCallee, LoopFunction, LoopRequest, Request,
+    THROWN,
+};
 use crate::object::{Function, MappedArguments, Object, ObjectKind, accessor};
 use crate::operators::{is_nullish, strict_equals};
 use crate::property::{Attributes, PropertyKey, Slot};
@@ -172,9 +175,10 @@ impl Vm {
             }};
         }
 
+        // Whether machine code left an exception.
+        let mut thrown = false;
         loop {
-            let mut thrown = false;
-            if JIT && !machine_code.is_null() {
+            if JIT && !machine_code.is_null() && !thrown {
                 // SAFETY: there is an entry for each word of the code.
                 let entry = unsafe { *machine_code.add(pc as usize) };
                 if entry != 0 {
@@ -337,6 +341,7 @@ impl Vm {
             }
 
             if JIT && thrown {
+                thrown = false;
                 if let Some(panic) = self.panic.take() {
                     std::panic::resume_unwind(panic);
                 }
@@ -832,8 +837,13 @@ impl Vm {
                             machine_code = self.machine_code::<JIT>(&code);
                         } else {
                             // SAFETY: `frame` is the top of the stack and belongs to `code`.
-                            pc = unsafe { self.run_loop(&code, frame, start, pc) };
+                            pc = unsafe { self.run_loop(code, frame, start, pc) };
                             follow_machine_code!();
+                            if pc == THROWN {
+                                thrown = true;
+                                // SAFETY: the frame is on the stack.
+                                pc = unsafe { frame.saved_pc() };
+                            }
                         }
                     }
                 }
@@ -869,7 +879,10 @@ impl Vm {
                 }
                 Op::Call => {
                     let count = word!();
-                    pc += 1;
+                    let ic = word!();
+                    if JIT {
+                        code.call_ics[ic as usize].record(get!(b));
+                    }
                     // SAFETY: `verify` checked that the registers exist. Nothing
                     // writes to them while `args` is in use, as every frame that
                     // the callee creates comes after this one.
@@ -878,7 +891,10 @@ impl Vm {
                 }
                 Op::CallMethod => {
                     let count = word!();
-                    pc += 1;
+                    let ic = word!();
+                    if JIT {
+                        code.call_ics[ic as usize].record(get!(b));
+                    }
                     // SAFETY: as for `Call`. `this` and the arguments follow each
                     // other.
                     let registers = unsafe { frame.slice(c, count + 1) };
@@ -887,7 +903,10 @@ impl Vm {
                 Op::New | Op::NewSpread | Op::SuperCall | Op::SuperCallSpread => {
                     let has_spread = matches!(op, Op::NewSpread | Op::SuperCallSpread);
                     let count = if has_spread { 0 } else { word!() };
-                    pc += 1;
+                    let ic = word!();
+                    if JIT && !has_spread {
+                        code.call_ics[ic as usize].record(get!(b));
+                    }
                     let callee = get!(b);
                     // For `super()`, the arguments come after `new.target`.
                     let (new_target, first) = match op {
@@ -1400,6 +1419,7 @@ fn jit_request<'a>(code: &'a Code, ics: &'a [usize], is_test: bool) -> Request<'
         loop_counters: counters.as_ptr().expose_provenance(),
         helpers: &HELPERS,
         strict: code.strict,
+        call_ics: code.call_ics.as_ptr().expose_provenance(),
     }
 }
 
@@ -1416,7 +1436,79 @@ fn compile_machine_code(code: &Code, compiler: Compiler, is_test: bool) {
     let _ = code.jit.code.set(compiled);
     if let Some(Some(compiled)) = code.jit.code.get() {
         code.jit.entries.set(compiled.entries.as_ptr());
+        if !code.uses_arguments {
+            code.jit.direct.set(compiled.entries[0]);
+        }
     }
+}
+
+/// Only functions with less code become a part of a loop, at most this many of them, and
+/// with at most this many calls inside of each other.
+const MAX_INLINED_WORDS: usize = 120;
+const MAX_INLINED: usize = 16;
+const MAX_INLINED_DEPTH: usize = 3;
+
+/// A function for [`LoopFunction`].
+struct FunctionInLoop {
+    code: Gc<Code>,
+    ics: Vec<usize>,
+    calls: Vec<(u32, LoopCallee)>,
+    path: CallPath,
+}
+
+/// Collects a loop's function, and those that it calls and that are small enough.
+fn functions_in_loop(code: Gc<Code>, start: u32, end: u32) -> Vec<FunctionInLoop> {
+    let new = |code: Gc<Code>, path| FunctionInLoop {
+        code,
+        ics: ic_addresses(&code),
+        calls: Vec::new(),
+        path,
+    };
+    let mut functions = vec![new(code, Vec::new())];
+    let mut index = 0;
+    while index < functions.len() {
+        let caller = functions[index].code;
+        let decode = |offset| Instruction::decode(&caller.words, offset);
+        let (start, end) = if index == 0 {
+            (start, end)
+        } else {
+            (0, u32::MAX)
+        };
+        let instructions = std::iter::successors(decode(start), |previous| decode(previous.end));
+        for i in instructions.take_while(|i| i.offset <= end) {
+            if !matches!(i.op, Op::Call | Op::CallMethod | Op::New) {
+                continue;
+            }
+            let callee = match caller.call_ics[i.words[1] as usize].callee() {
+                Callee::Unknown => LoopCallee::Unknown,
+                Callee::Native if i.op != Op::New => LoopCallee::Native,
+                Callee::Function(callee)
+                    if i.op != Op::New
+                        && !code.uses_arguments
+                        && functions[index].path.len() < MAX_INLINED_DEPTH
+                        && functions.len() <= MAX_INLINED
+                        && can_be_inlined(&callee) =>
+                {
+                    let mut path = functions[index].path.clone();
+                    path.push(i.offset);
+                    functions.push(new(callee, path));
+                    LoopCallee::Function(functions.len() - 1)
+                }
+                _ => continue,
+            };
+            functions[index].calls.push((i.offset, callee));
+        }
+        index += 1;
+    }
+    functions
+}
+
+fn can_be_inlined(code: &Code) -> bool {
+    code.flow == Flow::Normal
+        && !code.uses_arguments
+        && code.handlers.is_empty()
+        && code.evals.is_empty()
+        && code.words.len() <= MAX_INLINED_WORDS
 }
 
 impl Vm {
@@ -1428,7 +1520,7 @@ impl Vm {
     /// `frame` must be the top of the stack and belong to `code`. `end` must be the position
     /// of a `Loop` that leads to `start`.
     #[inline(never)]
-    unsafe fn run_loop(&mut self, code: &Code, frame: Frame, end: u32, start: u32) -> u32 {
+    unsafe fn run_loop(&mut self, code: Gc<Code>, frame: Frame, end: u32, start: u32) -> u32 {
         let counters = code.jit.loop_counters.get();
         let counter = &counters.expect("the function is compiled")[end as usize];
         if counter.get() > 0 {
@@ -1455,7 +1547,7 @@ impl Vm {
         let mut kinds: Box<[_]> = registers.iter().map(|value| Kind::of(*value)).collect();
         let mut failed = Vec::new();
         for (_, state) in versions() {
-            failed.extend_from_slice(&state.failed.borrow());
+            failed.extend(state.failed.borrow().iter().cloned());
             for (kind, old) in kinds.iter_mut().zip(&state.kinds) {
                 *kind = kind.join(*old);
             }
@@ -1477,8 +1569,21 @@ impl Vm {
                 let Some((compiler, _)) = self.jit_compiler else {
                     return give_up();
                 };
+                let functions = functions_in_loop(code, start, end);
+                let failed = failed.iter().filter_map(|(path, position)| {
+                    let index = functions.iter().position(|f| f.path == *path)?;
+                    Some((index, *position))
+                });
+                let failed: Vec<_> = failed.collect();
+                let parts = functions.iter().map(|function| LoopFunction {
+                    request: jit_request(&function.code, &function.ics, false),
+                    code: Value::from_cell(function.code).to_bits(),
+                    params: function.code.params,
+                    registers: function.code.registers,
+                    calls: &function.calls,
+                });
                 let compiled = (compiler.compile_loop)(&LoopRequest {
-                    code: jit_request(code, &ic_addresses(code), false),
+                    functions: &parts.collect::<Vec<_>>(),
                     start,
                     end,
                     kinds: &kinds,
@@ -1494,6 +1599,8 @@ impl Vm {
                 let state = Rc::new(LoopState {
                     kinds,
                     code: compiled,
+                    inlined: functions[1..].iter().map(|f| f.code).collect(),
+                    paths: functions.into_iter().map(|f| f.path).collect(),
                     failures: Cell::new(0),
                     failed: RefCell::default(),
                 });
@@ -1501,17 +1608,24 @@ impl Vm {
                 state
             }
         };
+        if !self.stack.has_room(frame, state.code.words) {
+            return start;
+        }
         // SAFETY: the JIT put a function of this type there, and the kinds were checked. It
-        // only touches the registers of the frame, and the cells that they lead to.
-        let position = unsafe {
+        // only touches the registers of the frame and what comes after, where there is room,
+        // and the cells that they lead to.
+        let result = unsafe {
             let enter = std::mem::transmute::<usize, Enter>(state.code.enter);
-            enter(frame.registers(), 0, &raw mut *self) as u32
+            enter(frame.registers(), 0, &raw mut *self)
         };
-        if (start..=end).contains(&position) {
+        let (position, index) = (result as u32, (result >> 32) as u32);
+        let is_inside = index != 0 || (start..=end).contains(&position);
+        if position != THROWN && index & EXPECTED == 0 && is_inside {
             state.failures.set(state.failures.get() + 1);
+            let place = (state.paths[index as usize].clone(), position);
             let mut failed = state.failed.borrow_mut();
-            if !failed.contains(&position) {
-                failed.push(position);
+            if !failed.contains(&place) {
+                failed.push(place);
             }
         }
         position

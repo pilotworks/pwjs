@@ -22,12 +22,12 @@ use crate::cells::Environment;
 use crate::code::{Code, JitState};
 use crate::convert::to_boolean;
 use crate::error::Throw;
-use crate::ic::PropertyIc;
-use crate::object::{Object, ObjectKind};
+use crate::ic::{CallIc, PropertyIc};
+use crate::object::{Function, Object, ObjectKind};
 use crate::operators::strict_equals;
 use crate::property::Attributes;
 use crate::slots::Slots;
-use crate::stack::{Call, Frame, ReturnTo};
+use crate::stack::{Call, Frame, ReturnTo, Stack};
 use crate::value::Value;
 use crate::vm::Vm;
 
@@ -46,6 +46,8 @@ pub struct Request<'a> {
     pub loop_counters: usize,
     pub helpers: &'static Helpers,
     pub strict: bool,
+    /// The address of the first cache for a call. See `Helpers::call_ic_size`.
+    pub call_ics: usize,
 }
 
 pub struct CompiledCode {
@@ -104,8 +106,29 @@ impl Kind {
     }
 }
 
+/// A function that is part of the code for a loop.
+pub struct LoopFunction<'a> {
+    pub request: Request<'a>,
+    /// The code cell, as a value.
+    pub code: u64,
+    pub params: u32,
+    pub registers: u32,
+    /// What the calls lead to, by their positions. Others go to different functions.
+    pub calls: &'a [(u32, LoopCallee)],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopCallee {
+    /// The call has never run.
+    Unknown,
+    Native,
+    /// The function with this index, which can become a part of the code.
+    Function(usize),
+}
+
 pub struct LoopRequest<'a> {
-    pub code: Request<'a>,
+    /// First the function with the loop, and then others that it calls.
+    pub functions: &'a [LoopFunction<'a>],
     /// The positions of the first instruction, and of the one that leads back to it.
     pub start: u32,
     pub end: u32,
@@ -113,18 +136,26 @@ pub struct LoopRequest<'a> {
     /// numbers are still of the same kind.
     pub kinds: &'a [Kind],
     /// The positions of instructions where earlier code for the loop had to give up, such as
-    /// for an int32 that got too big.
-    pub failed: &'a [u32],
+    /// for an int32 that got too big, with the index of the function.
+    pub failed: &'a [(usize, u32)],
     /// For testing: leave the loop at the instruction with this index, counted from the start
     /// of the loop and starting over after the last one, as if a guess was wrong there.
     pub give_up_at: Option<usize>,
 }
 
 /// The machine code for a loop. See [`Enter`], which ignores the second argument here.
+///
+/// The upper half of the result is the index of the function that the position belongs to. If
+/// that is not the first one, there are frames for it and its callers. [`EXPECTED`] gets
+/// added to the index if the exit does not mean that a guess was wrong.
 pub struct OptimizedLoop {
     pub memory: Box<dyn Any>,
     pub enter: usize,
+    /// How many words it needs from the registers of the frame on.
+    pub words: usize,
 }
+
+pub const EXPECTED: u32 = 1 << 31;
 
 /// What a call leads to.
 #[repr(C)]
@@ -158,15 +189,33 @@ pub enum CallKind {
     Construct = 2,
 }
 
+pub type CallHelper =
+    unsafe extern "C" fn(*mut Vm, *mut u64, Value, u64, u64, u64, u64, *const CallIc) -> CallResult;
+
 pub struct Helpers {
     /// Where the VM has the end of its stack and the current frame.
     pub vm_stack_top: usize,
     pub vm_top_frame: usize,
+    pub vm_stack_end: usize,
+    /// Where the tag of an object is that tells its kind, and the one for functions.
+    pub object_tag: usize,
+    pub function_tag: u8,
+    /// Where a function has its code cell.
+    pub function_code: usize,
+    /// Where a code cell has the address to call without help, or 0, and the `u32` counts.
+    pub code_direct: usize,
+    pub code_params: usize,
+    pub code_registers: usize,
+    pub call_ic_size: usize,
+    /// Where the cache for a call has a byte that is 0 before the first one.
+    pub call_ic_is_known: usize,
     /// Where a code cell has the address of its entries, or 0.
     pub code_entries: usize,
     /// Gets the callee, the first register with arguments, their count and [`CallKind`], the
-    /// positions of this and the next instruction, and the register for the result.
-    pub call: unsafe extern "C" fn(*mut Vm, *mut u64, Value, u64, u64, u64, u64) -> CallResult,
+    /// positions of this and the next instruction, the register for the result, and the cache.
+    pub call: CallHelper,
+    /// The same, but leaves everything except functions of the engine to the interpreter.
+    pub call_native: CallHelper,
     /// These allocate, and so can run the GC.
     pub new_object: unsafe extern "C" fn(*mut Vm) -> Value,
     pub define_named: unsafe extern "C" fn(*mut Vm, *mut u64, u64, u64, u64),
@@ -199,8 +248,21 @@ pub struct Helpers {
 pub(crate) static HELPERS: Helpers = Helpers {
     vm_stack_top: offset_of!(Vm, stack_top),
     vm_top_frame: offset_of!(Vm, top_frame),
+    vm_stack_end: offset_of!(Vm, stack) + offset_of!(Stack, end),
+    object_tag: Gc::<Object>::VALUE_OFFSET + offset_of!(Object, kind),
+    function_tag: ObjectKind::FUNCTION,
+    function_code: Gc::<Object>::VALUE_OFFSET
+        + offset_of!(Object, kind)
+        + ObjectKind::CONTENTS
+        + offset_of!(Function, code),
+    code_direct: Gc::<Code>::VALUE_OFFSET + offset_of!(Code, jit) + offset_of!(JitState, direct),
+    code_params: Gc::<Code>::VALUE_OFFSET + offset_of!(Code, params),
+    code_registers: Gc::<Code>::VALUE_OFFSET + offset_of!(Code, registers),
+    call_ic_size: size_of::<CallIc>(),
+    call_ic_is_known: CallIc::IS_KNOWN,
     code_entries: Gc::<Code>::VALUE_OFFSET + offset_of!(Code, jit) + offset_of!(JitState, entries),
     call,
+    call_native,
     new_object,
     define_named,
     new_environment,
@@ -296,9 +358,11 @@ unsafe extern "C" fn call(
     count: u64,
     positions: u64,
     dst: u64,
+    ic: *const CallIc,
 ) -> CallResult {
     // SAFETY: as the caller promises. The interpreter does not use the VM in the meantime.
-    let (vm, frame) = unsafe { (&mut *vm, Frame::from_registers(registers)) };
+    let (vm, frame, ic) = unsafe { (&mut *vm, Frame::from_registers(registers), &*ic) };
+    ic.record(callee);
     let (first, kind, count) = (first as u32, count >> 32, count as u32);
     let (position, next) = (positions as u32, (positions >> 32) as u32);
     let Some(object) = callee.downcast::<Object>() else {
@@ -380,6 +444,29 @@ unsafe extern "C" fn call(
         }
         _ => CallResult::new(CallResult::EXIT),
     }
+}
+
+/// See [`Helpers::call_native`].
+///
+/// # Safety
+///
+/// As for [`call`].
+unsafe extern "C" fn call_native(
+    vm: *mut Vm,
+    registers: *mut u64,
+    callee: Value,
+    first: u64,
+    count: u64,
+    positions: u64,
+    dst: u64,
+    ic: *const CallIc,
+) -> CallResult {
+    let object = callee.downcast::<Object>();
+    if !object.is_some_and(|object| matches!(object.kind, ObjectKind::Native(_))) {
+        return CallResult::new(CallResult::EXIT);
+    }
+    // SAFETY: as the caller promises.
+    unsafe { call(vm, registers, callee, first, count, positions, dst, ic) }
 }
 
 /// # Safety

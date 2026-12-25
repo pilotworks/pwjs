@@ -48,9 +48,12 @@ pub struct Object {
     pub(crate) kind: ObjectKind,
 }
 
+/// The layout is fixed, as machine code looks into functions: a tag, and after it what
+/// belongs to the variant.
+#[repr(C, u8)]
 pub(crate) enum ObjectKind {
-    Ordinary,
-    Function(Function),
+    Ordinary = 0,
+    Function(Function) = ObjectKind::FUNCTION,
     Native(NativeFunction),
     Bound(BoundFunction),
     Proxy(ProxyData),
@@ -90,6 +93,13 @@ pub(crate) enum ObjectKind {
     AsyncFromSyncIterator(Iterator),
     /// The global object. Its properties are in `Vm::globals`.
     Global,
+}
+
+impl ObjectKind {
+    /// The tag of functions.
+    pub const FUNCTION: u8 = 1;
+    /// Where the contents of a variant start.
+    pub const CONTENTS: usize = align_of::<Self>();
 }
 
 /// A function of the engine that keeps values, unlike [`NativeFunction`].

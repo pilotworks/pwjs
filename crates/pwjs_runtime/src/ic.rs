@@ -14,6 +14,7 @@ use std::mem::offset_of;
 use pwjs_gc::{AnyGc, Gc, Tracer};
 
 use crate::cells::JsString;
+use crate::code::Code;
 use crate::error::Throw;
 use crate::object::{Object, ObjectKind, accessor};
 use crate::property::{Attributes, PropertyKey};
@@ -210,6 +211,62 @@ impl PropertyIc {
             }
         }
         self.set_first(self.first.get());
+    }
+}
+
+/// What a call has led to so far.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Callee {
+    /// There was no call yet.
+    #[default]
+    Unknown,
+    /// Always functions with this code. Refers to it weakly.
+    Function(Gc<Code>),
+    /// Always functions of the engine.
+    Native,
+    Many,
+}
+
+#[derive(Default)]
+#[repr(C)]
+pub struct CallIc {
+    /// Whether there was a call, for machine code.
+    is_known: Cell<bool>,
+    callee: Cell<Callee>,
+}
+
+impl CallIc {
+    pub(crate) const IS_KNOWN: usize = offset_of!(Self, is_known);
+
+    pub(crate) fn callee(&self) -> Callee {
+        self.callee.get()
+    }
+
+    #[inline(always)]
+    pub(crate) fn record(&self, callee: Value) {
+        let callee = callee.downcast::<Object>();
+        let new = match callee.as_ref().map(|callee| &callee.kind) {
+            Some(ObjectKind::Function(function)) => Callee::Function(function.code),
+            Some(ObjectKind::Native(_)) => Callee::Native,
+            _ => Callee::Many,
+        };
+        let joined = match (self.callee.get(), new) {
+            (Callee::Unknown, new) => new,
+            (Callee::Function(old), Callee::Function(new)) if old == new => return,
+            (Callee::Native, Callee::Native) | (Callee::Many, _) => return,
+            _ => Callee::Many,
+        };
+        self.callee.set(joined);
+        self.is_known.set(true);
+    }
+
+    pub fn clear_dead(&self, tracer: &Tracer<'_>) {
+        if let Callee::Function(code) = self.callee.get()
+            && !tracer.is_marked(code.into())
+        {
+            self.callee.set(Callee::Unknown);
+            self.is_known.set(false);
+        }
     }
 }
 

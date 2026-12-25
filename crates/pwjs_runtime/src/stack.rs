@@ -44,6 +44,8 @@ const FROM_NATIVE: u64 = 1 << 32;
 pub(crate) struct Stack {
     /// Keeps the element type, so that it cannot differ from what was allocated.
     words: NonNull<[u64]>,
+    /// Right after the last word.
+    pub end: NonNull<u64>,
 }
 
 /// Points to register 0 of a frame.
@@ -73,9 +75,15 @@ impl Stack {
     pub fn new() -> Self {
         // Zeroed memory is only backed by real pages once touched.
         let words = vec![0_u64; STACK_WORDS].into_boxed_slice();
-        Self {
-            words: NonNull::from(Box::leak(words)),
-        }
+        let words = NonNull::from(Box::leak(words));
+        // SAFETY: that is the length.
+        let end = unsafe { words.cast::<u64>().add(words.len()) };
+        Self { words, end }
+    }
+
+    /// Whether there are `words` words from register 0 of `frame` on.
+    pub fn has_room(&self, frame: Frame, words: usize) -> bool {
+        (self.end.addr().get() - frame.0.addr().get()) / size_of::<u64>() >= words
     }
 
     /// Returns the position for the first frame.

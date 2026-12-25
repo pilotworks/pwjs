@@ -245,6 +245,30 @@ impl Assembler {
             .push(0xF840_0000 | offset << 12 | base | u32::from(dst.0));
     }
 
+    /// Stores a word up to 32 words below `base`.
+    pub fn store_below(&mut self, src: Reg, base: Reg, words: usize) {
+        assert!((1..=32).contains(&words));
+        let offset = (-(words as i32 * 8)) as u32 & 0x1FF;
+        let base = u32::from(base.0) << 5;
+        self.code
+            .push(0xF800_0000 | offset << 12 | base | u32::from(src.0));
+    }
+
+    /// Adds a small constant.
+    pub fn add_imm(&mut self, dst: Reg, src: Reg, value: u32) {
+        assert!(value < 4096);
+        let src = u32::from(src.0) << 5;
+        self.code
+            .push(0x9100_0000 | value << 10 | src | u32::from(dst.0));
+    }
+
+    /// Calculates `base + index * 8`.
+    pub fn add_scaled(&mut self, dst: Reg, base: Reg, index: Reg) {
+        let (base, index) = (u32::from(base.0) << 5, u32::from(index.0) << 16);
+        self.code
+            .push(0x8B00_0C00 | index | base | u32::from(dst.0));
+    }
+
     /// Subtracts a small constant.
     pub fn sub_imm(&mut self, dst: Reg, src: Reg, value: u32) {
         assert!(value < 4096);

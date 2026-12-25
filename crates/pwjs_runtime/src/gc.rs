@@ -305,6 +305,9 @@ unsafe impl Trace for Code {
         for site in &self.templates {
             site.object.get().trace(tracer);
         }
+        for (_, state) in &*self.jit.loops.borrow() {
+            state.inlined.trace(tracer);
+        }
     }
 }
 
