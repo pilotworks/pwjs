@@ -415,6 +415,18 @@ impl Vm {
                         set!(a, value);
                     }
                 }
+                Op::LoadImport => {
+                    let name = word!();
+                    match self.load_import(get!(b)) {
+                        Some(value) => set!(a, value),
+                        None => check!(Err(self.throw_uninitialized(&code, name))),
+                    }
+                }
+                Op::LoadImportMeta | Op::ImportCall => {
+                    // SAFETY: `frame` is the top of the stack, and the instruction is
+                    // verified.
+                    check!(unsafe { self.module_op(op, frame, [a, b, c]) });
+                }
                 Op::NewRegExp => {
                     let source = code.constants[word!() as usize];
                     let flags = code.constants[word!() as usize];
@@ -550,6 +562,7 @@ impl Vm {
                     }
                 }
                 Op::CreateGenerator
+                | Op::StartModule
                 | Op::Yield
                 | Op::YieldDelegate
                 | Op::Await

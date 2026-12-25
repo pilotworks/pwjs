@@ -108,7 +108,7 @@ fn reachable_objects_survive() {
 #[test]
 fn every_kind_of_object_survives() {
     let mut runtime = Runtime::new();
-    runtime.define_function("host", |_| {});
+    runtime.define_function("host", |_, _| Ok(pwjs::Value::Undefined));
     let source = "
         var args = (function (a) { return arguments })({ v: 1 }, { v: 2 });
         var bound = (function (a, b) { return this.v + a.v + b.v }).bind({ v: 1 }, { v: 2 });

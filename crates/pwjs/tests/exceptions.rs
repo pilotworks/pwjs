@@ -338,9 +338,14 @@ fn uncaught_errors_reach_the_host() {
 
 #[test]
 fn unsupported_features_cannot_be_caught() {
-    let err = eval("try { new Function('import(0)') } catch (e) { 1 }").unwrap_err();
-    assert_eq!(err.kind, ErrorKind::Unsupported);
-    // `finally` must not swallow it either.
-    let err = eval("(() => { try { eval('import(0)') } finally { return 1 } })()").unwrap_err();
-    assert_eq!(err.kind, ErrorKind::Unsupported);
+    let mut runtime = Runtime::new();
+    runtime.define_test_functions();
+    for source in [
+        "try { unsupported() } catch (e) { 1 }",
+        // `finally` must not swallow it either.
+        "(() => { try { unsupported() } finally { return 1 } })()",
+    ] {
+        let err = runtime.eval(source).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Unsupported);
+    }
 }

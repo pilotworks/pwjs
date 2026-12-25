@@ -7,15 +7,16 @@ use pwjs_bytecode::{CodeBlock, GlobalKind};
 use pwjs_gc::{Cell, Gc, Heap, StackBase};
 use pwjs_syntax::stack;
 
-use crate::cells::{JsString, Symbol};
+use crate::cells::{Environment, JsString, Symbol};
 use crate::code::Source;
 use crate::error::{Error, Pending, Throw};
 use crate::globals::Globals;
+use crate::modules::ModuleLoader;
 use crate::object::{Function, NativeFunction, Object, ObjectKind};
 use crate::promises::Jobs;
 use crate::property::{Attributes, Names, PropertyKey};
 use crate::regexps::RegExpCache;
-use crate::rooted::{RootLists, RootedVec};
+use crate::rooted::RootLists;
 use crate::stack::{Frame, Stack};
 use crate::structure::Structure;
 use crate::symbols::WellKnownSymbols;
@@ -79,6 +80,15 @@ pub struct Vm {
     pub(crate) kept_alive: Vec<Value>,
     /// All `FinalizationRegistry` objects that are still alive.
     pub(crate) registries: Vec<Gc<Object>>,
+    pub(crate) module_loader: Option<Box<dyn ModuleLoader>>,
+    /// All modules by name, and whether they are JSON.
+    pub(crate) modules: HashMap<(String, bool), Gc<Object>>,
+    /// The environment of the module that was just started.
+    pub(crate) started_module_env: Option<Gc<Environment>>,
+    /// Counts the modules that had to wait for something.
+    pub(crate) async_modules: u64,
+    /// Only this VM has a pointer to it, except for the values of the host.
+    pub(crate) identity: Rc<()>,
     /// The microtasks to run once the current script or job is done.
     pub(crate) jobs: Jobs,
     /// Promises that nothing had handled when they were rejected.
@@ -280,6 +290,11 @@ impl Vm {
             typed_arrays: Vec::new(),
             kept_alive: Vec::new(),
             registries: Vec::new(),
+            module_loader: None,
+            modules: HashMap::new(),
+            started_module_env: None,
+            async_modules: 0,
+            identity: Rc::new(()),
             jobs: Jobs::default(),
             rejections: Vec::new(),
             eval_function: Value::UNDEFINED,
@@ -319,19 +334,6 @@ impl Vm {
 
     pub(crate) fn new_string_from(&mut self, text: &str) -> Value {
         self.new_string(text.encode_utf16().collect::<Vec<_>>())
-    }
-
-    /// Defines a global function that calls back into the host.
-    pub fn define_function(&mut self, name: &str, call: impl Fn(&[Value]) -> Value + 'static) {
-        let function = self.new_native(NativeFunction {
-            name: name.to_owned(),
-            length: 0,
-            is_constructor: false,
-            call: Box::new(move |_, _, args| Ok(call(args))),
-        });
-        let key = self.key_from_str(name);
-        let value = Value::from_cell(function);
-        self.define(self.global_object, key, value, Attributes::HIDDEN);
     }
 
     /// Defines a global function that converts its arguments to strings and passes
@@ -385,31 +387,8 @@ impl Vm {
         if let Err(message) = code.verify() {
             panic!("malformed bytecode: {message}");
         }
-        StackBase::enter(|base| {
-            self.stack_base = Some(base);
-            let source = Source::new(name, source);
-            let result = stack::enter(|| {
-                let result = self.run_verified(code, source);
-                if let Err(Throw) = result {
-                    // Microtasks run even if the script failed, but not after errors that
-                    // scripts cannot catch.
-                    let failure = self.pending.take();
-                    if let Some(Pending::Exception(value, _)) = failure {
-                        // Nothing else keeps it in the meantime.
-                        let keep = RootedVec::new(self);
-                        keep.push(value);
-                        self.run_jobs()?;
-                    }
-                    self.pending = failure;
-                    return Err(Throw);
-                }
-                self.run_jobs()?;
-                result
-            });
-            let result = result.map_err(|Throw| self.take_error());
-            self.stack_base = None;
-            result
-        })
+        let source = Source::new(name, source);
+        self.run_with_jobs(|vm| vm.run_verified(code, source))
     }
 
     fn run_verified(&mut self, code: CodeBlock, source: Source) -> Result<Value, Throw> {

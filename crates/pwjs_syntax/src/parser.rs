@@ -8,6 +8,10 @@ use crate::regexp::{RegExp, RegExpFlags};
 use crate::stack;
 use crate::token::{Span, Token, TokenKind, TokenValue};
 
+mod modules;
+
+pub use modules::parse_module;
+
 use TokenKind as T;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +67,13 @@ pub enum ParseErrorKind {
     /// `yield` or `await` in a list of parameters.
     SuspendInParams,
     ForAwaitOutsideAsync,
+    ModuleSyntaxInScript,
+    /// A string with half of a surrogate pair.
+    InvalidModuleName,
+    InvalidExport,
+    DuplicateExport,
+    UndeclaredExport,
+    DuplicateAttribute,
     InvalidRegExp,
     DuplicateConstructor,
     InvalidConstructor,
@@ -137,6 +148,14 @@ impl fmt::Display for ParseError {
             ReservedInFlow => "`yield` and `await` are not names in this kind of function",
             SuspendInParams => "`yield` and `await` are not allowed in parameters",
             ForAwaitOutsideAsync => "`for await` outside an async function",
+            ModuleSyntaxInScript => {
+                "`import` and `export` are only allowed at the top level of a module"
+            }
+            InvalidModuleName => "this name has half of a surrogate pair",
+            InvalidExport => "only variables can be exported without `from`",
+            DuplicateExport => "the module already exports this name",
+            UndeclaredExport => "the module does not declare this variable",
+            DuplicateAttribute => "duplicate import attribute",
             InvalidRegExp => "invalid regular expression",
             AwaitInStaticBlock => "`await` is not allowed in a static block",
             DuplicateConstructor => "a class can only have one constructor",
@@ -240,6 +259,8 @@ struct Parser<'a> {
     last_await_name: Option<u32>,
     /// Where `async (` turned out to be a call.
     async_calls: HashSet<u32>,
+    is_module: bool,
+    has_top_level_await: bool,
     context: Context<'a>,
 }
 
@@ -284,7 +305,11 @@ struct Label<'a> {
 
 impl<'a> Parser<'a> {
     fn new(arena: &'a Arena, source: &'a str) -> Result<Self> {
-        let mut lexer = Lexer::new(source)?;
+        Self::with_lexer(arena, Lexer::new(source)?, source)
+    }
+
+    fn with_lexer(arena: &'a Arena, lexer: Lexer<'a>, source: &'a str) -> Result<Self> {
+        let mut lexer = lexer;
         let current = lexer.next_token()?;
         Ok(Self {
             arena,
@@ -297,6 +322,8 @@ impl<'a> Parser<'a> {
             last_suspend: None,
             last_await_name: None,
             async_calls: HashSet::new(),
+            is_module: false,
+            has_top_level_await: false,
             context: Context::default(),
         })
     }
@@ -364,10 +391,6 @@ impl<'a> Parser<'a> {
             found: self.current.kind,
             expected,
         })
-    }
-
-    fn unsupported(&self, feature: &'static str) -> ParseError {
-        self.error(ParseErrorKind::Unsupported(feature))
     }
 
     // Helpers
@@ -439,7 +462,7 @@ impl<'a> Parser<'a> {
             "yield" => flow.is_generator(),
             "await" => {
                 self.last_await_name = Some(ident.span.start);
-                flow.is_async()
+                flow.is_async() || self.is_module
             }
             _ => false,
         };
@@ -757,7 +780,7 @@ impl<'a> Parser<'a> {
         let start = self.current.span.start;
         let kind = match self.current.kind {
             T::Function => {
-                let function = self.nested(|p| p.parse_function(true))?;
+                let function = self.nested(|p| p.parse_function(true, true))?;
                 StmtKind::Function(function)
             }
             T::Const => {
@@ -765,7 +788,7 @@ impl<'a> Parser<'a> {
                 self.parse_lexical_declaration(VarKind::Const)?
             }
             T::Identifier if self.at_async_function()? => {
-                StmtKind::Function(self.nested(|p| p.parse_function(true))?)
+                StmtKind::Function(self.nested(|p| p.parse_function(true, true))?)
             }
             T::Identifier if self.at_let_declaration()? => {
                 self.advance()?;
@@ -948,8 +971,7 @@ impl<'a> Parser<'a> {
                 let body = self.arena.alloc(body);
                 Ok(StmtKind::With { object, body })
             }
-            T::Import => Err(self.unsupported("import")),
-            T::Export => Err(self.unsupported("export")),
+            T::Export => Err(self.error(ParseErrorKind::ModuleSyntaxInScript)),
             _ => self.parse_expression_or_labeled_statement(),
         }
     }
@@ -1076,7 +1098,7 @@ impl<'a> Parser<'a> {
 
     fn parse_function_statement(&mut self) -> Result<Stmt<'a>> {
         let start = self.current.span.start;
-        let function = self.nested(|p| p.parse_function(true))?;
+        let function = self.nested(|p| p.parse_function(true, true))?;
         if function.flow != Flow::Normal {
             let kind = ParseErrorKind::FunctionInStatementPosition;
             return Err(error_at(function.span, kind));
@@ -1324,7 +1346,12 @@ impl<'a> Parser<'a> {
     // Functions
 
     /// Parses from `function`, or `async` in front of it.
-    fn parse_function(&mut self, is_declaration: bool) -> Result<&'a Function<'a>> {
+    /// A declaration needs a name, except in an `export default`.
+    fn parse_function(
+        &mut self,
+        is_declaration: bool,
+        needs_name: bool,
+    ) -> Result<&'a Function<'a>> {
         let start = self.current.span.start;
         let is_async = !self.at(T::Function);
         if is_async {
@@ -1338,7 +1365,7 @@ impl<'a> Parser<'a> {
             self.context.rules.no_await = false;
             self.context.flow = flow;
         }
-        let name = if is_declaration || self.at(T::Identifier) {
+        let name = if needs_name || self.at(T::Identifier) {
             Some(self.parse_binding()?)
         } else {
             None
@@ -1894,6 +1921,7 @@ impl<'a> Parser<'a> {
             return Err(self.error(ParseErrorKind::SuspendInParams));
         }
         self.last_suspend = Some(self.current.span.start);
+        self.has_top_level_await |= !self.context.in_function;
         Ok(())
     }
 
@@ -2235,7 +2263,9 @@ impl<'a> Parser<'a> {
         let callee_start = self.current.span.start;
         let callee = match self.current.kind {
             T::New => self.nested(Self::parse_new)?,
-            T::Import => return Err(self.unexpected(Some("an expression"))),
+            T::Import if self.peek()?.kind != T::Dot => {
+                return Err(self.unexpected(Some("an expression")));
+            }
             _ => self.parse_primary()?,
         };
         if let ExprKind::SuperCall(_) = callee.kind {
@@ -2620,11 +2650,8 @@ impl<'a> Parser<'a> {
                 }
             }
             T::LParen => return self.with_in(Self::parse_paren),
-            T::Slash | T::SlashEq => {
-                self.current = self.lexer.relex_regexp(&self.current)?;
-                self.parse_regexp()?
-            }
-            T::BigInt => ExprKind::BigInt(self.parse_bigint()?),
+            // The same goes for these.
+            T::Slash | T::SlashEq | T::BigInt | T::Import => return self.parse_rare_primary(),
             T::TemplateNoSubstitution | T::TemplateHead => self.with_in(Self::parse_template)?,
             T::LBrace => self.with_in(Self::parse_object)?,
             T::LBracket => self.with_in(Self::parse_array)?,
@@ -2632,13 +2659,26 @@ impl<'a> Parser<'a> {
                 self.advance()?;
                 ExprKind::This
             }
-            T::Import => return Err(self.unsupported("import")),
             _ => return Err(self.unexpected(Some("an expression"))),
         };
         Ok(self.expr(start, kind))
     }
 
     #[inline(never)]
+    fn parse_rare_primary(&mut self) -> Result<Expr<'a>> {
+        let start = self.current.span.start;
+        let kind = match self.current.kind {
+            T::BigInt => ExprKind::BigInt(self.parse_bigint()?),
+            T::Import => self.parse_import_expression()?,
+            _ => {
+                // The lexer read a division.
+                self.current = self.lexer.relex_regexp(&self.current)?;
+                self.parse_regexp()?
+            }
+        };
+        Ok(self.expr(start, kind))
+    }
+
     fn parse_regexp(&mut self) -> Result<ExprKind<'a>> {
         let token = self.advance()?;
         let TokenValue::RegExp { pattern, flags } = token.value else {
@@ -2655,10 +2695,12 @@ impl<'a> Parser<'a> {
     /// Parses an expression that starts with one of these words or a name.
     fn parse_named_primary(&mut self) -> Result<ExprKind<'a>> {
         match self.current.kind {
-            T::Function => self.parse_function(false).map(ExprKind::Function),
+            T::Function => self.parse_function(false, false).map(ExprKind::Function),
             T::Class => self.nested(|p| p.parse_class(false)).map(ExprKind::Class),
             T::Super => self.parse_super(),
-            _ if self.at_async_function()? => self.parse_function(false).map(ExprKind::Function),
+            _ if self.at_async_function()? => {
+                self.parse_function(false, false).map(ExprKind::Function)
+            }
             _ => {
                 let ident = self.parse_identifier()?;
                 self.check_reference(ident)?;

@@ -7,19 +7,44 @@
 //! # Ok::<(), pwjs::Error>(())
 //! ```
 //!
-//! The API is a minimal version until milestone M6: values are copied out of the
-//! engine, and functions cannot be called from the host.
+//! [`Runtime::enter`] gives access to objects and functions, and host functions can take and
+//! return them:
+//!
+//! ```
+//! use pwjs::{Runtime, Value};
+//!
+//! let mut runtime = Runtime::new();
+//! runtime.define_function("add", |_, args| match args {
+//!     [Value::Number(a), Value::Number(b)] => Ok((a + b).into()),
+//!     _ => Err("`add` needs two numbers".into()),
+//! });
+//! runtime.eval("function twice(f, x) { return f(f(x, 1), 1); }")?;
+//! let result = runtime.enter(|cx| {
+//!     let global = cx.global();
+//!     let (Value::Function(twice), add) = (cx.get(&global, "twice")?, cx.get(&global, "add")?)
+//!     else {
+//!         return Err("they are functions".into());
+//!     };
+//!     cx.call(&twice, (), &[add, 40.into()])
+//! })?;
+//! assert_eq!(result, Value::Number(42.0));
+//! # Ok::<(), pwjs::Error>(())
+//! ```
 
 #![forbid(unsafe_code)]
 
-use std::fmt;
+mod loader;
 
 use pwjs_bytecode::{CompileErrorKind, compile_script};
-use pwjs_runtime::{JsBigInt, JsString, Object, Symbol, Vm};
+use pwjs_runtime::Vm;
 use pwjs_syntax::scope::analyze_scopes;
 use pwjs_syntax::{Arena, ParseErrorKind, Span, parse_script};
 
-pub use pwjs_runtime::{Error, ErrorKind};
+pub use loader::FileLoader;
+pub use pwjs_runtime::{
+    Context, Error, ErrorKind, Exception, HostObject as Object, HostSymbol as Symbol,
+    HostValue as Value, ModuleLoader,
+};
 
 /// Owns the engine state. Belongs to a single thread.
 #[derive(Default)]
@@ -53,9 +78,21 @@ impl Runtime {
             CompileErrorKind::Unsupported(feature) => unsupported(feature, err.span, source),
             _ => error(ErrorKind::RangeError, err.to_string(), err.span, source),
         })?;
-        self.vm
-            .run_script(code, source, name)
-            .map(Value::from_engine)
+        let value = self.vm.run_script(code, source, name)?;
+        Ok(self.vm.host_value(value))
+    }
+
+    /// Sets where modules come from. Without a loader, no module can import another one.
+    pub fn set_module_loader(&mut self, loader: impl ModuleLoader + 'static) {
+        self.vm.set_module_loader(loader);
+    }
+
+    /// Evaluates `source` as a module, with everything that it imports. Other modules can
+    /// import it by `name`, and its own imports are relative to that.
+    ///
+    /// Fails if the module waits for something that does not happen.
+    pub fn eval_module(&mut self, source: &str, name: &str) -> Result<(), Error> {
+        self.vm.run_module(source, name)
     }
 
     /// Returns the errors of promises that were rejected without anything handling that,
@@ -94,14 +131,21 @@ impl Runtime {
         self.vm.define_test_functions();
     }
 
-    /// Defines a global function that calls `call`. In JS it returns
-    /// `undefined`.
-    pub fn define_function(&mut self, name: &str, call: impl Fn(&[Value]) + 'static) {
-        self.vm.define_function(name, move |args| {
-            let args: Vec<_> = args.iter().copied().map(Value::from_engine).collect();
-            call(&args);
-            pwjs_runtime::Value::UNDEFINED
-        });
+    /// Defines a global function that calls `call` with its arguments.
+    pub fn define_function(
+        &mut self,
+        name: &str,
+        call: impl Fn(&mut Context<'_>, &[Value]) -> Result<Value, Exception> + 'static,
+    ) {
+        self.vm.define_function(name, call);
+    }
+
+    /// Works with objects and functions, and then runs all microtasks.
+    pub fn enter<T>(
+        &mut self,
+        f: impl FnOnce(&mut Context<'_>) -> Result<T, Exception>,
+    ) -> Result<T, Error> {
+        self.vm.enter(f)
     }
 }
 
@@ -111,72 +155,4 @@ fn unsupported(feature: &str, span: Span, source: &str) -> Error {
 
 fn error(kind: ErrorKind, message: String, span: Span, source: &str) -> Error {
     Error::new(kind, message, Some(span.line_column(source)))
-}
-
-/// A copy of a JS value.
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum Value {
-    Undefined,
-    Null,
-    Bool(bool),
-    Number(f64),
-    /// In base 10.
-    BigInt(String),
-    /// Lone surrogates are replaced with U+FFFD.
-    String(String),
-    Symbol {
-        description: Option<String>,
-    },
-    Function {
-        name: String,
-    },
-    /// Any other object. Its contents are not accessible yet.
-    Object,
-}
-
-impl Value {
-    fn from_engine(value: pwjs_runtime::Value) -> Self {
-        if let Some(n) = value.as_f64() {
-            Self::Number(n)
-        } else if let Some(b) = value.as_bool() {
-            Self::Bool(b)
-        } else if value.is_undefined() {
-            Self::Undefined
-        } else if value.is_null() {
-            Self::Null
-        } else if let Some(string) = value.downcast::<JsString>() {
-            Self::String(string.to_string_lossy())
-        } else if let Some(bigint) = value.downcast::<JsBigInt>() {
-            Self::BigInt(bigint.to_decimal())
-        } else if let Some(symbol) = value.downcast::<Symbol>() {
-            let description = symbol.description();
-            Self::Symbol { description }
-        } else {
-            let object = value.downcast::<Object>();
-            match object.and_then(|object| object.function_name()) {
-                Some(name) => Self::Function { name },
-                None => Self::Object,
-            }
-        }
-    }
-}
-
-/// Prints strings as they are, and numbers the way JS converts them.
-impl fmt::Display for Value {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Undefined => f.write_str("undefined"),
-            Self::Null => f.write_str("null"),
-            Self::Bool(b) => b.fmt(f),
-            Self::Number(n) => f.write_str(&pwjs_runtime::number_to_string(*n)),
-            Self::BigInt(digits) | Self::String(digits) => f.write_str(digits),
-            Self::Symbol { description } => {
-                write!(f, "Symbol({})", description.as_deref().unwrap_or_default())
-            }
-            Self::Function { name } if name.is_empty() => f.write_str("[function]"),
-            Self::Function { name } => write!(f, "[function {name}]"),
-            Self::Object => f.write_str("[object]"),
-        }
-    }
 }

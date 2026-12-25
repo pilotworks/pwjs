@@ -854,6 +854,8 @@ pub(crate) fn object_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result 
             | ObjectKind::WrappedIterator(_)
             | ObjectKind::Proxy(_)
             | ObjectKind::RawJson
+            | ObjectKind::Module(_)
+            | ObjectKind::Namespace(_)
             | ObjectKind::ArrayBuffer(_)
             | ObjectKind::TypedArray(_)
             | ObjectKind::DataView(_)

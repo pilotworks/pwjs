@@ -91,6 +91,11 @@ impl Vm {
             typed_arrays,
             kept_alive,
             registries,
+            module_loader: _,
+            modules,
+            started_module_env,
+            async_modules: _,
+            identity: _,
             jobs,
             rejections,
             pending: exception,
@@ -126,6 +131,8 @@ impl Vm {
             rejections.trace(tracer);
             buffer_classes[..].trace(tracer);
             kept_alive.trace(tracer);
+            modules.values().for_each(|module| module.trace(tracer));
+            started_module_env.trace(tracer);
             for (prototype, class) in typed_arrays.iter() {
                 prototype.trace(tracer);
                 class.trace(tracer);
@@ -335,6 +342,8 @@ unsafe impl Trace for Object {
                 closure.values.iter().for_each(|value| value.get().trace(tracer));
             }
             ObjectKind::Proxy(proxy) => proxy.trace(tracer),
+            ObjectKind::Module(module) => module.trace(tracer),
+            ObjectKind::Namespace(namespace) => namespace.trace(tracer),
             ObjectKind::TypedArray(array) => array.view.buffer.trace(tracer),
             ObjectKind::DataView(view) => view.buffer.trace(tracer),
             ObjectKind::WeakRef(cell) => cell.trace(tracer),

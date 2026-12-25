@@ -193,17 +193,25 @@ Each guard has metadata that maps live values back to bytecode registers. When a
 - Ordinary iOS apps cannot JIT, so the interpreter must always be good enough on its own.
 - A Rust panic must not unwind through JIT code. Helper functions use `extern "C"`, where a panic aborts.
 
+## Modules
+
+- A module is compiled to one coroutine. Its code creates the environment and the functions, and then stops at `StartModule`. That much runs while linking, so that modules in a cycle can call each other's functions. Evaluating makes the coroutine go on, and a top-level `await` stops it like in any async function.
+- All variables at the top level of a module are in its environment on the heap. An import is a variable of the importing module that holds an `ImportBinding`, which points to the slot in the other module. `LoadImport` follows it at each use, so imports are live.
+- `modules.rs` follows the algorithms of the spec for linking and evaluating, including the order in which modules that wait continue.
+
 ## Embedding API
 
 ```rust
-// A sketch, not final.
-let mut rt = pwjs::Runtime::new();
-let mut cx = rt.new_context();
-let value = cx.eval("1 + 2")?;
-cx.run_microtasks()?;
+let mut runtime = pwjs::Runtime::new();
+runtime.define_function("log", |cx, args| { /* ... */ Ok(Value::Undefined) });
+runtime.eval_module(source, name)?;
+let result = runtime.enter(|cx| cx.call(&function, (), &[1.into()]))?;
 ```
 
-- A `Runtime` owns the heap; a `Context` is a realm. A runtime runs on a single thread.
-- The host holds JS values through `Root<T>` and never sees a `Gc<T>`.
-- The host provides the module loader and decides when to run microtasks.
-- A heap limit and an interrupt flag can stop scripts that run too long.
+- A `Runtime` owns the heap and is one realm. It belongs to a single thread.
+- The host holds JS values as `Value`. Numbers and strings are copies. An object is a handle that keeps it alive, and never a `Gc<T>`. Using a value with another runtime panics.
+- `Runtime::enter` and host functions give access to a `Context`, which reads properties and calls functions. Microtasks run at the end of `enter`, `eval` and `eval_module`.
+- The host provides a `ModuleLoader`. `FileLoader` is one for files.
+- Still missing: a heap limit, an interrupt flag to stop scripts that run too long, and more than one realm.
+
+See `crates/pwjs/examples/embed.rs` for a complete program.

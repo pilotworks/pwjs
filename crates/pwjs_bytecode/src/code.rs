@@ -45,12 +45,46 @@ pub struct CodeBlock {
     pub evals: Vec<EvalSite>,
     /// What a script declares globally, to set up before it runs.
     pub globals: Vec<Global>,
+    /// How a module is connected to others. `None` for anything else.
+    pub module: Option<Box<ModuleInfo>>,
     /// Where to continue after an exception. The first one that covers the
     /// instruction counts, so inner ones come before outer ones.
     pub handlers: Vec<Handler>,
     /// Pairs of a code offset and the source offset it comes from, sorted. Only
     /// covers instructions that can throw.
     pub positions: Vec<(u32, u32)>,
+}
+
+/// <https://tc39.es/ecma262/#table-additional-fields-of-source-text-module-records>
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModuleInfo {
+    /// Every module that this one mentions, in order and only once.
+    pub requests: Vec<ModuleRequest>,
+    pub imports: Vec<Import>,
+    /// Names with the environment slot of the variable.
+    pub local_exports: Vec<(String, u32)>,
+    /// Names that another module exports. `None` for all of its exports as an object.
+    pub indirect_exports: Vec<(String, u32, Option<String>)>,
+    /// The requests of each `export *`.
+    pub star_exports: Vec<u32>,
+    /// The number of variables.
+    pub slots: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleRequest {
+    pub specifier: String,
+    pub attributes: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Import {
+    /// An index into the requests.
+    pub request: u32,
+    /// `None` for all exports as an object.
+    pub name: Option<String>,
+    /// The environment slot of the variable.
+    pub slot: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

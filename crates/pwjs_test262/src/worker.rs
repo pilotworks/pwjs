@@ -6,7 +6,7 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::rc::Rc;
 
-use pwjs::{Error, ErrorKind, Runtime};
+use pwjs::{Error, ErrorKind, FileLoader, Runtime};
 
 use crate::metadata::Metadata;
 use crate::runner::Outcome;
@@ -44,7 +44,10 @@ pub fn run(root: &Path) {
             return;
         };
         let outcome = match std::fs::read_to_string(root.join(path)) {
-            Ok(source) => run_test(root, &mut harness, &source, mode == "strict"),
+            Ok(source) => {
+                let path = FileLoader::name(&root.join(path));
+                run_test(root, &mut harness, (&source, &path), mode == "strict")
+            }
             Err(err) => Outcome::Failed(format!("cannot read the test: {err}")),
         };
         if writeln!(std::io::stdout(), "{}", outcome.to_line()).is_err() {
@@ -56,11 +59,12 @@ pub fn run(root: &Path) {
 fn run_test(
     root: &Path,
     harness: &mut HashMap<String, String>,
-    source: &str,
+    (source, path): (&str, &str),
     strict: bool,
 ) -> Outcome {
     let metadata = Metadata::parse(source);
     let mut runtime = Runtime::new();
+    runtime.set_module_loader(FileLoader::new());
     // Asynchronous tests report how they ended this way.
     let printed = Rc::new(RefCell::new(None));
     let sink = printed.clone();
@@ -86,12 +90,14 @@ fn run_test(
             }
         }
     }
-    let result = if strict {
-        runtime.eval(&format!("\"use strict\";\n{source}"))
+    let error = if metadata.has_flag("module") {
+        runtime.eval_module(source, path).err()
+    } else if strict {
+        let source = format!("\"use strict\";\n{source}");
+        runtime.eval_named(&source, path).err()
     } else {
-        runtime.eval(source)
+        runtime.eval_named(source, path).err()
     };
-    let error = result.err();
     if error.is_none() && metadata.has_flag("async") {
         return match printed.borrow().as_deref() {
             Some("Test262:AsyncTestComplete") => Outcome::Passed,

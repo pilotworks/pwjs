@@ -58,6 +58,8 @@ impl Capability {
 pub(crate) enum Handler {
     /// Pass it on.
     None,
+    /// Count as handled, without doing anything.
+    Ignore,
     Function(Value),
     /// Go on after an `await`.
     Coroutine(Gc<Object>),
@@ -108,7 +110,7 @@ unsafe impl Trace for Capability {
 unsafe impl Trace for Handler {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         match self {
-            Self::None => {}
+            Self::None | Self::Ignore => {}
             Self::Function(function) => function.trace(tracer),
             Self::Coroutine(object) | Self::LateReturn(object) => object.trace(tracer),
         }
@@ -344,6 +346,19 @@ impl Vm {
         data.is_handled.set(true);
     }
 
+    /// Returns the value or error of a promise that is settled.
+    pub(crate) fn promise_result(
+        &self,
+        promise: Gc<Object>,
+    ) -> Option<std::result::Result<Value, Value>> {
+        let data = data(&promise);
+        match data.state.get() {
+            State::Pending => None,
+            State::Fulfilled => Some(Ok(data.result.get())),
+            State::Rejected => Some(Err(data.result.get())),
+        }
+    }
+
     /// Runs microtasks until there are none left. Only fails with errors that scripts
     /// cannot catch.
     pub(crate) fn run_jobs(&mut self) -> Result<()> {
@@ -381,6 +396,7 @@ impl Vm {
                 is_rejection,
             } => {
                 let output = match handler {
+                    Handler::Ignore => Ok(Value::UNDEFINED),
                     Handler::None if is_rejection => Err(argument),
                     Handler::None => Ok(argument),
                     Handler::Function(function) => {

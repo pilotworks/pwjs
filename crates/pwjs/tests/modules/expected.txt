@@ -1,0 +1,13 @@
+a runs
+side
+odd true
+def 1 true function
+2 2 a,default,inc,x y
+TypeError
+TypeError
+{"k":[1,2]} true slow 1,2 undefined
+[object Module] 5 true true {"value":2,"writable":true,"enumerable":true,"configurable":false}
+true 2
+missing SyntaxError thrown
+true false
+2 3 ReferenceError

@@ -61,6 +61,8 @@ impl std::error::Error for LexError {}
 pub struct Lexer<'a> {
     source: &'a str,
     pos: usize,
+    /// Whether comments like in HTML are errors.
+    is_module: bool,
 }
 
 type Lexed<'a> = Result<(TokenKind, TokenValue<'a>), LexErrorKind>;
@@ -73,7 +75,19 @@ impl<'a> Lexer<'a> {
                 span: Span { start: 0, end: 0 },
             });
         }
-        Ok(Self { source, pos: 0 })
+        Ok(Self {
+            source,
+            pos: 0,
+            is_module: false,
+        })
+    }
+
+    pub fn for_module(source: &'a str) -> Result<Self, LexError> {
+        let is_module = true;
+        Ok(Self {
+            is_module,
+            ..Self::new(source)?
+        })
     }
 
     /// Returns the next token, or `Eof` repeatedly at the end of the source.
@@ -179,8 +193,13 @@ impl<'a> Lexer<'a> {
         while let Some(c) = self.peek() {
             match c {
                 // Comments like in HTML, for old scripts.
-                '<' if self.source[self.pos..].starts_with("<!--") => self.skip_line(),
-                '-' if (newline || is_at_start) && self.source[self.pos..].starts_with("-->") => {
+                '<' if !self.is_module && self.source[self.pos..].starts_with("<!--") => {
+                    self.skip_line();
+                }
+                '-' if !self.is_module
+                    && (newline || is_at_start)
+                    && self.source[self.pos..].starts_with("-->") =>
+                {
                     self.skip_line();
                 }
                 '/' if self.byte_at(1) == Some(b'/') => self.skip_line(),

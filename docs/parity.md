@@ -38,8 +38,8 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | Annex B | M4 | 🟡 | test262 passes, apart from `document.all` and tests that need later features |
 | Generators | M5 | 🟡 | test262 passes, apart from tests that need later features |
 | `async`/`await`, async generators | M5 | 🟡 | test262 passes, apart from tests that need later features |
-| ES modules, `import()`, top-level `await` | M6 | ⬜ | |
-| Import attributes, JSON modules | M6 | ⬜ | |
+| ES modules, `import()`, top-level `await` | M6 | 🟡 | test262 passes, apart from tests that need later features |
+| Import attributes, JSON modules | M6 | ✅ | |
 
 ## Builtins
 

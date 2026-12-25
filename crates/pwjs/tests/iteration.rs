@@ -730,10 +730,12 @@ fn symbols_as_host_values() {
     let mut runtime = Runtime::new();
     let symbol = runtime.eval("Symbol('a')").unwrap();
     assert_eq!(symbol.to_string(), "Symbol(a)");
-    let description = Some("a".to_owned());
-    assert_eq!(symbol, Value::Symbol { description });
-    let description = None;
-    assert_eq!(runtime.eval("Symbol()"), Ok(Value::Symbol { description }));
+    let description = |value: &Value| match value {
+        Value::Symbol(symbol) => symbol.description().map(str::to_owned),
+        _ => panic!("{value:?} is not a symbol"),
+    };
+    assert_eq!(description(&symbol), Some("a".to_owned()));
+    assert_eq!(description(&runtime.eval("Symbol()").unwrap()), None);
     let err = runtime.eval("throw Symbol('b')").unwrap_err();
     assert_eq!(err.message, "Symbol(b)");
 }

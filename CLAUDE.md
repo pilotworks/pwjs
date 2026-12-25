@@ -2,7 +2,7 @@
 
 pwjs is a JavaScript engine written in Rust, modeled on the architecture of JavaScriptCore.
 
-**Status: M5 is done. The language works except for regular expressions and modules, along with the core builtins, generators, promises and async functions, and test262 is in CI.** M6 is next: RegExp, Proxy, Reflect, typed arrays and modules. Update this line at each new milestone.
+**Status: M6 is done. The language and its builtins work, apart from `Intl` and proposals that are listed in `docs/parity.md`, and programs can embed the engine.** M7 is next: inline caches, ropes, lazy parsing and specialized opcodes. Update this line at each new milestone.
 
 ## Read before changing things
 
@@ -19,6 +19,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all
 cargo run -p pwjs_cli -- script.js
+cargo run -p pwjs_cli -- module.mjs
 cargo run -p pwjs_cli -- --dump-ast script.js
 cargo run -p pwjs_cli -- --dump-bytecode script.js
 ```

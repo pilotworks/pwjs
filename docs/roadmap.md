@@ -10,7 +10,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 | M3 | GC, exceptions, test262 | Done |
 | M4 | ES2015+ and core builtins | Done |
 | M5 | Generators, Promises, async | Done |
-| M6 | Modules, RegExp, Proxy, TypedArray | Not started |
+| M6 | Modules, RegExp, Proxy, TypedArray | Done |
 | M7 | Fast interpreter | Not started |
 | M8 | Baseline JIT | Not started |
 | M9 | Generational GC | Not started |
@@ -76,7 +76,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 - RegExp (requires settling D-08), Proxy and Reflect, ArrayBuffer, TypedArray, DataView, Atomics.
 - A stable embedding API with examples.
 
-**Done when:** a few popular pure-JS libraries run unmodified, and a sample Rust application embeds pwjs.
+**Done when:** a few popular pure-JS libraries run unmodified, and a sample Rust application embeds pwjs. (The CommonJS versions of semver, minimatch, brace-expansion, lru-cache, postcss-selector-parser, ini, diff, spdx-expression-parse, ms, cssesc, fastest-levenshtein and yallist print the same as in Node, with a small `require` from the host.)
 
 ## M7: Fast interpreter
 

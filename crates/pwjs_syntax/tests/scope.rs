@@ -8,6 +8,7 @@ fn describe(tree: &ScopeTree<'_>) -> String {
     let scopes = tree.scopes().iter().map(|scope| {
         let mut line = String::from(match scope.kind {
             ScopeKind::Script => "script",
+            ScopeKind::Module => "module",
             ScopeKind::Function(FunctionKind::Normal) => "function",
             ScopeKind::Function(FunctionKind::Arrow) => "arrow",
             ScopeKind::Function(FunctionKind::Method) => "method",
@@ -40,6 +41,7 @@ fn describe(tree: &ScopeTree<'_>) -> String {
                 BindingKind::ClassInternal => "internal",
                 BindingKind::WithObject => "object",
                 BindingKind::EvalVars => "eval",
+                BindingKind::Import => "import",
             };
             let star = if binding.captured { "*" } else { "" };
             line += &format!(" {}:{kind}{star}", binding.name);

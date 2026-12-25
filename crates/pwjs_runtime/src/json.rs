@@ -258,6 +258,22 @@ impl Parser<'_> {
 }
 
 /// <https://tc39.es/ecma262/#sec-json.parse>
+impl Vm {
+    /// Parses a JSON text without a reviver.
+    pub(crate) fn parse_json(&mut self, units: &[u16]) -> Result {
+        let mut parser = Parser {
+            units,
+            position: 0,
+            values: None,
+        };
+        let (value, _) = parser.value(self)?;
+        if parser.position < units.len() {
+            return parser.error(self);
+        }
+        Ok(value)
+    }
+}
+
 fn parse(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     let text = vm.to_js_string(arg(args, 0))?;
     let reviver = Some(arg(args, 1)).filter(|reviver| is_callable(*reviver));

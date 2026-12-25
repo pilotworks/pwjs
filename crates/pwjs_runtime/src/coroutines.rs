@@ -151,6 +151,18 @@ impl Vm {
                 let object = self.new_generator(callee, code.flow)?;
                 (object, Value::from_cell(object), State::Start)
             }
+            Op::StartModule => {
+                let env = get(value).downcast();
+                self.started_module_env = env;
+                let object = if code.flow == Flow::Async {
+                    coroutine_object(get(dst))
+                } else {
+                    let kind = Coroutine::new(Flow::Generator, None);
+                    let kind = ObjectKind::Coroutine(Box::new(kind));
+                    self.alloc(Object::new(self.null_structure, kind))
+                };
+                (object, Value::from_cell(object), State::Start)
+            }
             Op::Yield | Op::YieldDelegate => {
                 let object = coroutine_object(get(owner));
                 let is_sync = code.flow == Flow::Generator;
@@ -202,7 +214,7 @@ impl Vm {
     }
 
     /// Goes on until the coroutine stops again or is done. Its state tells which one.
-    fn resume(&mut self, object: Gc<Object>, mode: Mode, value: Value) -> Result {
+    pub(crate) fn resume(&mut self, object: Gc<Object>, mode: Mode, value: Value) -> Result {
         let coroutine = coroutine(&object);
         let saved = coroutine.saved.borrow_mut().take();
         let saved = saved.expect("the coroutine is waiting");
@@ -212,6 +224,12 @@ impl Vm {
             coroutine.state.set(State::Done);
         }
         result
+    }
+
+    /// Returns the promise of an async function.
+    pub(crate) fn coroutine_promise(&self, object: Gc<Object>) -> Gc<Object> {
+        let promise = coroutine(&object).promise;
+        promise.expect("async functions have one")
     }
 
     fn run_saved(&mut self, object: Gc<Object>, saved: &Saved, mode: Mode, value: Value) -> Result {
@@ -240,11 +258,11 @@ impl Vm {
         // SAFETY: as above.
         unsafe { frame.save_pc(saved.pc) };
         let result = match (saved.op, mode) {
-            (Op::CreateGenerator, Mode::Next) => {
+            (Op::CreateGenerator | Op::StartModule, Mode::Next) => {
                 set(saved.dst, Value::from_cell(object));
                 self.run_frame(frame, saved.next_pc)
             }
-            (Op::CreateGenerator, _) => unreachable!("the caller handles these"),
+            (Op::CreateGenerator | Op::StartModule, _) => unreachable!("the caller handles these"),
             (Op::YieldDelegate | Op::AwaitCatch, _) => {
                 set(saved.dst, value);
                 set(saved.dst + 1, Value::from_i32(mode as i32));

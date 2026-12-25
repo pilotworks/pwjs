@@ -19,6 +19,7 @@ use crate::error::{ErrorKind, Throw};
 use crate::errors::ErrorData;
 use crate::iterator_helpers::IteratorHelper;
 use crate::iterators::{ArrayIterator, Iterator, StringIterator};
+use crate::modules::{Module, Namespace};
 use crate::operators::{is_nullish, same_value};
 use crate::promises::PromiseData;
 use crate::property::{Attributes, Descriptor, PropertyKey, Slot};
@@ -72,6 +73,9 @@ pub(crate) enum ObjectKind {
     WrappedIterator(Iterator),
     /// The result of `JSON.rawJSON`.
     RawJson,
+    /// Never visible to scripts.
+    Module(Box<Module>),
+    Namespace(Box<Namespace>),
     ArrayBuffer(ArrayBuffer),
     TypedArray(TypedArray),
     DataView(View),
@@ -660,6 +664,9 @@ impl Vm {
     ) -> Result<Option<Slot>, Throw> {
         match &object.kind {
             ObjectKind::Proxy(proxy) => self.proxy_get_own_property(proxy, key),
+            ObjectKind::Namespace(namespace) if namespace.has(key) => {
+                self.namespace_property(namespace, key)
+            }
             _ => Ok(self.own_property(object, key)),
         }
     }
@@ -673,6 +680,9 @@ impl Vm {
     ) -> Result<bool, Throw> {
         match &object.kind {
             ObjectKind::Proxy(proxy) => self.proxy_define_property(proxy, key, descriptor),
+            ObjectKind::Namespace(namespace) if !key.is_symbol() => {
+                self.namespace_define(namespace, key, &descriptor)
+            }
             ObjectKind::TypedArray(array) if let Some(index) = numeric_index(key) => {
                 self.typed_define(array, index, &descriptor)
             }
@@ -690,6 +700,11 @@ impl Vm {
         loop {
             if let ObjectKind::Proxy(proxy) = &current.kind {
                 return self.proxy_has(proxy, key);
+            }
+            if let ObjectKind::Namespace(namespace) = &current.kind
+                && namespace.has(key)
+            {
+                return Ok(true);
             }
             if self.own_property(current, key).is_some() {
                 return Ok(true);
@@ -711,6 +726,7 @@ impl Vm {
     ) -> Result<bool, Throw> {
         match &object.kind {
             ObjectKind::Proxy(proxy) => self.proxy_delete(proxy, key),
+            ObjectKind::Namespace(namespace) if namespace.has(key) => Ok(false),
             _ => Ok(self.delete(object, key)),
         }
     }
@@ -721,6 +737,12 @@ impl Vm {
     ) -> Result<RootedVec<PropertyKey>, Throw> {
         match &object.kind {
             ObjectKind::Proxy(proxy) => self.proxy_keys(proxy),
+            ObjectKind::Namespace(namespace) => {
+                let keys = RootedVec::new(self);
+                keys.extend(namespace.names());
+                keys.extend(&self.own_keys(object).values());
+                Ok(keys)
+            }
             _ => Ok(self.own_keys(object)),
         }
     }
@@ -818,6 +840,11 @@ impl Vm {
                 }
                 return self.proxy_get(proxy, key, receiver).map(Some);
             }
+            if let ObjectKind::Namespace(namespace) = &current.kind
+                && namespace.has(key)
+            {
+                return self.namespace_get(namespace, key);
+            }
             if let Some(slot) = self.own_property(current, key) {
                 return self.slot_value(slot, receiver).map(Some);
             }
@@ -842,6 +869,11 @@ impl Vm {
         loop {
             if let ObjectKind::Proxy(proxy) = &current.kind {
                 return self.proxy_get(proxy, key, receiver);
+            }
+            if let ObjectKind::Namespace(namespace) = &current.kind
+                && let Some(value) = self.namespace_get(namespace, key)?
+            {
+                return Ok(value);
             }
             if let Some(slot) = self.own_property(current, key) {
                 return self.slot_value(slot, receiver);
@@ -928,6 +960,9 @@ impl Vm {
             if let ObjectKind::Proxy(proxy) = &holder.kind {
                 return self.proxy_set(proxy, key, value, receiver);
             }
+            if matches!(holder.kind, ObjectKind::Namespace(_)) {
+                return Ok(false);
+            }
             if let ObjectKind::TypedArray(array) = &holder.kind
                 && let Some(index) = numeric_index(key)
             {
@@ -968,7 +1003,7 @@ impl Vm {
         };
         if matches!(
             object.kind,
-            ObjectKind::Proxy(_) | ObjectKind::TypedArray(_)
+            ObjectKind::Proxy(_) | ObjectKind::TypedArray(_) | ObjectKind::Namespace(_)
         ) {
             let Some(slot) = self.get_own_property(object, key)? else {
                 return self.create_data_property(object, key, value);
@@ -1240,8 +1275,8 @@ impl Vm {
             let (key, object) = *iterator.keys.get(iterator.next.get())?;
             iterator.next.set(iterator.next.get() + 1);
             // Proxies are not asked again, as other engines do it.
-            let is_proxy = matches!(object.kind, ObjectKind::Proxy(_));
-            if is_proxy || self.own_property(object, key).is_some() {
+            let is_exotic = matches!(object.kind, ObjectKind::Proxy(_) | ObjectKind::Namespace(_));
+            if is_exotic || self.own_property(object, key).is_some() {
                 return Some(self.key_to_value(key));
             }
         }

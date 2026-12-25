@@ -22,9 +22,29 @@ use crate::value::Value;
 use crate::vm::{Proto, Vm};
 
 /// Why some code cannot run.
-enum Failure {
+pub(crate) enum Failure {
     Parse(ParseError),
     Compile(CompileErrorKind),
+    /// A syntax error in another file, with the position in it.
+    Module(String),
+}
+
+impl Failure {
+    /// Adds the position in a module to the message.
+    pub fn at(self, text: &str, name: &str) -> Self {
+        match self {
+            Self::Parse(err)
+                if !matches!(
+                    err.kind,
+                    ParseErrorKind::Unsupported(_) | ParseErrorKind::TooDeep
+                ) =>
+            {
+                let (line, column) = err.span.line_column(text);
+                Self::Module(format!("{err} ({name}:{line}:{column})"))
+            }
+            other => other,
+        }
+    }
 }
 
 impl From<ParseError> for Failure {
@@ -40,7 +60,7 @@ impl From<pwjs_bytecode::CompileError> for Failure {
 }
 
 impl Vm {
-    fn throw_failure(&mut self, failure: Failure) -> Throw {
+    pub(crate) fn throw_failure(&mut self, failure: Failure) -> Throw {
         let (kind, message) = match failure {
             Failure::Parse(err) => match err.kind {
                 ParseErrorKind::Unsupported(feature) => {
@@ -49,6 +69,7 @@ impl Vm {
                 ParseErrorKind::TooDeep => (ErrorKind::RangeError, err.to_string()),
                 _ => (ErrorKind::SyntaxError, err.to_string()),
             },
+            Failure::Module(message) => (ErrorKind::SyntaxError, message),
             Failure::Compile(CompileErrorKind::Unsupported(feature)) => {
                 (ErrorKind::Unsupported, feature.to_owned())
             }
@@ -62,7 +83,11 @@ impl Vm {
 
     fn load_string(&mut self, code: CodeBlock, text: &str) -> Gc<crate::code::Code> {
         debug_assert_eq!(code.verify(), Ok(()));
-        let source = Rc::new(Source::new("<eval>", text));
+        // SAFETY: the top frame is on the stack.
+        let referrer = self
+            .top_frame
+            .map(|frame| unsafe { frame.code() }.referrer());
+        let source = Rc::new(Source::from_string(text, referrer.unwrap_or("".into())));
         // Constants and nested functions are in vectors until this is done.
         self.without_gc(|vm| vm.load(code, &source))
     }

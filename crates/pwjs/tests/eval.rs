@@ -780,7 +780,10 @@ fn error_positions() {
 
 #[test]
 fn unsupported_features_are_not_js_errors() {
-    assert_errors(ErrorKind::Unsupported, &["import('a')"]);
+    let mut runtime = Runtime::new();
+    runtime.define_test_functions();
+    let err = runtime.eval("try { unsupported() } catch {}").unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unsupported);
 }
 
 #[test]
@@ -788,17 +791,17 @@ fn host_functions() {
     let log = Rc::new(RefCell::new(Vec::new()));
     let mut runtime = Runtime::new();
     let sink = log.clone();
-    runtime.define_function("log", move |args| sink.borrow_mut().extend_from_slice(args));
+    runtime.define_function("log", move |_, args| {
+        sink.borrow_mut().extend_from_slice(args);
+        Ok(Value::Undefined)
+    });
     assert_eq!(
         runtime.eval("log(1, 'a', log); log()"),
         Ok(Value::Undefined)
     );
-    let name = String::from("log");
-    let expected = [
-        Value::Number(1.0),
-        Value::String("a".into()),
-        Value::Function { name },
-    ];
+    let function = runtime.eval("log").unwrap();
+    assert!(matches!(&function, Value::Function(f) if f.name() == "log"));
+    let expected = [Value::Number(1.0), Value::String("a".into()), function];
     assert_eq!(*log.borrow(), expected);
     // Scripts may replace it.
     assert_eq!(runtime.eval("log = 1; log"), Ok(Value::Number(1.0)));

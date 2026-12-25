@@ -21,6 +21,8 @@ use crate::vm::Vm;
 /// The text that code was compiled from.
 pub(crate) struct Source {
     name: String,
+    /// The script or module that an `import()` in here is relative to.
+    referrer: Rc<str>,
     text: String,
     /// Where each line starts. Built when a position is needed.
     lines: OnceCell<Vec<usize>>,
@@ -30,8 +32,17 @@ impl Source {
     pub fn new(name: &str, text: &str) -> Self {
         Self {
             name: name.to_owned(),
+            referrer: name.into(),
             text: text.to_owned(),
             lines: OnceCell::new(),
+        }
+    }
+
+    /// Creates the source for code in a string, which belongs to `referrer`.
+    pub fn from_string(text: &str, referrer: Rc<str>) -> Self {
+        Self {
+            referrer,
+            ..Self::new("<eval>", text)
         }
     }
 
@@ -124,6 +135,10 @@ impl Code {
     pub fn position(&self, pc: u32) -> Option<(usize, usize)> {
         let index = self.positions.binary_search_by_key(&pc, |p| p.0).ok()?;
         Some(self.source.position(self.positions[index].1 as usize))
+    }
+
+    pub fn referrer(&self) -> Rc<str> {
+        self.source.referrer.clone()
     }
 
     pub fn source_name(&self) -> &str {

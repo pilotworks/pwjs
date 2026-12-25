@@ -39,6 +39,71 @@ pub struct Program<'a> {
     pub strict: bool,
 }
 
+/// A parsed module.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Module<'a> {
+    pub program: Program<'a>,
+    /// Whether there is an `await` outside of functions.
+    pub has_await: bool,
+}
+
+/// The variable for `export default` with a value that has no name.
+pub const DEFAULT_EXPORT: &str = "*default*";
+
+/// The module after `from`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModuleRequest<'a> {
+    pub specifier: &'a str,
+    pub attributes: &'a [(&'a str, &'a str)],
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImportDecl<'a> {
+    pub from: ModuleRequest<'a>,
+    pub bindings: &'a [ImportBinding<'a>],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ImportBinding<'a> {
+    /// `None` for `* as local`.
+    pub imported: Option<&'a str>,
+    pub local: Ident<'a>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExportName<'a> {
+    /// A variable, or with `from` a name that the other module exports.
+    pub local: Ident<'a>,
+    pub exported: Ident<'a>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ExportDecl<'a> {
+    /// `export * from "module"`, possibly as an object with a name.
+    All {
+        name: Option<Ident<'a>>,
+        from: ModuleRequest<'a>,
+    },
+    From {
+        names: &'a [ExportName<'a>],
+        from: ModuleRequest<'a>,
+    },
+    Names(&'a [ExportName<'a>]),
+    Declaration(&'a Stmt<'a>),
+    /// A function or class with a name.
+    DefaultDeclaration(&'a Stmt<'a>),
+    /// `name` is [`DEFAULT_EXPORT`].
+    DefaultFunction {
+        name: Ident<'a>,
+        function: &'a Function<'a>,
+    },
+    DefaultValue {
+        name: Ident<'a>,
+        value: Expr<'a>,
+    },
+}
+
 /// What code depends on besides its own text. For `eval`, this comes from the function that
 /// calls it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +174,9 @@ pub enum StmtKind<'a> {
         labels: &'a [Ident<'a>],
         body: &'a Stmt<'a>,
     },
+    /// These two only appear at the top level of a module.
+    Import(&'a ImportDecl<'a>),
+    Export(&'a ExportDecl<'a>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -508,6 +576,10 @@ pub enum ExprKind<'a> {
     Number(f64),
     /// The text without the `n` and separators.
     BigInt(&'a str),
+    /// `import()` with one or two arguments.
+    ImportCall(&'a [Expr<'a>]),
+    /// `import.meta`
+    ImportMeta,
     /// Both are valid.
     RegExp {
         pattern: &'a str,

@@ -1,6 +1,6 @@
 use pwjs_syntax::ast::{ExprKind, FunctionBody, StmtKind};
-use pwjs_syntax::scope::analyze_scopes;
-use pwjs_syntax::{Arena, LexErrorKind, ParseErrorKind, TokenKind, parse_script};
+use pwjs_syntax::scope::{analyze_module, analyze_scopes};
+use pwjs_syntax::{Arena, LexErrorKind, ParseErrorKind, TokenKind, parse_module, parse_script};
 
 use ParseErrorKind::*;
 
@@ -971,12 +971,87 @@ fn strict_mode_errors() {
 }
 
 #[test]
-fn syntax_for_later_milestones_is_reported_as_unsupported() {
-    for (source, feature) in [("import 'a'", "import"), ("export var a", "export")] {
-        assert_eq!(error(source).0, Unsupported(feature), "{source:?}");
-    }
-    // `async` alone is an ordinary name.
+fn async_alone_is_an_ordinary_name() {
     assert_eq!(parse("async(a); async\nfunction f() {}").lines().count(), 3);
+}
+
+/// Parses a module and checks its scopes, as that finds some of the errors.
+fn module(source: &str) -> Result<String, ParseErrorKind> {
+    let arena = Arena::new();
+    let module = parse_module(&arena, source).map_err(|err| err.kind)?;
+    analyze_module(&module).map_err(|err| err.kind)?;
+    Ok(module.program.to_string())
+}
+
+#[test]
+fn modules() {
+    for (source, expected) in [
+        ("import 'a'", r#"(import "a")"#),
+        ("import a from 'a'", r#"(import "a" (default a))"#),
+        (
+            "import a, * as b from 'a'",
+            r#"(import "a" (default a) (* b))"#,
+        ),
+        (
+            "import { a, b as c, 'x y' as d, default as e } from 'a' with { type: 'json' }",
+            r#"(import "a" (type "json") (a a) (b c) (x y d) (default e))"#,
+        ),
+        ("export * from 'a'", r#"(export-all _ "a")"#),
+        ("export * as a from 'a'", r#"(export-all a "a")"#),
+        (
+            "export { a, default as b } from 'a'",
+            r#"(export-from "a" (a a) (default b))"#,
+        ),
+        (
+            "let a; export { a as if, a as 'x y' }",
+            "(let (a))\n(export (a if) (a x y))",
+        ),
+        ("export let a = 1", "(export (let (a 1)))"),
+        ("export default a = 1", "(export-default (= a 1))"),
+        (
+            "export default function () {}",
+            "(export-default (function _ () { }))",
+        ),
+        ("export default class A {}", "(export-default (class A))"),
+        (
+            "import.meta.url; import(a)",
+            "(. import.meta url)\n(import a)",
+        ),
+        (
+            "await a; for await (b of c);",
+            "(await a)\n(for-await-of b c (empty))",
+        ),
+    ] {
+        assert_eq!(module(source).as_deref(), Ok(expected), "{source:?}");
+    }
+    for (source, kind) in [
+        ("export { a }", UndeclaredExport),
+        ("let a; export { a, a }", DuplicateExport),
+        (
+            "export default 1; export { b as default }; let b",
+            DuplicateExport,
+        ),
+        ("export { if }", InvalidExport),
+        ("export { 'a' }", InvalidExport),
+        ("import { '\\ud800' as a } from 'a'", InvalidModuleName),
+        ("import 'a' with { b: '', b: '' }", DuplicateAttribute),
+        ("import { a } from 'a'; let a", Redeclaration),
+        ("function a() {} function a() {}", Redeclaration),
+        ("var a; function a() {}", Redeclaration),
+        ("with (a);", WithInStrictMode),
+        ("{ export let a }", ModuleSyntaxInScript),
+        ("function f() { await }", ReservedInFlow),
+        ("let await", ReservedInFlow),
+    ] {
+        assert_eq!(module(source), Err(kind), "{source:?}");
+    }
+    // No comments like in HTML.
+    assert!(module("a\n--> b").is_err());
+    assert_eq!(parse("a\n--> b"), "a");
+    assert_errors(
+        ModuleSyntaxInScript,
+        &["import 'a'", "import.meta", "export let a"],
+    );
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 A JavaScript engine written in Rust, modeled on the architecture of JavaScriptCore: register bytecode, NaN-boxing, hidden classes with inline caches, a non-moving GC, and a multi-tier JIT.
 
-> **Status: early. The language works, including classes, generators and async functions, and so do the core builtins, BigInt and garbage collection. Regular expressions, proxies, typed arrays and modules are missing.** Most of what follows is a goal. Actual progress is in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md) documents.
+> **Status: early. The language and its standard library work, apart from `Intl` and some recent proposals, and programs can embed the engine.** There is no JIT yet, so it is much slower than V8 and JavaScriptCore. Actual progress is in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md) documents.
 
 ## Goals
 

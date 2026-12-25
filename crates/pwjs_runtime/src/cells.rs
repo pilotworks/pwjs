@@ -7,6 +7,7 @@ use pwjs_gc::{Cell, Gc, Tracer};
 
 use crate::code::Code;
 use crate::collections::WeakTable;
+use crate::modules::ImportBinding;
 use crate::object::Object;
 use crate::property::PropertyKey;
 use crate::structure::Structure;
@@ -179,6 +180,7 @@ cells! {
             self.0.bits() as usize / 8
         }
     }
+    ImportBinding = 11 {}
     WeakCell = 10 {
         const HAS_WEAK: bool = true;
 

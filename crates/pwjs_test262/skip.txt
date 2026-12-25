@@ -5,7 +5,6 @@
 path test/intl402: Intl is deferred, see D-09
 path test/staging: not part of the standard yet
 
-flag module: M6
 flag CanBlockIsTrue: there is only one thread, which cannot wait
 
 feature Intl.Era-monthcode: Intl is deferred, see D-09
@@ -17,6 +16,11 @@ feature decorators: not scheduled
 feature error-stack-accessor: not part of the standard yet
 feature immutable-arraybuffer: not part of the standard yet
 feature Iterator.prototype.join: not part of the standard yet
+feature import-bytes: not part of the standard yet
+feature import-defer: not part of the standard yet
+feature import-text: not part of the standard yet
+feature source-phase-imports: not part of the standard yet
+feature source-phase-imports-module-source: not part of the standard yet
 feature iterator-chunking: not part of the standard yet
 feature iterator-includes: not part of the standard yet
 feature joint-iteration: not part of the standard yet
@@ -24,7 +28,6 @@ feature legacy-regexp: not part of the standard yet
 feature regexp-buffer-boundaries: not part of the standard yet
 feature explicit-resource-management: after M6
 feature tail-call-optimization: not decided, see parity.md
-feature top-level-await: M6
 
 # Builtins that do not exist yet
 path test/built-ins/AbstractModuleSource/: after M6

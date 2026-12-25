@@ -40,6 +40,59 @@ impl Display for Ident<'_> {
     }
 }
 
+impl Display for ModuleRequest<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.specifier)?;
+        for (key, value) in self.attributes {
+            write!(f, " ({key} {value:?})")?;
+        }
+        Ok(())
+    }
+}
+
+impl Display for ImportDecl<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "(import {}", self.from)?;
+        for binding in self.bindings {
+            write!(
+                f,
+                " ({} {})",
+                binding.imported.unwrap_or("*"),
+                binding.local
+            )?;
+        }
+        f.write_char(')')
+    }
+}
+
+impl Display for ExportName<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "({} {})", self.local, self.exported)
+    }
+}
+
+impl Display for ExportDecl<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::All { name, from } => write!(f, "(export-all {} {from})", Optional(*name)),
+            Self::From { names, from } => {
+                write!(f, "(export-from {from}")?;
+                spaced(f, *names)?;
+                f.write_char(')')
+            }
+            Self::Names(names) => {
+                f.write_str("(export")?;
+                spaced(f, *names)?;
+                f.write_char(')')
+            }
+            Self::Declaration(stmt) => write!(f, "(export {stmt})"),
+            Self::DefaultDeclaration(stmt) => write!(f, "(export-default {stmt})"),
+            Self::DefaultFunction { function, .. } => write!(f, "(export-default {function})"),
+            Self::DefaultValue { value, .. } => write!(f, "(export-default {value})"),
+        }
+    }
+}
+
 impl Display for Stmt<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self.kind {
@@ -49,6 +102,8 @@ impl Display for Stmt<'_> {
             StmtKind::Var(decl) => decl.fmt(f),
             StmtKind::Function(function) => function.fmt(f),
             StmtKind::Class(class) => class.fmt(f),
+            StmtKind::Import(import) => import.fmt(f),
+            StmtKind::Export(export) => export.fmt(f),
             StmtKind::Block(body) => {
                 f.write_str("(block")?;
                 spaced(f, body)?;
@@ -357,6 +412,12 @@ fn fmt_unchained(expr: &Expr<'_>, f: &mut Formatter<'_>) -> fmt::Result {
             f.write_char(')')
         }
         ExprKind::NewTarget => f.write_str("new.target"),
+        ExprKind::ImportMeta => f.write_str("import.meta"),
+        ExprKind::ImportCall(args) => {
+            f.write_str("(import")?;
+            spaced(f, args)?;
+            f.write_char(')')
+        }
         ExprKind::Yield { value, delegates } => {
             f.write_str(if delegates { "(yield*" } else { "(yield" })?;
             spaced(f, value)?;

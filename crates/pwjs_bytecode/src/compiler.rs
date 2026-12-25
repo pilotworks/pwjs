@@ -23,14 +23,17 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use pwjs_syntax::ast::*;
+use pwjs_syntax::ast::{self, *};
 use pwjs_syntax::scope::{
-    Binding, BindingId, BindingKind, ScopeId, ScopeKind, ScopeTree, unlabeled,
+    Binding, BindingId, BindingKind, ScopeId, ScopeKind, ScopeTree, for_each_declared_name,
+    unlabeled,
 };
 use pwjs_syntax::{Span, stack};
 
 use crate::builder::{Builder, Label, Reg};
-use crate::code::{self, CodeBlock, CodeKind, EvalSite, Global, GlobalKind, TemplateStrings};
+use crate::code::{
+    self, CodeBlock, CodeKind, EvalSite, Global, GlobalKind, Import, ModuleInfo, TemplateStrings,
+};
 use crate::op::Op;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,8 +104,9 @@ fn compile_program<'a>(program: &Program<'a>, scopes: &ScopeTree<'a>) -> Result<
                 | BindingKind::ClassInternal
                 | BindingKind::WithObject
                 | BindingKind::EvalVars
+                | BindingKind::Import
                 | BindingKind::FunctionName => {
-                    unreachable!("only functions and classes have these")
+                    unreachable!("scripts do not have these")
                 }
             },
         }
@@ -111,6 +115,155 @@ fn compile_program<'a>(program: &Program<'a>, scopes: &ScopeTree<'a>) -> Result<
     let span = Span { start: 0, end: 0 };
     let code = compiler.finish(CodeKind::Script, String::new(), 0, span)?;
     Ok(CodeBlock { globals, ..code })
+}
+
+/// Compiles a module. `scopes` and `scope` must be from its analysis.
+///
+/// The code runs like a function without arguments. It creates the functions, stops at
+/// [`Op::StartModule`], and goes on once the modules that this one depends on have run.
+pub fn compile_module<'a>(
+    module: &Module<'a>,
+    scopes: &ScopeTree<'a>,
+    scope: ScopeId,
+) -> Result<CodeBlock> {
+    stack::enter(|| {
+        let slots = env_slots(scopes);
+        let mut c = Compiler::new(scopes, &slots, scope, true);
+        let body = module.program.body;
+        c.flow = if module.has_await {
+            Flow::Async
+        } else {
+            Flow::Generator
+        };
+        let coroutine = c.builder.alloc();
+        c.coroutine = Some(coroutine);
+        if module.has_await {
+            c.builder.emit(Op::StartAsync, &[coroutine]);
+        }
+        let covered_start = c.builder.position();
+        c.open_scope(scope);
+        for id in &scopes.scope(scope).bindings {
+            c.enter_binding(*id);
+        }
+        c.hoist_functions(body)?;
+        let env = c.current_env();
+        c.builder.emit(Op::StartModule, &[coroutine, env]);
+        c.stmts(body)?;
+        c.return_(None);
+        if module.has_await {
+            c.reject_on_exception(covered_start);
+        }
+        let info = module_info(body, scopes, scope, &slots);
+        let span = Span { start: 0, end: 0 };
+        let kind = CodeKind::Function(FunctionKind::Normal);
+        let code = c.finish(kind, String::new(), 0, span)?;
+        let module = Some(Box::new(info));
+        Ok(CodeBlock { module, ..code })
+    })
+}
+
+/// Collects the imports and exports of a module.
+/// <https://tc39.es/ecma262/#sec-parsemodule>
+fn module_info<'a>(
+    body: &[Stmt<'a>],
+    scopes: &ScopeTree<'a>,
+    scope: ScopeId,
+    slots: &HashMap<BindingId, u32>,
+) -> ModuleInfo {
+    let mut info = ModuleInfo {
+        slots: scopes.scope(scope).bindings.len() as u32,
+        ..ModuleInfo::default()
+    };
+    let slot = |name: &'a str| slots[&scopes.lookup(scope, name).expect("it is declared")];
+    // All imports first, as an export can refer to one further down.
+    for stmt in body {
+        let from = match stmt.kind {
+            StmtKind::Import(import) => import.from,
+            StmtKind::Export(ExportDecl::All { from, .. } | ExportDecl::From { from, .. }) => *from,
+            _ => continue,
+        };
+        let request = info.request(&from);
+        if let StmtKind::Import(import) = stmt.kind {
+            info.imports
+                .extend(import.bindings.iter().map(|binding| Import {
+                    request,
+                    name: binding.imported.map(str::to_owned),
+                    slot: slot(binding.local.name),
+                }));
+        }
+    }
+    for stmt in body {
+        let StmtKind::Export(export) = stmt.kind else {
+            continue;
+        };
+        match export {
+            ExportDecl::All { name, from } => {
+                let request = info.request(from);
+                match name {
+                    Some(name) => {
+                        let export = (name.name.to_owned(), request, None);
+                        info.indirect_exports.push(export);
+                    }
+                    None => info.star_exports.push(request),
+                }
+            }
+            ExportDecl::From { names, from } => {
+                let request = info.request(from);
+                for ExportName { local, exported } in *names {
+                    let export = (
+                        exported.name.to_owned(),
+                        request,
+                        Some(local.name.to_owned()),
+                    );
+                    info.indirect_exports.push(export);
+                }
+            }
+            ExportDecl::Names(names) => {
+                for ExportName { local, exported } in *names {
+                    let slot = slot(local.name);
+                    let exported = exported.name.to_owned();
+                    let import = info.imports.iter().find(|import| import.slot == slot);
+                    // An import that is exported again belongs to the other module.
+                    match import {
+                        Some(import) => {
+                            let export = (exported, import.request, import.name.clone());
+                            info.indirect_exports.push(export);
+                        }
+                        None => info.local_exports.push((exported, slot)),
+                    }
+                }
+            }
+            ExportDecl::Declaration(stmt) => for_each_declared_name(stmt, &mut |name| {
+                let export = (name.name.to_owned(), slot(name.name));
+                info.local_exports.push(export);
+            }),
+            ExportDecl::DefaultDeclaration(stmt) => for_each_declared_name(stmt, &mut |name| {
+                let export = ("default".to_owned(), slot(name.name));
+                info.local_exports.push(export);
+            }),
+            ExportDecl::DefaultFunction { name, .. } | ExportDecl::DefaultValue { name, .. } => {
+                let export = ("default".to_owned(), slot(name.name));
+                info.local_exports.push(export);
+            }
+        }
+    }
+    info
+}
+
+impl ModuleInfo {
+    /// Returns the index of a request, adding it if it is new.
+    fn request(&mut self, from: &ast::ModuleRequest<'_>) -> u32 {
+        let owned = |(key, value): &(&str, &str)| ((*key).to_owned(), (*value).to_owned());
+        let request = code::ModuleRequest {
+            specifier: from.specifier.to_owned(),
+            attributes: from.attributes.iter().map(owned).collect(),
+        };
+        let index = self.requests.iter().position(|other| *other == request);
+        index.unwrap_or_else(|| {
+            self.requests.push(request);
+            self.requests.len() - 1
+        }) as u32
+    }
 }
 
 /// Compiles code for `eval`. `scopes` and `scope` must be from its analysis.
@@ -389,6 +542,7 @@ impl<'a, 't> Compiler<'a, 't> {
             templates: self.templates,
             evals: self.evals,
             globals: Vec::new(),
+            module: None,
             handlers: self.builder.handlers,
             positions: self.builder.positions,
         })
@@ -498,6 +652,9 @@ impl<'a, 't> Compiler<'a, 't> {
                 StmtKind::Function(function) => {
                     Some((function.name.expect("declarations have a name"), function))
                 }
+                StmtKind::Export(ExportDecl::DefaultFunction { name, function }) => {
+                    Some((*name, *function))
+                }
                 _ => None,
             });
         let functions: Vec<_> = functions.collect();
@@ -513,7 +670,8 @@ impl<'a, 't> Compiler<'a, 't> {
                     continue;
                 }
                 let place = self.place(name);
-                self.initialize(place, |c, dst| c.closure(function, "", dst))?;
+                // For the function of an `export default`, which has no name of its own.
+                self.initialize(place, |c, dst| c.closure(function, "default", dst))?;
                 self.initialized.extend(self.scopes.resolve(name.span));
             }
         }
@@ -863,6 +1021,12 @@ impl<'a, 't> Compiler<'a, 't> {
                 return;
             }
         }
+        if place.kind == Some(BindingKind::Import) {
+            let name = self.builder.name(place.name.name);
+            let source = place.name.span.start;
+            self.builder
+                .emit_at(source, Op::LoadImport, &[dst, dst, name]);
+        }
         self.check_initialized(place, dst);
     }
 
@@ -895,6 +1059,7 @@ impl<'a, 't> Compiler<'a, 't> {
             Some(BindingKind::Const) if place.location != Location::Global => {
                 self.throw_const_assign(place);
             }
+            Some(BindingKind::Import) => self.throw_const_assign(place),
             Some(BindingKind::FunctionName) => {
                 if self.strict {
                     self.throw_const_assign(place);
@@ -995,6 +1160,20 @@ impl<'a, 't> Compiler<'a, 't> {
                 None => self.effect(expr)?,
             },
             StmtKind::Var(decl) => self.var_decl(decl)?,
+            StmtKind::Import(_) => {}
+            StmtKind::Export(export) => match export {
+                // Functions are created before anything runs.
+                ExportDecl::All { .. }
+                | ExportDecl::From { .. }
+                | ExportDecl::Names(_)
+                | ExportDecl::DefaultFunction { .. } => {}
+                ExportDecl::Declaration(stmt) | ExportDecl::DefaultDeclaration(stmt) => {
+                    self.stmt(stmt)?;
+                }
+                ExportDecl::DefaultValue { name, value } => {
+                    self.initialize_new(*name, |c, dst| c.named_expr(value, "default", dst))?;
+                }
+            },
             StmtKind::Class(class) => {
                 let name = class.name.expect("declarations have a name");
                 self.initialize_new(name, |c, dst| c.class(class, ClassName::Known(""), dst))?;
@@ -2447,6 +2626,20 @@ impl<'a, 't> Compiler<'a, 't> {
                 delegates: true,
             } => self.delegate(value, expr.span.start, dst)?,
             ExprKind::Yield { value, .. } => self.yield_(value, expr.span.start, dst)?,
+            ExprKind::ImportMeta => self.builder.emit(Op::LoadImportMeta, &[dst]),
+            ExprKind::ImportCall(args) => {
+                let args_start = self.args(args)?;
+                let options = if args.len() == 2 {
+                    args_start + 1
+                } else {
+                    let options = self.builder.alloc();
+                    self.builder.emit(Op::LoadUndefined, &[options]);
+                    options
+                };
+                let operands = [dst, args_start, options];
+                self.builder
+                    .emit_at(expr.span.start, Op::ImportCall, &operands);
+            }
             ExprKind::Await(value) => {
                 let result = self.builder.alloc();
                 self.expr(value, result)?;
@@ -3496,11 +3689,12 @@ impl<'a, 't> Compiler<'a, 't> {
                 | ExprKind::This
                 | ExprKind::Super
                 | ExprKind::NewTarget
+                | ExprKind::ImportMeta
                 | ExprKind::PrivateName(_)
                 | ExprKind::TemplateObject(_)
                 | ExprKind::Function(_) => return false,
                 ExprKind::Template(template) => return any(template.substitutions),
-                ExprKind::SuperCall(args) => return any(args),
+                ExprKind::SuperCall(args) | ExprKind::ImportCall(args) => return any(args),
                 ExprKind::Update { target: t, .. } => return target(t),
                 ExprKind::Sequence(exprs) => return any(exprs),
                 ExprKind::Object(properties) => {
@@ -3945,13 +4139,7 @@ fn compile_function<'a>(
         }
     }
     if function.flow == Flow::Async {
-        // Nothing gets out of the function except through the promise.
-        let end = c.builder.position();
-        let exception = c.builder.alloc();
-        c.builder.handle(covered_start, end, &[], exception);
-        let operands = [exception, c.coroutine(), exception];
-        c.builder.emit(Op::AsyncThrow, &operands);
-        c.builder.emit(Op::Return, &[exception]);
+        c.reject_on_exception(covered_start);
     }
     let name = function.name.map_or(name, |name| name.name).to_owned();
     let kind = CodeKind::Function(function.kind);
@@ -3978,6 +4166,16 @@ fn compile_function<'a>(
 }
 
 impl<'a> Compiler<'a, '_> {
+    /// Ends an async function. Nothing gets out of it except through the promise.
+    fn reject_on_exception(&mut self, covered_start: u32) {
+        let end = self.builder.position();
+        let exception = self.builder.alloc();
+        self.builder.handle(covered_start, end, &[], exception);
+        let operands = [exception, self.coroutine(), exception];
+        self.builder.emit(Op::AsyncThrow, &operands);
+        self.builder.emit(Op::Return, &[exception]);
+    }
+
     /// Binds parameters that are not just names. `args` has the variable of each, if
     /// it is a name, and the register of the argument.
     fn bind_params(
@@ -4087,6 +4285,7 @@ impl<'a> Compiler<'a, '_> {
             | BindingKind::Function
             | BindingKind::Let
             | BindingKind::Const
+            | BindingKind::Import
             | BindingKind::WithObject
             | BindingKind::ClassInternal => {
                 self.builder.release(mark);

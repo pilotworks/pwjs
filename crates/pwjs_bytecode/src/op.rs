@@ -139,6 +139,17 @@ ops! {
     CheckObject [Src] [],
     /// Converts a key ahead of time, so that using it twice converts it once.
     ToPropertyKey [Dst Src] [],
+    // Modules
+    /// Hands the environment of a module over, and stops before its first statement. Stores
+    /// the coroutine in the first register, where it already is if the module can wait.
+    StartModule [Dst Src] [],
+    /// Reads the variable of another module that an import refers to. The constant is the
+    /// name.
+    LoadImport [Dst Src] [Const],
+    LoadImportMeta [Dst] [],
+    /// The specifier and the options of an `import()`.
+    ImportCall [Dst Src Src] [],
+
     /// The constants are the pattern and the flags.
     NewRegExp [Dst] [Const Const],
     NewObject [Dst] [],

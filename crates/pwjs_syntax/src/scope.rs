@@ -20,6 +20,9 @@ pub struct BindingId(u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScopeKind {
     Script,
+    /// The top level of a module. All of its bindings are captured, as other modules and
+    /// the engine use them.
+    Module,
     /// Holds the parameters, and usually the variables of the body too.
     Function(FunctionKind),
     /// The body of a function whose parameters contain expressions. Closures in
@@ -67,6 +70,8 @@ pub enum BindingKind {
     Let,
     Const,
     CatchParam,
+    /// A variable of another module.
+    Import,
     /// The implicit `arguments` object, also when `var arguments` names it.
     Arguments,
     /// The object of a `with`. Its name is `with`.
@@ -245,6 +250,39 @@ pub fn analyze_scopes<'a>(program: &Program<'a>) -> Result<ScopeTree<'a>, ParseE
     Ok(analyzer.tree)
 }
 
+/// Analyzes a parsed module. Returns the scope of its top level as well.
+pub fn analyze_module<'a>(module: &Module<'a>) -> Result<(ScopeTree<'a>, ScopeId), ParseError> {
+    let program = &module.program;
+    let mut analyzer = Analyzer::new(true);
+    analyzer.push_scope(ScopeKind::Script, None);
+    let scope = analyzer.push_scope(ScopeKind::Module, Some(ScopeTree::SCRIPT));
+    analyzer.current = scope;
+    // It is `undefined`, unlike in a script.
+    analyzer.add_binding(scope, "this", BindingKind::Var);
+    analyzer.hoist(program.body)?;
+    stack::enter(|| analyzer.visit_stmts(program.body))?;
+    analyzer.check_exports(program.body)?;
+    analyzer.finish()?;
+    for binding in analyzer.tree.scope(scope).bindings.clone() {
+        analyzer.capture(binding);
+    }
+    Ok((analyzer.tree, scope))
+}
+
+/// Calls `visit` with each variable that a declaration in a module exports.
+pub fn for_each_declared_name<'a>(stmt: &Stmt<'a>, visit: &mut impl FnMut(Ident<'a>)) {
+    match stmt.kind {
+        StmtKind::Var(decl) => {
+            for declarator in decl.declarators {
+                declarator.target.for_each_name(visit);
+            }
+        }
+        StmtKind::Function(function) => visit(function.name.expect("declarations have a name")),
+        StmtKind::Class(class) => visit(class.name.expect("declarations have a name")),
+        _ => unreachable!("only declarations are exported"),
+    }
+}
+
 /// Analyzes code for `eval`. `outer` has the scopes around the call, starting with the one
 /// of the script. Returns the scope of the code as well.
 pub fn analyze_eval<'a>(
@@ -333,6 +371,48 @@ impl<'a> Analyzer<'a> {
         Ok(())
     }
 
+    /// Fails if a module exports a name twice, or a variable that does not exist.
+    fn check_exports(&self, body: &[Stmt<'a>]) -> Result<()> {
+        let mut seen = HashSet::new();
+        for stmt in body {
+            let StmtKind::Export(export) = stmt.kind else {
+                continue;
+            };
+            let mut result = Ok(());
+            let mut add = |name: Ident<'a>| {
+                if !seen.insert(name.name) && result.is_ok() {
+                    let (kind, span) = (ParseErrorKind::DuplicateExport, name.span);
+                    result = Err(ParseError { kind, span });
+                }
+            };
+            let default = |span| Ident {
+                name: "default",
+                span,
+            };
+            match export {
+                ExportDecl::All { name, .. } => name.iter().copied().for_each(add),
+                ExportDecl::From { names, .. } => {
+                    names.iter().for_each(|name| add(name.exported));
+                }
+                ExportDecl::Names(names) => {
+                    for ExportName { local, exported } in *names {
+                        if self.declared(self.current, local.name).is_none() {
+                            let (kind, span) = (ParseErrorKind::UndeclaredExport, local.span);
+                            return Err(ParseError { kind, span });
+                        }
+                        add(*exported);
+                    }
+                }
+                ExportDecl::Declaration(stmt) => for_each_declared_name(stmt, &mut add),
+                ExportDecl::DefaultDeclaration(stmt) => add(default(stmt.span)),
+                ExportDecl::DefaultFunction { name, .. }
+                | ExportDecl::DefaultValue { name, .. } => add(default(name.span)),
+            }
+            result?;
+        }
+        Ok(())
+    }
+
     // Scopes and bindings
 
     fn push_scope(&mut self, kind: ScopeKind, parent: Option<ScopeId>) -> ScopeId {
@@ -386,7 +466,7 @@ impl<'a> Analyzer<'a> {
     fn holds_vars(&self, scope: ScopeId) -> bool {
         matches!(
             self.tree.scope(scope).kind,
-            ScopeKind::Script | ScopeKind::Function(_) | ScopeKind::Body
+            ScopeKind::Script | ScopeKind::Module | ScopeKind::Function(_) | ScopeKind::Body
         )
     }
 
@@ -412,6 +492,17 @@ impl<'a> Analyzer<'a> {
                 StmtKind::Class(class) => {
                     let name = class.name.expect("declarations have a name");
                     self.declare_lexical(name, BindingKind::Let)?;
+                }
+                StmtKind::Import(import) => {
+                    for binding in import.bindings {
+                        self.declare_lexical(binding.local, BindingKind::Import)?;
+                    }
+                }
+                StmtKind::Export(ExportDecl::DefaultFunction { name, .. }) => {
+                    self.declare_function(*name)?;
+                }
+                StmtKind::Export(ExportDecl::DefaultValue { name, .. }) => {
+                    self.declare_lexical(*name, BindingKind::Let)?;
                 }
                 _ => {}
             }
@@ -520,7 +611,9 @@ impl<'a> Analyzer<'a> {
         if self.holds_vars(self.current) {
             // Behaves like `var`: the last declaration wins.
             return match previous {
-                Some(Let | Const) => Err(redeclaration(name)),
+                Some(Let | Const | Import) => Err(redeclaration(name)),
+                // Unlike in scripts, functions are like `let` here.
+                Some(_) if self.is_module(self.current) => Err(redeclaration(name)),
                 Some(_) => Ok(()),
                 None => {
                     self.add_binding(self.current, name.name, Function);
@@ -557,7 +650,10 @@ impl<'a> Analyzer<'a> {
             scope = self.parent(scope);
         }
         match self.declared(scope, name.name) {
-            Some(BindingKind::Let | BindingKind::Const) => Err(redeclaration(name)),
+            Some(BindingKind::Let | BindingKind::Const | BindingKind::Import) => {
+                Err(redeclaration(name))
+            }
+            Some(BindingKind::Function) if self.is_module(scope) => Err(redeclaration(name)),
             // `eval` in a parameter list cannot add a variable that hides a parameter.
             Some(BindingKind::Param | BindingKind::Arguments)
                 if self.is_from_outside(scope) && self.tree.scope(scope).has_param_expressions =>
@@ -631,6 +727,10 @@ impl<'a> Analyzer<'a> {
             None => self.add_binding(scope, name.name, BindingKind::Var),
         };
         self.tree.block_functions.insert(span.start, id);
+    }
+
+    fn is_module(&self, scope: ScopeId) -> bool {
+        self.tree.scope(scope).kind == ScopeKind::Module
     }
 
     fn has_this(&self, scope: ScopeId) -> bool {
@@ -892,6 +992,21 @@ impl<'a> Analyzer<'a> {
                 })
             }
             StmtKind::Labeled { body, .. } => self.visit_stmt(body),
+            StmtKind::Import(_) => Ok(()),
+            StmtKind::Export(export) => match export {
+                ExportDecl::All { .. } | ExportDecl::From { .. } | ExportDecl::Names(_) => Ok(()),
+                ExportDecl::Declaration(stmt) | ExportDecl::DefaultDeclaration(stmt) => {
+                    self.visit_stmt(stmt)
+                }
+                ExportDecl::DefaultFunction { name, function } => {
+                    self.refer(*name);
+                    self.visit_function(function)
+                }
+                ExportDecl::DefaultValue { name, value } => {
+                    self.refer(*name);
+                    self.visit_expr(value)
+                }
+            },
         }
     }
 
@@ -1177,7 +1292,9 @@ impl<'a> Analyzer<'a> {
                 | ExprKind::BigInt(_)
                 | ExprKind::RegExp { .. }
                 | ExprKind::String(_)
+                | ExprKind::ImportMeta
                 | ExprKind::TemplateObject(_) => return Ok(()),
+                ExprKind::ImportCall(args) => return self.visit_exprs(args),
                 ExprKind::Template(template) => return self.visit_exprs(template.substitutions),
                 ExprKind::Ident(name) => {
                     let span = expr.span;
@@ -1347,13 +1464,19 @@ impl<'a> Analyzer<'a> {
     }
 }
 
-/// Returns the statement after any labels, which can be in front of functions.
+/// Returns the statement after any labels, which can be in front of functions, or the
+/// declaration in an `export`.
 pub fn unlabeled<'s, 'a>(stmt: &'s Stmt<'a>) -> &'s Stmt<'a> {
     let mut stmt = stmt;
-    while let StmtKind::Labeled { body, .. } = stmt.kind {
-        stmt = body;
+    loop {
+        stmt = match stmt.kind {
+            StmtKind::Labeled { body, .. } => body,
+            StmtKind::Export(
+                ExportDecl::Declaration(stmt) | ExportDecl::DefaultDeclaration(stmt),
+            ) => stmt,
+            _ => return stmt,
+        };
     }
-    stmt
 }
 
 fn declares_lexically(stmts: &[Stmt<'_>]) -> bool {
