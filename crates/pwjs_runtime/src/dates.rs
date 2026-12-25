@@ -192,7 +192,8 @@ fn date_text(fields: &Fields) -> String {
 
 /// <https://tc39.es/ecma262/#sec-timezoneestring>
 fn time_text(time: f64, fields: &Fields) -> String {
-    let offset = offset_at_utc(time) / MS_PER_MINUTE;
+    // Old local times are off by seconds as well, which have no place here.
+    let offset = (offset_at_utc(time) / MS_PER_MINUTE).trunc();
     let sign = if offset < 0.0 { '-' } else { '+' };
     let (hours, minutes) = ((offset.abs() / 60.0).floor(), offset.abs() % 60.0);
     let Fields {

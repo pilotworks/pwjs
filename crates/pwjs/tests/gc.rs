@@ -13,6 +13,11 @@ fn eval(runtime: &mut Runtime, source: &str) -> String {
 /// Runs a script that creates far more garbage than may stay in memory.
 #[track_caller]
 fn assert_stable(source: &str) {
+    assert_stays_below(source, 12_000_000);
+}
+
+#[track_caller]
+fn assert_stays_below(source: &str, limit: usize) {
     let mut runtime = Runtime::new();
     // Collecting at every allocation would take too long here.
     runtime.set_gc_stress(None);
@@ -22,7 +27,7 @@ fn assert_stable(source: &str) {
     eval(&mut runtime, source);
     // The budget is 8 MB. Without a collection, this would be well above 12 MB.
     assert!(
-        runtime.heap_bytes() < 12_000_000,
+        runtime.heap_bytes() < limit,
         "{source}: {}",
         runtime.heap_bytes()
     );
@@ -230,8 +235,13 @@ fn weak_references_do_not_keep_their_target() {
 
 #[test]
 fn buffers_count_as_garbage() {
-    assert_stable("for (i = 0; i < 3000; i++) x = new Uint8Array(1e5)");
-    assert_stable(
+    // 300 MB in all. A few buffers that the stack still refers to get old.
+    assert_stays_below(
+        "for (i = 0; i < 3000; i++) x = new Uint8Array(1e5)",
+        20_000_000,
+    );
+    assert_stays_below(
         "for (i = 0; i < 300; i++) { x = new ArrayBuffer(8, { maxByteLength: 1e6 }); x.resize(1e6) }",
+        20_000_000,
     );
 }
