@@ -150,15 +150,13 @@ Fast paths such as int + int or an IC hit are inside the handler. Slow paths are
 
 ## Inline caches
 
-Every property access, call and arithmetic site has an IC slot:
+Every instruction that reads, assigns or defines a property with a fixed name has a cache of up to four structures, see `ic.rs`. An entry says where the property is for objects with that structure: in a slot of the object, in a slot of a prototype, nowhere, or in the next slot, which moves the object to another structure.
 
-```text
-Uninitialized → Monomorphic → Polymorphic (up to 4) → Megamorphic
-```
+The structure of an object covers its own properties and which prototype it has, but not the properties of its prototypes. Entries about those hold the `prototype_epoch` of the VM, which changes when a property of any prototype is added, removed or changes its attributes. Changing only the value does not matter, as entries refer to the slot.
 
-For properties the IC stores `(Structure, offset)`: compare the Structure, then load directly. A property found on a prototype also needs the condition that the prototype chain has not changed. ICs for operators record the types seen.
+Objects whose properties do not follow from the structure, such as proxies and the global object, have a structure of their own, so that no entry ever matches them. Caches refer to structures and objects weakly.
 
-ICs refer to Structures weakly so that they do not keep dead ones alive.
+Calls, operators and accesses with a computed key have no cache yet.
 
 ## Exceptions
 

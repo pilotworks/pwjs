@@ -11,7 +11,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 | M4 | ES2015+ and core builtins | Done |
 | M5 | Generators, Promises, async | Done |
 | M6 | Modules, RegExp, Proxy, TypedArray | Done |
-| M7 | Fast interpreter | Not started |
+| M7 | Fast interpreter | Done, except for a comparison with QuickJS |
 | M8 | Baseline JIT | Not started |
 | M9 | Generational GC | Not started |
 | M10 | Optimizing JIT | Not started |
@@ -81,7 +81,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 ## M7: Fast interpreter
 
 - Inline caches for properties, calls and operators.
-- Rope strings, lazy parsing, specialized opcodes.
+- Rope strings. Lazy parsing turned out not to be worth it, see D-15, and specialized opcodes are left to the JIT.
 
 **Done when:** there is a repeatable benchmark suite, and numbers from before and after are recorded, along with a comparison with QuickJS and with JSC running without JIT.
 

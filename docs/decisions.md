@@ -18,6 +18,7 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 | D-12 | Unicode normalization: `unicode-normalization` | Accepted |
 | D-13 | Big integers: `num-bigint` | Accepted |
 | D-14 | Time zones: `chrono` and `iana-time-zone` | Accepted |
+| D-15 | No lazy parsing | Accepted |
 
 ## D-01: Write it in Rust
 
@@ -98,3 +99,9 @@ Choosing for the optimizing tier needs a prototype first, to check that deopt me
 
 **Why:** local time depends on the time zone database of the operating system. `chrono` reads it on all platforms without `unsafe` on our side, and `iana-time-zone` gives the name for `Date.prototype.toString`.
 **Cost:** only the offsets come from `chrono`. The calendar is our own, since JS dates cover a wider range.
+
+## D-15: No lazy parsing
+
+**Why:** early errors have to be found in every function anyway, so only generating bytecode could be put off. Parsing and compiling 835 KB of npm libraries takes about 10 ms, which is little next to running them.
+**Cost:** functions that never run take up memory for their bytecode.
+**Revisit when:** startup time or the memory for code matters to a program.

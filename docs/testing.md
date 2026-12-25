@@ -90,7 +90,28 @@ test262 must give the same results in every mode.
 
 ## Benchmarks
 
-- Micro: calls, property access, arithmetic, string concatenation, allocation.
-- Macro: an existing suite such as JetStream, limited to the parts that run outside a browser.
-- Record the machine, version, number of runs and variance. Compare before and after on the same machine.
-- Measure startup time and peak memory separately, not just peak speed once warm.
+`benches/run.py` compares engines on the programs in `benches/`, and checks that they agree on the results:
+
+```bash
+benches/run.py old=/tmp/pwjs-old new=target/release/pwjs
+benches/run.py pwjs=target/release/pwjs 'jsc-nojit=env JSC_useJIT=0 jsc'
+```
+
+Compare before and after on the same machine. The numbers are the least processor time of several runs in milliseconds, including startup.
+
+### M7
+
+Measured on 2026-12-25 on a Mac with 8 ARM64 cores that was busy with other programs, with 3 runs each. "Before" is commit `c9639d9`, "after" is `7642943`, and JSC is the one of macOS 27.2 with `JSC_useJIT=0`. "Before" and "after" come from separate runs. QuickJS was not installed.
+
+| Program | Before | After | JSC without JIT |
+|---|---|---|---|
+| arrays | 74 | 63 | 60 |
+| closures | 42 | 35 | 45 |
+| fib | 129 | 125 | 83 |
+| nbody | 419 | 84 | 75 |
+| polymorphic | 99 | 49 | 52 |
+| properties | 269 | 42 | 41 |
+| regexp | 26 | 27 | 15 |
+| sort | 53 | 53 | 36 |
+| strings | 297 | 34 | 23 |
+| tree | 368 | 82 | 67 |

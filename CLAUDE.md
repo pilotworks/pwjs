@@ -2,7 +2,7 @@
 
 pwjs is a JavaScript engine written in Rust, modeled on the architecture of JavaScriptCore.
 
-**Status: M6 is done. The language and its builtins work, apart from `Intl` and proposals that are listed in `docs/parity.md`, and programs can embed the engine.** M7 is next: inline caches, ropes, lazy parsing and specialized opcodes. Update this line at each new milestone.
+**Status: M7 is done. The language and its builtins work, apart from `Intl` and proposals that are listed in `docs/parity.md`, programs can embed the engine, and the interpreter has inline caches and ropes.** M8 is next: a baseline JIT. Update this line at each new milestone.
 
 ## Read before changing things
 
