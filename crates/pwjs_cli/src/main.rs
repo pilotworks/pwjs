@@ -3,33 +3,51 @@
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "\
-usage: pwjs [--dump-ast] <script.js>
+use pwjs_bytecode::compile_script;
+use pwjs_syntax::scope::analyze_scopes;
+use pwjs_syntax::{Arena, Span, parse_script};
 
-  --dump-ast  print the syntax tree instead of running the script";
+const USAGE: &str = "\
+usage: pwjs [--dump-ast | --dump-bytecode] <script.js>
+
+  --dump-ast       print the syntax tree instead of running the script
+  --dump-bytecode  print the compiled code instead of running the script";
+
+enum Action {
+    Run,
+    DumpAst,
+    DumpBytecode,
+}
 
 struct Args {
-    dump_ast: bool,
+    action: Action,
     script: PathBuf,
 }
 
 /// Returns `None` if the arguments do not match [`USAGE`].
 fn parse_args(args: impl Iterator<Item = OsString>) -> Option<Args> {
-    let mut dump_ast = false;
+    let mut action = None;
     let mut script = None;
     for arg in args {
-        if arg == "--dump-ast" {
-            dump_ast = true;
+        let flag = match arg.to_str() {
+            Some("--dump-ast") => Some(Action::DumpAst),
+            Some("--dump-bytecode") => Some(Action::DumpBytecode),
+            _ => None,
+        };
+        if flag.is_some() && action.is_none() {
+            action = flag;
         } else if arg.as_encoded_bytes().starts_with(b"-") || script.is_some() {
             return None;
         } else {
             script = Some(PathBuf::from(arg));
         }
     }
-    script.map(|script| Args { dump_ast, script })
+    let action = action.unwrap_or(Action::Run);
+    script.map(|script| Args { action, script })
 }
 
 fn main() -> ExitCode {
@@ -50,26 +68,30 @@ fn run(args: &Args) -> Result<(), String> {
     let path = args.script.display();
     let source = std::fs::read_to_string(&args.script)
         .map_err(|err| format!("cannot read {path}: {err}"))?;
-    if args.dump_ast {
-        return dump_ast(&args.script, &source);
+    match args.action {
+        Action::Run => pwjs::Runtime::new()
+            .eval(&source)
+            .map_err(|err| format!("{path}: {err}")),
+        Action::DumpAst => dump(&args.script, &source, false),
+        Action::DumpBytecode => dump(&args.script, &source, true),
     }
-    pwjs::Runtime::new()
-        .eval(&source)
-        .map_err(|err| format!("{path}: {err}"))
 }
 
-fn dump_ast(path: &Path, source: &str) -> Result<(), String> {
-    let arena = pwjs_syntax::Arena::new();
-    let program = pwjs_syntax::parse_script(&arena, source)
-        .and_then(|program| {
-            // Conflicting declarations are syntax errors too.
-            pwjs_syntax::scope::analyze_scopes(&program)?;
-            Ok(program)
-        })
-        .map_err(|err| {
-            let (line, column) = err.span.line_column(source);
-            format!("{}:{line}:{column}: {err}", path.display())
-        })?;
-    println!("{program}");
+/// Prints the syntax tree, or the bytecode if `compile` is set.
+fn dump(path: &Path, source: &str, compile: bool) -> Result<(), String> {
+    let describe = |span: Span, err: &dyn Display| {
+        let (line, column) = span.line_column(source);
+        format!("{}:{line}:{column}: {err}", path.display())
+    };
+    let arena = Arena::new();
+    let program = parse_script(&arena, source).map_err(|err| describe(err.span, &err))?;
+    // Conflicting declarations are syntax errors too.
+    let scopes = analyze_scopes(&program).map_err(|err| describe(err.span, &err))?;
+    if compile {
+        let code = compile_script(&program, &scopes).map_err(|err| describe(err.span, &err))?;
+        print!("{code}");
+    } else {
+        println!("{program}");
+    }
     Ok(())
 }

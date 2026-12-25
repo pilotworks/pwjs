@@ -1,0 +1,171 @@
+//! The instruction set.
+//!
+//! Instructions are sequences of 32-bit words. The first word holds the opcode
+//! in its lowest byte, followed by up to three narrow operands of one byte each.
+//! Wider operands follow in words of their own.
+//!
+//! If a narrow operand does not fit in a byte, the instruction takes two words
+//! instead of one for this part: `Wide | op << 8 | a << 16`, then `b | c << 16`.
+
+/// What an operand means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operand {
+    /// A register that the instruction writes.
+    Dst,
+    /// A register that the instruction reads.
+    Src,
+    /// A variable in an environment.
+    Slot,
+    /// How many environments to skip, starting at the callee's own.
+    Hops,
+
+    // The rest take a word each.
+    /// An index into the constants.
+    Const,
+    /// A signed integer.
+    Int,
+    /// An index into the nested functions.
+    Function,
+    /// The number of slots or arguments.
+    Count,
+    /// The word offset of an instruction.
+    Target,
+    /// An inline cache slot.
+    Ic,
+}
+
+macro_rules! ops {
+    ($($(#[$meta:meta])* $name:ident [$($narrow:ident)*] [$($word:ident)*],)*) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #[repr(u8)]
+        pub enum Op {
+            $($(#[$meta])* $name,)*
+        }
+
+        impl Op {
+            const ALL: &[Self] = &[$(Self::$name,)*];
+
+            /// The operands packed into the first word, at most three.
+            pub fn narrow_operands(self) -> &'static [Operand] {
+                match self {
+                    $(Self::$name => &[$(Operand::$narrow),*],)*
+                }
+            }
+
+            /// The operands that take a word each, at most two.
+            pub fn word_operands(self) -> &'static [Operand] {
+                match self {
+                    $(Self::$name => &[$(Operand::$word),*],)*
+                }
+            }
+        }
+    };
+}
+
+impl Op {
+    pub fn from_byte(byte: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(byte)).copied()
+    }
+}
+
+ops! {
+    /// Prefix for an instruction with 16-bit narrow operands.
+    Wide [] [],
+
+    // Loads
+    Move [Dst Src] [],
+    LoadConst [Dst] [Const],
+    LoadInt [Dst] [Int],
+    LoadUndefined [Dst] [],
+    LoadNull [Dst] [],
+    LoadTrue [Dst] [],
+    LoadFalse [Dst] [],
+    /// Marks a `let` or `const` in a register as uninitialized.
+    LoadEmpty [Dst] [],
+    /// Loads the function being called.
+    LoadCallee [Dst] [],
+    /// Loads the environment that the callee was created in.
+    LoadOuterEnv [Dst] [],
+
+    // Closures and environments
+    /// Creates a function that closes over the environment in the register.
+    NewClosure [Dst Src] [Function],
+    /// Creates an environment inside the one in the register. All slots start
+    /// out uninitialized.
+    NewEnv [Dst Src] [Count],
+    /// Creates a copy of an environment, for the next iteration of a `for`.
+    CopyEnv [Dst Src] [],
+    GetEnv [Dst Src Slot] [],
+    /// Environment, slot, value.
+    SetEnv [Src Slot Src] [],
+    GetOuter [Dst Hops Slot] [],
+    /// Hops, slot, value.
+    SetOuter [Hops Slot Src] [],
+
+    // Globals: the declarations of all scripts, then the global object
+    /// Throws if the variable is missing or uninitialized.
+    GetGlobal [Dst] [Const Ic],
+    /// Like `GetGlobal`, but a missing variable gives `undefined`.
+    GetGlobalForTypeof [Dst] [Const Ic],
+    /// In strict code, throws if the variable is missing.
+    SetGlobal [Src] [Const Ic],
+    /// Initializes a variable that this script declares.
+    InitGlobal [Src] [Const],
+    DeleteGlobal [Dst] [Const],
+
+    // Early uses and constant assignments
+    /// Throws a ReferenceError naming the variable if the register is empty.
+    CheckInitialized [Src] [Const],
+    ThrowUninitialized [] [Const],
+    ThrowConstAssign [] [Const],
+
+    // Binary operators
+    Add [Dst Src Src] [Ic],
+    Sub [Dst Src Src] [Ic],
+    Mul [Dst Src Src] [Ic],
+    Div [Dst Src Src] [Ic],
+    Rem [Dst Src Src] [Ic],
+    Exp [Dst Src Src] [Ic],
+    Shl [Dst Src Src] [Ic],
+    Shr [Dst Src Src] [Ic],
+    UShr [Dst Src Src] [Ic],
+    BitAnd [Dst Src Src] [Ic],
+    BitOr [Dst Src Src] [Ic],
+    BitXor [Dst Src Src] [Ic],
+    Eq [Dst Src Src] [Ic],
+    NotEq [Dst Src Src] [Ic],
+    StrictEq [Dst Src Src] [Ic],
+    StrictNotEq [Dst Src Src] [Ic],
+    Lt [Dst Src Src] [Ic],
+    LtEq [Dst Src Src] [Ic],
+    Gt [Dst Src Src] [Ic],
+    GtEq [Dst Src Src] [Ic],
+    In [Dst Src Src] [Ic],
+    Instanceof [Dst Src Src] [Ic],
+
+    // Unary operators
+    Negate [Dst Src] [Ic],
+    BitNot [Dst Src] [Ic],
+    /// Converts like `ToNumeric`, then adds one.
+    Increment [Dst Src] [Ic],
+    Decrement [Dst Src] [Ic],
+    /// Unary plus, which rejects BigInts.
+    ToNumber [Dst Src] [Ic],
+    ToNumeric [Dst Src] [Ic],
+    Not [Dst Src] [],
+    Typeof [Dst Src] [],
+
+    // Control flow
+    /// Jumps forward.
+    Jump [] [Target],
+    JumpIfTrue [Src] [Target],
+    JumpIfFalse [Src] [Target],
+    /// Jumps backward. This is the only way to do so, which makes it the place
+    /// to count iterations and to check for interrupts.
+    Loop [] [Target],
+    /// Destination, callee, first argument. The arguments are in consecutive
+    /// registers.
+    Call [Dst Src Src] [Count Ic],
+    Return [Src] [],
+    ReturnUndefined [] [],
+}

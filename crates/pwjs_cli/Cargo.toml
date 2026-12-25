@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 pwjs.workspace = true
+pwjs_bytecode.workspace = true
 pwjs_syntax.workspace = true
 
 [[bin]]

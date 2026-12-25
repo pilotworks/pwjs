@@ -28,6 +28,7 @@ name = "pwjs_cli"
 version = "0.0.0"
 dependencies = [
  "pwjs",
+ "pwjs_bytecode",
  "pwjs_syntax",
 ]
 

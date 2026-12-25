@@ -1,0 +1,216 @@
+use std::fmt::{self, Display, Formatter, Write};
+
+use pwjs_syntax::ast::FunctionKind;
+
+use crate::op::{Op, Operand};
+
+/// The compiled form of a script or function.
+///
+/// Registers `0..params` hold the arguments on entry, `undefined` where the
+/// caller passed too few. The interpreter must set all other registers to
+/// `undefined`, which the compiler relies on for `var`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodeBlock {
+    pub kind: CodeKind,
+    /// The `name` of the function. Empty for scripts and anonymous functions.
+    pub name: String,
+    pub strict: bool,
+    pub params: u32,
+    pub registers: u32,
+    /// How many inline cache slots the code uses.
+    pub ics: u32,
+    pub code: Vec<u32>,
+    pub constants: Vec<Constant>,
+    pub functions: Vec<CodeBlock>,
+    /// What a script declares globally, to set up before it runs.
+    pub globals: Vec<Global>,
+    /// Pairs of a code offset and the source offset it comes from, sorted. Only
+    /// covers instructions that can throw.
+    pub positions: Vec<(u32, u32)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeKind {
+    Script,
+    Function(FunctionKind),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Constant {
+    Number(f64),
+    String(Box<[u16]>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Global {
+    pub name: String,
+    pub kind: GlobalKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobalKind {
+    Var,
+    Function,
+    Let,
+    Const,
+}
+
+/// A decoded instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Instruction {
+    /// The offset of its first word.
+    pub offset: u32,
+    pub op: Op,
+    /// The narrow operands. Unused ones are 0.
+    pub narrow: [u16; 3],
+    /// The word operands. Unused ones are 0.
+    pub words: [u32; 2],
+    /// The offset of the next instruction.
+    pub end: u32,
+}
+
+impl Instruction {
+    /// Decodes the instruction at `offset`. Returns `None` if there is none or
+    /// the code is malformed.
+    pub fn decode(code: &[u32], offset: u32) -> Option<Self> {
+        let mut pos = offset as usize;
+        let mut next = || {
+            let word = *code.get(pos)?;
+            pos += 1;
+            Some(word)
+        };
+        let first = next()?;
+        let [op, a, b, c] = first.to_le_bytes();
+        let mut op = Op::from_byte(op)?;
+        let mut narrow = [a, b, c].map(u16::from);
+        if op == Op::Wide {
+            op = Op::from_byte(a)?;
+            let second = next()?;
+            narrow = [(first >> 16) as u16, second as u16, (second >> 16) as u16];
+        }
+        let mut words = [0; 2];
+        for word in &mut words[..op.word_operands().len()] {
+            *word = next()?;
+        }
+        Some(Self {
+            offset,
+            op,
+            narrow,
+            words,
+            end: pos as u32,
+        })
+    }
+
+    /// The operands in the order of [`Op`]'s documentation.
+    pub fn operands(&self) -> impl Iterator<Item = (Operand, u32)> {
+        let narrow = self.op.narrow_operands().iter().copied();
+        let words = self.op.word_operands().iter().copied();
+        narrow
+            .zip(self.narrow.map(u32::from))
+            .chain(words.zip(self.words))
+    }
+}
+
+impl CodeBlock {
+    pub fn instructions(&self) -> impl Iterator<Item = Instruction> {
+        let decode = |offset| Instruction::decode(&self.code, offset);
+        std::iter::successors(decode(0), move |previous| decode(previous.end))
+    }
+
+    /// Returns the source offset for the instruction at `offset`, if it can
+    /// throw.
+    pub fn position(&self, offset: u32) -> Option<u32> {
+        let index = self.positions.binary_search_by_key(&offset, |p| p.0).ok()?;
+        Some(self.positions[index].1)
+    }
+}
+
+/// Lists the instructions, then the nested functions in the same way.
+impl Display for CodeBlock {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.fmt_at("", f)
+    }
+}
+
+impl CodeBlock {
+    /// `path` is the position of this function in the tree, such as `0.2`.
+    fn fmt_at(&self, path: &str, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.kind {
+            CodeKind::Script => f.write_str("script")?,
+            CodeKind::Function(kind) => {
+                f.write_str(match kind {
+                    FunctionKind::Normal => "function",
+                    FunctionKind::Arrow => "arrow",
+                })?;
+                write!(f, " #{path}")?;
+                if !self.name.is_empty() {
+                    write!(f, " {}", self.name)?;
+                }
+            }
+        }
+        let (params, registers, ics) = (self.params, self.registers, self.ics);
+        write!(f, " (params {params}, registers {registers}, ics {ics}")?;
+        f.write_str(if self.strict { ", strict)\n" } else { ")\n" })?;
+        for Global { name, kind } in &self.globals {
+            let kind = match kind {
+                GlobalKind::Var => "var",
+                GlobalKind::Function => "function",
+                GlobalKind::Let => "let",
+                GlobalKind::Const => "const",
+            };
+            writeln!(f, "        global {kind} {name}")?;
+        }
+        for instruction in self.instructions() {
+            self.fmt_instruction(&instruction, path, f)?;
+        }
+        for (i, function) in self.functions.iter().enumerate() {
+            f.write_char('\n')?;
+            function.fmt_at(&nested_path(path, i), f)?;
+        }
+        Ok(())
+    }
+
+    fn fmt_instruction(
+        &self,
+        instruction: &Instruction,
+        path: &str,
+        f: &mut Formatter<'_>,
+    ) -> fmt::Result {
+        write!(f, "  {:4}  {:?}", instruction.offset, instruction.op)?;
+        for (i, (kind, value)) in instruction.operands().enumerate() {
+            f.write_str(if i == 0 { " " } else { ", " })?;
+            match kind {
+                Operand::Dst | Operand::Src => write!(f, "r{value}")?,
+                Operand::Slot => write!(f, "slot {value}")?,
+                Operand::Hops => write!(f, "hops {value}")?,
+                Operand::Const => match self.constants.get(value as usize) {
+                    Some(constant) => constant.fmt(f)?,
+                    None => write!(f, "invalid constant {value}")?,
+                },
+                Operand::Int => write!(f, "{}", value as i32)?,
+                Operand::Function => write!(f, "#{}", nested_path(path, value as usize))?,
+                Operand::Count => write!(f, "{value}")?,
+                Operand::Target => write!(f, "-> {value}")?,
+                Operand::Ic => write!(f, "ic{value}")?,
+            }
+        }
+        f.write_char('\n')
+    }
+}
+
+fn nested_path(path: &str, index: usize) -> String {
+    if path.is_empty() {
+        index.to_string()
+    } else {
+        format!("{path}.{index}")
+    }
+}
+
+impl Display for Constant {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Number(value) => write!(f, "{value:?}"),
+            Self::String(value) => write!(f, "{:?}", String::from_utf16_lossy(value)),
+        }
+    }
+}

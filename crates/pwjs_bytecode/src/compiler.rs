@@ -1,0 +1,1389 @@
+//! Compiles the syntax tree to bytecode.
+//!
+//! # Registers
+//!
+//! Parameters come first, then variables as their scopes open, then temporaries.
+//! They are handed out and released like a stack.
+//!
+//! Reading a variable that lives in a register gives that register, without a
+//! copy. An operand read this way must be copied if evaluating the operands
+//! after it can assign the variable, see [`Compiler::protect`].
+//!
+//! # Uninitialized variables
+//!
+//! Using a `let` or `const` before its declaration ran must throw. Within one
+//! function, source order decides this at compile time: a scope is only entered
+//! from the top, and the declaration is a direct part of it. That leaves run-time
+//! checks for two cases: closures, which can run at any time, and `switch`, whose
+//! cases can skip a declaration.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+use pwjs_syntax::Span;
+use pwjs_syntax::ast::*;
+use pwjs_syntax::scope::{Binding, BindingId, BindingKind, ScopeId, ScopeKind, ScopeTree};
+
+use crate::builder::{Builder, Label, Reg};
+use crate::code::{CodeBlock, CodeKind, Global, GlobalKind};
+use crate::op::Op;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompileError {
+    pub kind: CompileErrorKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CompileErrorKind {
+    /// Valid JavaScript that pwjs does not compile yet.
+    Unsupported(&'static str),
+    /// More registers or captured variables than the encoding allows.
+    FunctionTooLarge,
+}
+
+impl fmt::Display for CompileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.kind {
+            CompileErrorKind::Unsupported(feature) => write!(f, "not supported yet: {feature}"),
+            CompileErrorKind::FunctionTooLarge => f.write_str("function has too many variables"),
+        }
+    }
+}
+
+impl std::error::Error for CompileError {}
+
+type Result<T, E = CompileError> = std::result::Result<T, E>;
+
+/// Compiles a script. `scopes` must be the analysis of the same `program`.
+///
+/// Running the code returns the completion value of the script.
+pub fn compile_script<'a>(program: &Program<'a>, scopes: &ScopeTree<'a>) -> Result<CodeBlock> {
+    let slots = env_slots(scopes);
+    let mut compiler = Compiler::new(scopes, &slots, ScopeTree::SCRIPT, program.strict);
+    let completion = compiler.builder.alloc();
+    compiler.completion = Some(completion);
+    compiler.hoist_functions(program.body)?;
+    compiler.stmts(program.body)?;
+    compiler.builder.emit(Op::Return, &[completion]);
+
+    let globals = scopes.scope(ScopeTree::SCRIPT).bindings.iter();
+    let globals = globals.map(|id| {
+        let binding = scopes.binding(*id);
+        Global {
+            name: binding.name.to_owned(),
+            kind: match binding.kind {
+                BindingKind::Var => GlobalKind::Var,
+                BindingKind::Function => GlobalKind::Function,
+                BindingKind::Let => GlobalKind::Let,
+                BindingKind::Const => GlobalKind::Const,
+                BindingKind::Param | BindingKind::Arguments | BindingKind::FunctionName => {
+                    unreachable!("only functions have these")
+                }
+            },
+        }
+    });
+    let globals = globals.collect();
+    let span = Span { start: 0, end: 0 };
+    let code = compiler.finish(CodeKind::Script, String::new(), 0, span)?;
+    Ok(CodeBlock { globals, ..code })
+}
+
+/// Numbers the captured variables of each scope.
+fn env_slots(scopes: &ScopeTree<'_>) -> HashMap<BindingId, u32> {
+    let mut slots = HashMap::new();
+    for scope in scopes.scopes() {
+        let captured = scope.bindings.iter();
+        let captured = captured.filter(|id| scopes.binding(**id).captured);
+        slots.extend(captured.copied().zip(0..));
+    }
+    slots
+}
+
+/// Compiles one function or the top level of a script.
+struct Compiler<'a, 't> {
+    scopes: &'t ScopeTree<'a>,
+    slots: &'t HashMap<BindingId, u32>,
+    /// The scope of this function.
+    scope: ScopeId,
+    strict: bool,
+    builder: Builder,
+    functions: Vec<CodeBlock>,
+    /// Where the variables of this function that are not captured live.
+    registers: HashMap<BindingId, Reg>,
+    /// The environments created by the open scopes of this function.
+    envs: Vec<(ScopeId, Reg)>,
+    /// The `let` and `const` whose declaration has been compiled.
+    initialized: HashSet<BindingId>,
+    /// Holds the completion value in a script.
+    completion: Option<Reg>,
+    jump_targets: Vec<JumpTarget<'a>>,
+    /// The labels in front of the statement being compiled.
+    pending_labels: &'a [Ident<'a>],
+}
+
+struct JumpTarget<'a> {
+    labels: &'a [Ident<'a>],
+    break_label: Label,
+    /// `None` for anything but a loop.
+    continue_label: Option<Label>,
+    /// Whether a `break` without a label ends here.
+    unlabeled_break: bool,
+}
+
+/// Where an identifier leads.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    name: Ident<'a>,
+    location: Location,
+    /// `None` for globals that this script does not declare.
+    kind: Option<BindingKind>,
+    state: State,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Location {
+    Register(Reg),
+    Env { env: Reg, slot: u32 },
+    Outer { hops: u32, slot: u32 },
+    Global,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Initialized,
+    Uninitialized,
+    /// Needs a check when the code runs.
+    Unknown,
+}
+
+impl Place<'_> {
+    /// Returns the register to use directly for both reading and writing.
+    fn plain_register(&self) -> Option<Reg> {
+        use BindingKind::*;
+        match (self.location, self.state, self.kind) {
+            (Location::Register(reg), State::Initialized, Some(Param | Var | Function | Let)) => {
+                Some(reg)
+            }
+            _ => None,
+        }
+    }
+}
+
+impl<'a, 't> Compiler<'a, 't> {
+    fn new(
+        scopes: &'t ScopeTree<'a>,
+        slots: &'t HashMap<BindingId, u32>,
+        scope: ScopeId,
+        strict: bool,
+    ) -> Self {
+        Self {
+            scopes,
+            slots,
+            scope,
+            strict,
+            builder: Builder::default(),
+            functions: Vec::new(),
+            registers: HashMap::new(),
+            envs: Vec::new(),
+            initialized: HashSet::new(),
+            completion: None,
+            jump_targets: Vec::new(),
+            pending_labels: &[],
+        }
+    }
+
+    fn finish(
+        mut self,
+        kind: CodeKind,
+        name: String,
+        params: u32,
+        span: Span,
+    ) -> Result<CodeBlock> {
+        self.builder.resolve_jumps();
+        if self.builder.too_large {
+            let kind = CompileErrorKind::FunctionTooLarge;
+            return Err(CompileError { kind, span });
+        }
+        Ok(CodeBlock {
+            kind,
+            name,
+            strict: self.strict,
+            params,
+            registers: self.builder.registers,
+            ics: self.builder.ics,
+            code: self.builder.code,
+            constants: self.builder.constants,
+            functions: self.functions,
+            globals: Vec::new(),
+            positions: self.builder.positions,
+        })
+    }
+
+    // Functions
+
+    /// Compiles `function` and loads a closure of it into `dst`. `name` is for
+    /// functions without one of their own.
+    fn closure(&mut self, function: &Function<'a>, name: &str, dst: Reg) -> Result<()> {
+        let code = compile_function(function, name, self.scopes, self.slots)?;
+        let index = self.functions.len() as u32;
+        self.functions.push(code);
+        let mark = self.builder.mark();
+        let env = self.current_env();
+        self.builder.emit(Op::NewClosure, &[dst, env, index]);
+        self.builder.release(mark);
+        Ok(())
+    }
+
+    /// Returns a register with the innermost environment.
+    fn current_env(&mut self) -> Reg {
+        if let Some((_, env)) = self.envs.last() {
+            return *env;
+        }
+        let env = self.builder.alloc();
+        self.builder.emit(Op::LoadOuterEnv, &[env]);
+        env
+    }
+
+    // Scopes
+
+    /// Allocates the variables of `scope`. Parameters have registers already.
+    fn open_scope(&mut self, id: ScopeId) {
+        let scope = self.scopes.scope(id);
+        if scope.has_captures {
+            let env = self.builder.alloc();
+            let mark = self.builder.mark();
+            let parent = self.current_env();
+            let bindings = scope.bindings.iter();
+            let count = bindings.filter(|id| self.scopes.binding(**id).captured);
+            let count = count.count() as u32;
+            self.builder.emit(Op::NewEnv, &[env, parent, count]);
+            self.builder.release(mark);
+            self.envs.push((id, env));
+        }
+        for binding_id in &scope.bindings {
+            let binding = self.scopes.binding(*binding_id);
+            if !binding.captured && binding.kind != BindingKind::Param {
+                let reg = self.builder.alloc();
+                self.registers.insert(*binding_id, reg);
+                if scope.kind == ScopeKind::Switch && is_lexical(binding) {
+                    self.builder.emit(Op::LoadEmpty, &[reg]);
+                }
+            }
+        }
+    }
+
+    /// Opens the scope of a block, `for` or `switch`, if it has one.
+    fn in_scope(&mut self, span: Span, body: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        let Some(id) = self.scopes.scope_at(span) else {
+            return body(self);
+        };
+        let mark = self.builder.mark();
+        let envs = self.envs.len();
+        self.open_scope(id);
+        body(self)?;
+        self.envs.truncate(envs);
+        self.builder.release(mark);
+        Ok(())
+    }
+
+    /// Creates the functions declared directly in `stmts`, before any of them
+    /// runs. Only the last of several with one name counts.
+    fn hoist_functions(&mut self, stmts: impl IntoIterator<Item = &'a Stmt<'a>>) -> Result<()> {
+        let functions = stmts.into_iter().filter_map(|stmt| match stmt.kind {
+            StmtKind::Function(function) => {
+                Some((function.name.expect("declarations have a name"), function))
+            }
+            _ => None,
+        });
+        let functions: Vec<_> = functions.collect();
+        let last: HashMap<&str, usize> = functions
+            .iter()
+            .enumerate()
+            .map(|(i, (name, _))| (name.name, i))
+            .collect();
+        for (i, (name, function)) in functions.into_iter().enumerate() {
+            if last[name.name] == i {
+                let place = self.place(name);
+                self.initialize(place, |c, dst| c.closure(function, "", dst))?;
+            }
+        }
+        Ok(())
+    }
+
+    // Variables
+
+    fn place(&self, name: Ident<'a>) -> Place<'a> {
+        let global = Place {
+            name,
+            location: Location::Global,
+            kind: None,
+            state: State::Initialized,
+        };
+        let Some(id) = self.scopes.resolve(name.span) else {
+            return global;
+        };
+        let binding = self.scopes.binding(id);
+        let kind = Some(binding.kind);
+        if binding.scope == ScopeTree::SCRIPT {
+            return Place { kind, ..global };
+        }
+        let env = self.envs.iter().find(|(scope, _)| *scope == binding.scope);
+        let location = match (binding.captured, env) {
+            (false, _) => Location::Register(self.registers[&id]),
+            (true, Some((_, env))) => Location::Env {
+                env: *env,
+                slot: self.slots[&id],
+            },
+            (true, None) => Location::Outer {
+                hops: self.hops(binding.scope),
+                slot: self.slots[&id],
+            },
+        };
+        let state = if !is_lexical(binding) {
+            State::Initialized
+        } else if matches!(location, Location::Outer { .. })
+            || self.scopes.scope(binding.scope).kind == ScopeKind::Switch
+        {
+            State::Unknown
+        } else if self.initialized.contains(&id) {
+            State::Initialized
+        } else {
+            State::Uninitialized
+        };
+        Place {
+            name,
+            location,
+            kind,
+            state,
+        }
+    }
+
+    /// Counts the environments between the one this function was created in and
+    /// the one of `target`.
+    fn hops(&self, target: ScopeId) -> u32 {
+        let mut hops = 0;
+        let mut scope = self.scopes.scope(self.scope).parent;
+        while let Some(id) = scope
+            && id != target
+        {
+            let current = self.scopes.scope(id);
+            hops += u32::from(current.has_captures);
+            scope = current.parent;
+        }
+        hops
+    }
+
+    fn check_initialized(&mut self, place: Place<'a>, value: Reg) {
+        if place.state == State::Unknown {
+            let name = self.builder.name(place.name.name);
+            let source = place.name.span.start;
+            self.builder
+                .emit_at(source, Op::CheckInitialized, &[value, name]);
+        }
+    }
+
+    /// Emits a throw if `place` is certainly uninitialized. Returns whether it
+    /// is.
+    fn throw_uninitialized(&mut self, place: Place<'a>) -> bool {
+        let uninitialized = place.state == State::Uninitialized;
+        if uninitialized {
+            let name = self.builder.name(place.name.name);
+            let source = place.name.span.start;
+            self.builder
+                .emit_at(source, Op::ThrowUninitialized, &[name]);
+        }
+        uninitialized
+    }
+
+    /// Loads the variable into `dst`.
+    fn read(&mut self, place: Place<'a>, dst: Reg) {
+        if self.throw_uninitialized(place) {
+            return;
+        }
+        match place.location {
+            Location::Register(reg) => {
+                self.check_initialized(place, reg);
+                self.copy(dst, reg);
+                return;
+            }
+            Location::Env { env, slot } => self.builder.emit(Op::GetEnv, &[dst, env, slot]),
+            Location::Outer { hops, slot } => self.builder.emit(Op::GetOuter, &[dst, hops, slot]),
+            Location::Global => {
+                let name = self.builder.name(place.name.name);
+                let source = place.name.span.start;
+                self.builder.emit_at(source, Op::GetGlobal, &[dst, name]);
+                return;
+            }
+        }
+        self.check_initialized(place, dst);
+    }
+
+    /// Returns a register with the value of the variable, its own if possible.
+    fn read_any(&mut self, place: Place<'a>) -> Reg {
+        if let Location::Register(reg) = place.location
+            && place.state != State::Uninitialized
+        {
+            self.check_initialized(place, reg);
+            return reg;
+        }
+        let dst = self.builder.alloc();
+        self.read(place, dst);
+        dst
+    }
+
+    /// Assigns to a variable that is already declared.
+    fn write(&mut self, place: Place<'a>, value: Reg) {
+        if self.throw_uninitialized(place) {
+            return;
+        }
+        if place.state == State::Unknown {
+            let mark = self.builder.mark();
+            self.read_any(place);
+            self.builder.release(mark);
+        }
+        match place.kind {
+            // The runtime handles global constants, as another script may have
+            // declared them.
+            Some(BindingKind::Const) if place.location != Location::Global => {
+                self.throw_const_assign(place);
+            }
+            Some(BindingKind::FunctionName) => {
+                if self.strict {
+                    self.throw_const_assign(place);
+                }
+            }
+            _ => self.store(place, value),
+        }
+    }
+
+    fn throw_const_assign(&mut self, place: Place<'a>) {
+        let name = self.builder.name(place.name.name);
+        let source = place.name.span.start;
+        self.builder.emit_at(source, Op::ThrowConstAssign, &[name]);
+    }
+
+    fn store(&mut self, place: Place<'a>, value: Reg) {
+        match place.location {
+            Location::Register(reg) => self.copy(reg, value),
+            Location::Env { env, slot } => self.builder.emit(Op::SetEnv, &[env, slot, value]),
+            Location::Outer { hops, slot } => {
+                self.builder.emit(Op::SetOuter, &[hops, slot, value]);
+            }
+            Location::Global => {
+                let name = self.builder.name(place.name.name);
+                let source = place.name.span.start;
+                self.builder.emit_at(source, Op::SetGlobal, &[value, name]);
+            }
+        }
+    }
+
+    /// Gives a variable its first value, which `value` loads into a register.
+    fn initialize(
+        &mut self,
+        place: Place<'a>,
+        value: impl FnOnce(&mut Self, Reg) -> Result<()>,
+    ) -> Result<()> {
+        if let Location::Register(reg) = place.location
+            && place.state != State::Unknown
+        {
+            // Nothing can read the variable before this completes. With a check
+            // at run time that is not certain, as an intermediate value would
+            // pass for an initialized variable.
+            return value(self, reg);
+        }
+        let mark = self.builder.mark();
+        let temp = self.builder.alloc();
+        value(self, temp)?;
+        if place.location == Location::Global {
+            let name = self.builder.name(place.name.name);
+            let source = place.name.span.start;
+            self.builder.emit_at(source, Op::InitGlobal, &[temp, name]);
+        } else {
+            self.store(place, temp);
+        }
+        self.builder.release(mark);
+        Ok(())
+    }
+
+    fn copy(&mut self, dst: Reg, src: Reg) {
+        if dst != src {
+            self.builder.emit(Op::Move, &[dst, src]);
+        }
+    }
+
+    // Statements
+
+    fn stmts(&mut self, stmts: &'a [Stmt<'a>]) -> Result<()> {
+        stmts.iter().try_for_each(|stmt| self.stmt(stmt))
+    }
+
+    fn stmt(&mut self, stmt: &'a Stmt<'a>) -> Result<()> {
+        let mark = self.builder.mark();
+        let labels = std::mem::take(&mut self.pending_labels);
+        // These have the value `undefined` unless something in them has another.
+        // For the others the previous value stays.
+        if let Some(completion) = self.completion
+            && matches!(
+                stmt.kind,
+                StmtKind::If { .. }
+                    | StmtKind::While { .. }
+                    | StmtKind::DoWhile { .. }
+                    | StmtKind::For(_)
+                    | StmtKind::Switch { .. }
+            )
+        {
+            self.builder.emit(Op::LoadUndefined, &[completion]);
+        }
+        match &stmt.kind {
+            // Function declarations are hoisted.
+            StmtKind::Empty | StmtKind::Debugger | StmtKind::Function(_) => {}
+            StmtKind::Expr(expr) => match self.completion {
+                Some(completion) => self.expr(expr, completion)?,
+                None => self.effect(expr)?,
+            },
+            StmtKind::Var(decl) => self.var_decl(decl)?,
+            StmtKind::Block(body) => self.in_scope(stmt.span, |c| {
+                c.hoist_functions(*body)?;
+                c.stmts(body)
+            })?,
+            StmtKind::If {
+                test,
+                consequent,
+                alternate,
+            } => {
+                let end = self.builder.new_label();
+                let otherwise = self.builder.new_label();
+                self.jump_if(test, otherwise, false)?;
+                self.stmt(consequent)?;
+                if let Some(alternate) = alternate {
+                    self.builder.jump(Op::Jump, &[], end);
+                    self.builder.bind(otherwise);
+                    self.stmt(alternate)?;
+                } else {
+                    self.builder.bind(otherwise);
+                }
+                self.builder.bind(end);
+            }
+            StmtKind::While { test, body } => self.loop_(labels, |c, start, target| {
+                c.builder.bind(start);
+                c.jump_if(test, target.break_label, false)?;
+                c.loop_body(body, target)
+            })?,
+            StmtKind::DoWhile { body, test } => self.loop_(labels, |c, start, target| {
+                let end = target.break_label;
+                c.builder.bind(start);
+                c.loop_body(body, target)?;
+                c.jump_if(test, end, false)
+            })?,
+            StmtKind::For(for_) => {
+                self.in_scope(stmt.span, |c| c.for_(for_, stmt.span, labels))?;
+            }
+            StmtKind::Switch {
+                discriminant,
+                cases,
+            } => {
+                let value = self.builder.alloc();
+                self.expr(discriminant, value)?;
+                self.in_scope(stmt.span, |c| c.switch(value, cases, stmt.span, labels))?;
+            }
+            StmtKind::Return(None) => self.builder.emit(Op::ReturnUndefined, &[]),
+            StmtKind::Return(Some(value)) => {
+                let value = self.any(value)?;
+                self.builder.emit(Op::Return, &[value]);
+            }
+            StmtKind::Break(label) => {
+                let mut targets = self.jump_targets.iter().rev();
+                let target = match label {
+                    Some(label) => targets.find(|t| t.has_label(label)),
+                    None => targets.find(|t| t.unlabeled_break),
+                };
+                let target = target.expect("the parser checked the target").break_label;
+                self.builder.jump(Op::Jump, &[], target);
+            }
+            StmtKind::Continue(label) => {
+                let targets = self.jump_targets.iter().rev();
+                let mut loops = targets.filter_map(|t| Some((t, t.continue_label?)));
+                let target = match label {
+                    Some(label) => loops.find(|(t, _)| t.has_label(label)),
+                    None => loops.next(),
+                };
+                let (_, target) = target.expect("the parser checked the target");
+                self.builder.jump(Op::Jump, &[], target);
+            }
+            StmtKind::Labeled { labels, body } => self.labeled(labels, body)?,
+        }
+        self.builder.release(mark);
+        Ok(())
+    }
+
+    fn labeled(&mut self, labels: &'a [Ident<'a>], body: &'a Stmt<'a>) -> Result<()> {
+        let is_loop = matches!(
+            body.kind,
+            StmtKind::While { .. } | StmtKind::DoWhile { .. } | StmtKind::For(_)
+        );
+        if is_loop {
+            self.pending_labels = labels;
+            return self.stmt(body);
+        }
+        let end = self.builder.new_label();
+        self.jump_targets.push(JumpTarget {
+            labels,
+            break_label: end,
+            continue_label: None,
+            unlabeled_break: false,
+        });
+        self.stmt(body)?;
+        self.jump_targets.pop();
+        self.builder.bind(end);
+        Ok(())
+    }
+
+    fn var_decl(&mut self, decl: &VarDecl<'a>) -> Result<()> {
+        for Declarator { name, init } in decl.declarators {
+            if decl.kind == VarKind::Var {
+                if let Some(init) = init {
+                    self.assign(*name, init, true)?;
+                }
+                continue;
+            }
+            let place = self.place(*name);
+            self.initialize(place, |c, dst| match init {
+                Some(init) => c.named_expr(init, name.name, dst),
+                None => {
+                    c.builder.emit(Op::LoadUndefined, &[dst]);
+                    Ok(())
+                }
+            })?;
+            if let Some(id) = self.scopes.resolve(name.span) {
+                self.initialized.insert(id);
+            }
+        }
+        Ok(())
+    }
+
+    /// Compiles a loop. `body` binds the start label and compiles everything up
+    /// to the jump back.
+    fn loop_(
+        &mut self,
+        labels: &'a [Ident<'a>],
+        body: impl FnOnce(&mut Self, Label, JumpTarget<'a>) -> Result<()>,
+    ) -> Result<()> {
+        let start = self.builder.new_label();
+        let end = self.builder.new_label();
+        let target = JumpTarget {
+            labels,
+            break_label: end,
+            continue_label: Some(self.builder.new_label()),
+            unlabeled_break: true,
+        };
+        body(self, start, target)?;
+        self.builder.jump(Op::Loop, &[], start);
+        self.builder.bind(end);
+        Ok(())
+    }
+
+    /// Compiles the body of a loop, then binds its `continue` label.
+    fn loop_body(&mut self, body: &'a Stmt<'a>, target: JumpTarget<'a>) -> Result<()> {
+        let continue_label = target.continue_label.expect("loops have one");
+        self.jump_targets.push(target);
+        self.stmt(body)?;
+        self.jump_targets.pop();
+        self.builder.bind(continue_label);
+        Ok(())
+    }
+
+    fn for_(&mut self, for_: &'a For<'a>, span: Span, labels: &'a [Ident<'a>]) -> Result<()> {
+        // Each iteration gets a copy of the `let` variables, so that closures
+        // from different iterations do not share them.
+        let mut iteration_env = None;
+        match &for_.init {
+            None => {}
+            Some(ForInit::Expr(expr)) => self.effect(expr)?,
+            Some(ForInit::Var(decl)) => {
+                self.var_decl(decl)?;
+                let scope = self.scopes.scope_at(span);
+                let env = self.envs.last().filter(|(id, _)| Some(*id) == scope);
+                if decl.kind == VarKind::Let {
+                    iteration_env = env.map(|(_, env)| *env);
+                }
+            }
+        }
+        if let Some(env) = iteration_env {
+            self.builder.emit(Op::CopyEnv, &[env, env]);
+        }
+        self.loop_(labels, |c, start, target| {
+            c.builder.bind(start);
+            if let Some(test) = &for_.test {
+                c.jump_if(test, target.break_label, false)?;
+            }
+            c.loop_body(&for_.body, target)?;
+            if let Some(env) = iteration_env {
+                c.builder.emit(Op::CopyEnv, &[env, env]);
+            }
+            if let Some(update) = &for_.update {
+                c.effect(update)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn switch(
+        &mut self,
+        value: Reg,
+        cases: &'a [SwitchCase<'a>],
+        span: Span,
+        labels: &'a [Ident<'a>],
+    ) -> Result<()> {
+        if self.scopes.scope_at(span).is_some() {
+            self.hoist_functions(cases.iter().flat_map(|case| case.body))?;
+        }
+        let end = self.builder.new_label();
+        let mut starts = Vec::with_capacity(cases.len());
+        let mut default = end;
+        for case in cases {
+            let start = self.builder.new_label();
+            starts.push(start);
+            let Some(test) = &case.test else {
+                default = start;
+                continue;
+            };
+            let mark = self.builder.mark();
+            let test_value = self.any(test)?;
+            let matches = self.builder.alloc();
+            let operands = [matches, value, test_value];
+            self.builder.emit(Op::StrictEq, &operands);
+            self.builder.jump(Op::JumpIfTrue, &[matches], start);
+            self.builder.release(mark);
+        }
+        self.builder.jump(Op::Jump, &[], default);
+
+        self.jump_targets.push(JumpTarget {
+            labels,
+            break_label: end,
+            continue_label: None,
+            unlabeled_break: true,
+        });
+        for (case, start) in cases.iter().zip(starts) {
+            self.builder.bind(start);
+            self.stmts(case.body)?;
+        }
+        self.jump_targets.pop();
+        self.builder.bind(end);
+        Ok(())
+    }
+
+    // Expressions
+
+    /// Evaluates `expr` into `dst`.
+    ///
+    /// If `dst` belongs to a variable that `expr` can see, use this only when
+    /// [`writes_only_result`] holds.
+    fn expr(&mut self, expr: &Expr<'a>, dst: Reg) -> Result<()> {
+        self.named_expr(expr, "", dst)
+    }
+
+    /// Like [`Self::expr`], and names an anonymous function `name`.
+    fn named_expr(&mut self, expr: &Expr<'a>, name: &str, dst: Reg) -> Result<()> {
+        let mark = self.builder.mark();
+        match expr.kind {
+            ExprKind::Null => self.builder.emit(Op::LoadNull, &[dst]),
+            ExprKind::Bool(true) => self.builder.emit(Op::LoadTrue, &[dst]),
+            ExprKind::Bool(false) => self.builder.emit(Op::LoadFalse, &[dst]),
+            ExprKind::Number(value) => self.number(value, dst),
+            ExprKind::String(value) => {
+                let value = self.builder.string(value);
+                self.builder.emit(Op::LoadConst, &[dst, value]);
+            }
+            ExprKind::Ident(name) => {
+                let span = expr.span;
+                let place = self.place(Ident { name, span });
+                self.read(place, dst);
+            }
+            ExprKind::Paren(inner) => self.named_expr(inner, name, dst)?,
+            ExprKind::Unary { op, operand } => self.unary(op, operand, expr.span, dst)?,
+            ExprKind::Update { op, prefix, target } => {
+                self.update(op, target, Some((dst, prefix)));
+            }
+            ExprKind::Assign { op, target, value } => {
+                let value = match op {
+                    // `(f) = function () {}` does not name the function.
+                    None => {
+                        let bare = target.span.start == expr.span.start;
+                        self.assign(target, value, bare)?
+                    }
+                    Some(op) => self.compound_assign(op, target, value, expr.span)?,
+                };
+                self.copy(dst, value);
+            }
+            ExprKind::Binary { .. } | ExprKind::Logical { .. } | ExprKind::Call { .. } => {
+                self.chain(expr, dst)?;
+            }
+            ExprKind::Conditional {
+                test,
+                consequent,
+                alternate,
+            } => {
+                let otherwise = self.builder.new_label();
+                let end = self.builder.new_label();
+                self.jump_if(test, otherwise, false)?;
+                self.expr(consequent, dst)?;
+                self.builder.jump(Op::Jump, &[], end);
+                self.builder.bind(otherwise);
+                self.expr(alternate, dst)?;
+                self.builder.bind(end);
+            }
+            ExprKind::Sequence(exprs) => {
+                let (last, rest) = exprs.split_last().expect("sequences are not empty");
+                rest.iter().try_for_each(|expr| self.effect(expr))?;
+                self.expr(last, dst)?;
+            }
+            ExprKind::Function(function) => self.closure(function, name, dst)?,
+        }
+        self.builder.release(mark);
+        Ok(())
+    }
+
+    /// Evaluates `expr` and returns a register with the result. That is the
+    /// variable's own register for a variable, otherwise a temporary one.
+    fn any(&mut self, expr: &Expr<'a>) -> Result<Reg> {
+        match expr.kind {
+            ExprKind::Paren(inner) => self.any(inner),
+            ExprKind::Ident(name) => {
+                let span = expr.span;
+                let place = self.place(Ident { name, span });
+                Ok(self.read_any(place))
+            }
+            _ => {
+                let dst = self.builder.alloc();
+                self.expr(expr, dst)?;
+                Ok(dst)
+            }
+        }
+    }
+
+    /// Evaluates `expr` without using the result.
+    fn effect(&mut self, expr: &Expr<'a>) -> Result<()> {
+        let mark = self.builder.mark();
+        match expr.kind {
+            ExprKind::Paren(inner) => self.effect(inner)?,
+            ExprKind::Update { op, target, .. } => self.update(op, target, None),
+            ExprKind::Assign {
+                op: None,
+                target,
+                value,
+            } => {
+                let bare = target.span.start == expr.span.start;
+                self.assign(target, value, bare)?;
+            }
+            ExprKind::Assign {
+                op: Some(op),
+                target,
+                value,
+            } => {
+                self.compound_assign(op, target, value, expr.span)?;
+            }
+            ExprKind::Sequence(exprs) => exprs.iter().try_for_each(|expr| self.effect(expr))?,
+            _ => {
+                self.any(expr)?;
+            }
+        }
+        self.builder.release(mark);
+        Ok(())
+    }
+
+    fn number(&mut self, value: f64, dst: Reg) {
+        let int = value as i32;
+        if f64::from(int).to_bits() == value.to_bits() {
+            self.builder.emit(Op::LoadInt, &[dst, int as u32]);
+        } else {
+            let value = self.builder.number(value);
+            self.builder.emit(Op::LoadConst, &[dst, value]);
+        }
+    }
+
+    fn unary(&mut self, op: UnaryOp, operand: &Expr<'a>, span: Span, dst: Reg) -> Result<()> {
+        let op = match op {
+            UnaryOp::Minus => {
+                if let ExprKind::Number(value) = operand.kind {
+                    self.number(-value, dst);
+                    return Ok(());
+                }
+                Op::Negate
+            }
+            UnaryOp::Plus => Op::ToNumber,
+            UnaryOp::BitNot => Op::BitNot,
+            UnaryOp::Not => {
+                let operand = self.any(operand)?;
+                self.builder.emit(Op::Not, &[dst, operand]);
+                return Ok(());
+            }
+            UnaryOp::Typeof => {
+                let operand = self.typeof_operand(operand)?;
+                self.builder.emit(Op::Typeof, &[dst, operand]);
+                return Ok(());
+            }
+            UnaryOp::Void => {
+                self.effect(operand)?;
+                self.builder.emit(Op::LoadUndefined, &[dst]);
+                return Ok(());
+            }
+            UnaryOp::Delete => return self.delete(operand, dst),
+        };
+        let operand = self.any(operand)?;
+        self.builder.emit_at(span.start, op, &[dst, operand]);
+        Ok(())
+    }
+
+    fn typeof_operand(&mut self, operand: &Expr<'a>) -> Result<Reg> {
+        let inner = operand.without_parens();
+        if let ExprKind::Ident(name) = inner.kind {
+            let span = inner.span;
+            let place = self.place(Ident { name, span });
+            if place.location == Location::Global {
+                let value = self.builder.alloc();
+                let name = self.builder.name(name);
+                let operands = [value, name];
+                self.builder
+                    .emit_at(span.start, Op::GetGlobalForTypeof, &operands);
+                return Ok(value);
+            }
+        }
+        self.any(operand)
+    }
+
+    fn delete(&mut self, operand: &Expr<'a>, dst: Reg) -> Result<()> {
+        let inner = operand.without_parens();
+        let ExprKind::Ident(name) = inner.kind else {
+            self.effect(operand)?;
+            self.builder.emit(Op::LoadTrue, &[dst]);
+            return Ok(());
+        };
+        if self.scopes.resolve(inner.span).is_some() {
+            // Declared variables cannot be deleted.
+            self.builder.emit(Op::LoadFalse, &[dst]);
+        } else {
+            let name = self.builder.name(name);
+            self.builder.emit(Op::DeleteGlobal, &[dst, name]);
+        }
+        Ok(())
+    }
+
+    /// Compiles `++` and `--`. `result` is where the value of the expression
+    /// goes, if it is used, and whether that is the new value.
+    fn update(&mut self, op: UpdateOp, target: Ident<'a>, result: Option<(Reg, bool)>) {
+        let op = match op {
+            UpdateOp::Increment => Op::Increment,
+            UpdateOp::Decrement => Op::Decrement,
+        };
+        let source = target.span.start;
+        let place = self.place(target);
+        let old = self.read_any(place);
+        let new = match place.plain_register() {
+            Some(reg) => reg,
+            None => self.builder.alloc(),
+        };
+        match result {
+            Some((dst, false)) => {
+                self.builder.emit_at(source, Op::ToNumeric, &[dst, old]);
+                self.builder.emit_at(source, op, &[new, dst]);
+            }
+            _ => self.builder.emit_at(source, op, &[new, old]),
+        }
+        if place.plain_register().is_none() {
+            self.write(place, new);
+        }
+        if let Some((dst, true)) = result {
+            self.copy(dst, new);
+        }
+    }
+
+    /// Compiles `target = value` and returns a register with the value.
+    fn assign(&mut self, target: Ident<'a>, value: &Expr<'a>, name_function: bool) -> Result<Reg> {
+        let name = if name_function { target.name } else { "" };
+        let place = self.place(target);
+        if let Some(reg) = place.plain_register()
+            && writes_only_result(value)
+        {
+            self.named_expr(value, name, reg)?;
+            return Ok(reg);
+        }
+        let value = match value.without_parens().kind {
+            ExprKind::Function(_) => {
+                let temp = self.builder.alloc();
+                self.named_expr(value, name, temp)?;
+                temp
+            }
+            _ => self.any(value)?,
+        };
+        self.write(place, value);
+        Ok(value)
+    }
+
+    /// Compiles `target op= value` and returns a register with the result.
+    fn compound_assign(
+        &mut self,
+        op: BinaryOp,
+        target: Ident<'a>,
+        value: &Expr<'a>,
+        span: Span,
+    ) -> Result<Reg> {
+        let place = self.place(target);
+        let mark = self.builder.mark();
+        let old = self.read_any(place);
+        let old = self.protect(old, mark, std::slice::from_ref(value));
+        let value = self.any(value)?;
+        let result = match place.plain_register() {
+            Some(reg) => reg,
+            None => self.builder.alloc(),
+        };
+        self.builder
+            .emit_at(span.start, binary_op(op), &[result, old, value]);
+        if place.plain_register().is_none() {
+            self.write(place, result);
+        }
+        Ok(result)
+    }
+
+    /// Compiles operators and calls that nest to the left, such as `a + b + c`
+    /// and `f(a)(b)`. Chains can be too long for recursion.
+    fn chain(&mut self, expr: &Expr<'a>, dst: Reg) -> Result<()> {
+        let mut links = Vec::new();
+        let mut innermost = *expr;
+        while let Some((link, left)) = Link::split(&innermost) {
+            links.push(link);
+            innermost = *left;
+        }
+        links.reverse();
+
+        let mark = self.builder.mark();
+        let last = links.len() - 1;
+        // Holds the results in between.
+        let temp = if last > 0 { self.builder.alloc() } else { dst };
+        let mut left = self.any(&innermost)?;
+        left = self.protect(left, mark, links[0].operands());
+        for (i, link) in links.iter().enumerate() {
+            let result = if i == last { dst } else { temp };
+            let mark = self.builder.mark();
+            let source = link.span.start;
+            match link.kind {
+                LinkKind::Binary(op, right) => {
+                    let right = self.any(right)?;
+                    self.builder
+                        .emit_at(source, binary_op(op), &[result, left, right]);
+                }
+                LinkKind::Logical(op, right) => {
+                    self.copy(result, left);
+                    let end = self.builder.new_label();
+                    let jump = match op {
+                        LogicalOp::And => Op::JumpIfFalse,
+                        LogicalOp::Or => Op::JumpIfTrue,
+                    };
+                    self.builder.jump(jump, &[result], end);
+                    self.expr(right, result)?;
+                    self.builder.bind(end);
+                }
+                LinkKind::Call(args) => {
+                    // Registers come in order, so the arguments are consecutive.
+                    let first = self.builder.mark();
+                    for arg in args {
+                        let reg = self.builder.alloc();
+                        self.expr(arg, reg)?;
+                    }
+                    let first = if args.is_empty() { 0 } else { first };
+                    let operands = [result, left, first, args.len() as u32];
+                    self.builder.emit_at(source, Op::Call, &operands);
+                }
+            }
+            self.builder.release(mark);
+            left = result;
+        }
+        self.builder.release(mark);
+        Ok(())
+    }
+
+    /// Returns a copy of `reg` if it is a variable that evaluating `later` could
+    /// assign, otherwise `reg` itself. Registers from `mark` on are temporaries.
+    fn protect(&mut self, reg: Reg, mark: Reg, later: &[Expr<'a>]) -> Reg {
+        if reg >= mark || !later.iter().any(|expr| self.assigns(expr, reg)) {
+            return reg;
+        }
+        let copy = self.builder.alloc();
+        self.builder.emit(Op::Move, &[copy, reg]);
+        copy
+    }
+
+    /// Whether evaluating `expr` can assign the variable in register `reg`.
+    /// Nested functions cannot, as that would make it a captured variable.
+    fn assigns(&self, expr: &Expr<'a>, reg: Reg) -> bool {
+        let is_reg = |target: Ident<'a>| self.place(target).location == Location::Register(reg);
+        let mut expr = expr;
+        loop {
+            expr = match expr.kind {
+                ExprKind::Null
+                | ExprKind::Bool(_)
+                | ExprKind::Number(_)
+                | ExprKind::String(_)
+                | ExprKind::Ident(_)
+                | ExprKind::Function(_) => return false,
+                ExprKind::Update { target, .. } => return is_reg(target),
+                ExprKind::Paren(inner) => inner,
+                ExprKind::Unary { operand, .. } => operand,
+                ExprKind::Assign { target, value, .. } => {
+                    if is_reg(target) {
+                        return true;
+                    }
+                    value
+                }
+                ExprKind::Binary { left, right, .. } | ExprKind::Logical { left, right, .. } => {
+                    if self.assigns(right, reg) {
+                        return true;
+                    }
+                    left
+                }
+                ExprKind::Call { callee, args } => {
+                    if args.iter().any(|arg| self.assigns(arg, reg)) {
+                        return true;
+                    }
+                    callee
+                }
+                ExprKind::Conditional {
+                    test,
+                    consequent,
+                    alternate,
+                } => {
+                    if self.assigns(test, reg) || self.assigns(consequent, reg) {
+                        return true;
+                    }
+                    alternate
+                }
+                ExprKind::Sequence(exprs) => {
+                    return exprs.iter().any(|expr| self.assigns(expr, reg));
+                }
+            };
+        }
+    }
+
+    /// Jumps to `label` if `test` converts to `when`, otherwise continues.
+    fn jump_if(&mut self, test: &Expr<'a>, label: Label, when: bool) -> Result<()> {
+        let test = test.without_parens();
+        match test.kind {
+            ExprKind::Bool(value) => {
+                if value == when {
+                    self.builder.jump(Op::Jump, &[], label);
+                }
+            }
+            ExprKind::Unary {
+                op: UnaryOp::Not,
+                operand,
+            } => self.jump_if(operand, label, !when)?,
+            ExprKind::Logical { op, .. } => {
+                let mut operands = Vec::new();
+                let mut rest = test;
+                while let ExprKind::Logical { op: o, left, right } = rest.kind
+                    && o == op
+                {
+                    operands.push(right);
+                    rest = left;
+                }
+                operands.push(rest);
+                // The value of an operand that decides the result by itself.
+                let decisive = op == LogicalOp::Or;
+                let last = operands.remove(0);
+                let skip = self.builder.new_label();
+                let target = if when == decisive { label } else { skip };
+                for operand in operands.into_iter().rev() {
+                    self.jump_if(operand, target, decisive)?;
+                }
+                self.jump_if(last, label, when)?;
+                self.builder.bind(skip);
+            }
+            _ => {
+                let mark = self.builder.mark();
+                let value = self.any(test)?;
+                let op = if when {
+                    Op::JumpIfTrue
+                } else {
+                    Op::JumpIfFalse
+                };
+                self.builder.jump(op, &[value], label);
+                self.builder.release(mark);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl JumpTarget<'_> {
+    fn has_label(&self, label: &Ident<'_>) -> bool {
+        self.labels.iter().any(|l| l.name == label.name)
+    }
+}
+
+/// One operator or call of a chain, without its left operand.
+struct Link<'a> {
+    kind: LinkKind<'a>,
+    span: Span,
+}
+
+enum LinkKind<'a> {
+    Binary(BinaryOp, &'a Expr<'a>),
+    Logical(LogicalOp, &'a Expr<'a>),
+    Call(&'a [Expr<'a>]),
+}
+
+impl<'a> Link<'a> {
+    fn split(expr: &Expr<'a>) -> Option<(Self, &'a Expr<'a>)> {
+        let (kind, left) = match expr.kind {
+            ExprKind::Binary { op, left, right } => (LinkKind::Binary(op, right), left),
+            ExprKind::Logical { op, left, right } => (LinkKind::Logical(op, right), left),
+            ExprKind::Call { callee, args } => (LinkKind::Call(args), callee),
+            _ => return None,
+        };
+        let span = expr.span;
+        Some((Self { kind, span }, left))
+    }
+
+    fn operands(&self) -> &'a [Expr<'a>] {
+        match self.kind {
+            LinkKind::Binary(_, right) | LinkKind::Logical(_, right) => std::slice::from_ref(right),
+            LinkKind::Call(args) => args,
+        }
+    }
+}
+
+fn compile_function<'a>(
+    function: &Function<'a>,
+    name: &str,
+    scopes: &ScopeTree<'a>,
+    slots: &HashMap<BindingId, u32>,
+) -> Result<CodeBlock> {
+    let scope = scopes.scope_at(function.span);
+    let scope = scope.expect("every function has a scope");
+    let mut c = Compiler::new(scopes, slots, scope, function.strict);
+
+    // Of several parameters with one name, the last one counts.
+    let params: Vec<_> = function
+        .params
+        .iter()
+        .map(|param| {
+            let reg = c.builder.alloc();
+            let id = scopes.resolve(param.span);
+            (id.expect("parameters are declared"), reg)
+        })
+        .collect();
+    c.registers.extend(params.iter().copied());
+    c.open_scope(scope);
+    for id in &scopes.scope(scope).bindings {
+        c.enter_binding(*id, function)?;
+    }
+    match &function.body {
+        FunctionBody::Block(body) => {
+            c.hoist_functions(*body)?;
+            c.stmts(body)?;
+            c.builder.emit(Op::ReturnUndefined, &[]);
+        }
+        FunctionBody::Expr(expr) => {
+            let value = c.any(expr)?;
+            c.builder.emit(Op::Return, &[value]);
+        }
+    }
+    let name = function.name.map_or(name, |name| name.name).to_owned();
+    let kind = CodeKind::Function(function.kind);
+    c.finish(kind, name, params.len() as u32, function.span)
+}
+
+impl<'a> Compiler<'a, '_> {
+    /// Gives a variable of the function scope the value it has on entry.
+    fn enter_binding(&mut self, id: BindingId, function: &Function<'a>) -> Result<()> {
+        let binding = self.scopes.binding(id);
+        let env = self.envs.last().map(|(_, env)| *env);
+        // Where to load the value, and the slot to move it to if captured.
+        let mark = self.builder.mark();
+        let (reg, slot) = match (binding.captured, env) {
+            (true, Some(env)) => {
+                let reg = match binding.kind {
+                    BindingKind::Param => self.registers[&id],
+                    _ => self.builder.alloc(),
+                };
+                (reg, Some((env, self.slots[&id])))
+            }
+            _ => (self.registers[&id], None),
+        };
+        match binding.kind {
+            BindingKind::Param => {}
+            // Registers start out as `undefined`, slots do not.
+            BindingKind::Var => {
+                if slot.is_some() {
+                    self.builder.emit(Op::LoadUndefined, &[reg]);
+                }
+            }
+            BindingKind::FunctionName => self.builder.emit(Op::LoadCallee, &[reg]),
+            BindingKind::Arguments => {
+                return Err(CompileError {
+                    kind: CompileErrorKind::Unsupported("arguments"),
+                    span: function.span,
+                });
+            }
+            // Set when hoisted, or when the declaration runs.
+            BindingKind::Function | BindingKind::Let | BindingKind::Const => {
+                self.builder.release(mark);
+                return Ok(());
+            }
+        }
+        if let Some((env, slot)) = slot {
+            self.builder.emit(Op::SetEnv, &[env, slot, reg]);
+        }
+        self.builder.release(mark);
+        Ok(())
+    }
+}
+
+fn is_lexical(binding: &Binding<'_>) -> bool {
+    matches!(binding.kind, BindingKind::Let | BindingKind::Const)
+}
+
+/// Whether [`Compiler::expr`] writes to the destination only once it is done
+/// with every variable that `expr` reads.
+fn writes_only_result(expr: &Expr<'_>) -> bool {
+    match expr.kind {
+        ExprKind::Paren(inner) => writes_only_result(inner),
+        ExprKind::Conditional {
+            consequent,
+            alternate,
+            ..
+        } => writes_only_result(consequent) && writes_only_result(alternate),
+        ExprKind::Sequence(exprs) => exprs.last().is_some_and(writes_only_result),
+        // These store an intermediate value first.
+        ExprKind::Logical { .. } | ExprKind::Update { .. } => false,
+        _ => true,
+    }
+}
+
+fn binary_op(op: BinaryOp) -> Op {
+    match op {
+        BinaryOp::Add => Op::Add,
+        BinaryOp::Sub => Op::Sub,
+        BinaryOp::Mul => Op::Mul,
+        BinaryOp::Div => Op::Div,
+        BinaryOp::Rem => Op::Rem,
+        BinaryOp::Exp => Op::Exp,
+        BinaryOp::Shl => Op::Shl,
+        BinaryOp::Shr => Op::Shr,
+        BinaryOp::UShr => Op::UShr,
+        BinaryOp::BitAnd => Op::BitAnd,
+        BinaryOp::BitOr => Op::BitOr,
+        BinaryOp::BitXor => Op::BitXor,
+        BinaryOp::Eq => Op::Eq,
+        BinaryOp::NotEq => Op::NotEq,
+        BinaryOp::StrictEq => Op::StrictEq,
+        BinaryOp::StrictNotEq => Op::StrictNotEq,
+        BinaryOp::Lt => Op::Lt,
+        BinaryOp::LtEq => Op::LtEq,
+        BinaryOp::Gt => Op::Gt,
+        BinaryOp::GtEq => Op::GtEq,
+        BinaryOp::In => Op::In,
+        BinaryOp::Instanceof => Op::Instanceof,
+    }
+}

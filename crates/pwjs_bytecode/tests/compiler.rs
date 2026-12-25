@@ -1,0 +1,435 @@
+use pwjs_bytecode::{
+    CodeBlock, CodeKind, CompileErrorKind, Constant, GlobalKind, Op, Operand, compile_script,
+};
+use pwjs_syntax::scope::analyze_scopes;
+use pwjs_syntax::{Arena, parse_script};
+
+fn try_compile(source: &str) -> Result<CodeBlock, CompileErrorKind> {
+    let arena = Arena::new();
+    let program = parse_script(&arena, source).unwrap_or_else(|e| panic!("{source}: {e}"));
+    let scopes = analyze_scopes(&program).unwrap_or_else(|e| panic!("{source}: {e}"));
+    compile_script(&program, &scopes).map_err(|err| err.kind)
+}
+
+#[track_caller]
+fn compile(source: &str) -> CodeBlock {
+    let code = try_compile(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+    verify(&code);
+    code
+}
+
+/// Checks everything about the code that does not depend on the source.
+fn verify(code: &CodeBlock) {
+    let instructions: Vec<_> = code.instructions().collect();
+    let starts: Vec<_> = instructions.iter().map(|i| i.offset).collect();
+    let end = instructions.last().map(|i| i.end);
+    assert_eq!(end, Some(code.code.len() as u32), "undecodable:\n{code}");
+    let last = instructions.last().unwrap().op;
+    assert!(matches!(last, Op::Return | Op::ReturnUndefined), "{code}");
+
+    let mut ics = 0;
+    for instruction in &instructions {
+        for (kind, value) in instruction.operands() {
+            let ok = match kind {
+                Operand::Dst | Operand::Src => value < code.registers,
+                Operand::Const => (value as usize) < code.constants.len(),
+                Operand::Function => (value as usize) < code.functions.len(),
+                Operand::Target => {
+                    let backward = value <= instruction.offset;
+                    starts.binary_search(&value).is_ok() && backward == (instruction.op == Op::Loop)
+                }
+                Operand::Ic => {
+                    ics += 1;
+                    value == ics - 1
+                }
+                Operand::Slot | Operand::Hops | Operand::Int | Operand::Count => true,
+            };
+            assert!(ok, "{kind:?} {value} in {instruction:?}:\n{code}");
+        }
+        if instruction.op == Op::Call {
+            let [_, _, first] = instruction.narrow.map(u32::from);
+            assert!(first + instruction.words[0] <= code.registers, "{code}");
+        }
+    }
+    assert_eq!(ics, code.ics);
+    assert!(code.positions.is_sorted_by(|a, b| a.0 < b.0));
+    for (offset, _) in &code.positions {
+        assert!(starts.binary_search(offset).is_ok());
+    }
+    code.functions.iter().for_each(verify);
+}
+
+/// Checks the disassembly of the first function in `source`, without the header.
+#[track_caller]
+fn assert_function(source: &str, expected: &[&str]) {
+    let code = compile(source);
+    let listing = code.functions[0].to_string();
+    let own = listing.split("\n\n").next().unwrap();
+    let lines: Vec<_> = own.lines().skip(1).map(without_offset).collect();
+    assert_eq!(lines, expected, "{source}\n{listing}");
+}
+
+fn without_offset(line: &str) -> &str {
+    line.trim_start()
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .trim_start()
+}
+
+fn count(code: &CodeBlock, op: Op) -> usize {
+    code.instructions().filter(|i| i.op == op).count()
+}
+
+#[test]
+fn fib() {
+    let code = compile("function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); } fib(30)");
+    let expected = "\
+script (params 0, registers 3, ics 2)
+        global function fib
+     0  LoadOuterEnv r2
+     1  NewClosure r1, r2, #0
+     3  InitGlobal r1, \"fib\"
+     5  GetGlobal r1, \"fib\", ic0
+     8  LoadInt r2, 30
+    10  Call r0, r1, r2, 1, ic1
+    13  Return r0
+
+function #0 fib (params 1, registers 8, ics 8)
+     0  LoadInt r3, 2
+     2  Lt r2, r0, r3, ic0
+     4  JumpIfFalse r2, -> 9
+     6  Move r1, r0
+     7  Jump -> 31
+     9  GetGlobal r3, \"fib\", ic1
+    12  LoadInt r5, 1
+    14  Sub r4, r0, r5, ic2
+    16  Call r2, r3, r4, 1, ic3
+    19  GetGlobal r5, \"fib\", ic4
+    22  LoadInt r7, 2
+    24  Sub r6, r0, r7, ic5
+    26  Call r4, r5, r6, 1, ic6
+    29  Add r1, r2, r4, ic7
+    31  Return r1
+    32  ReturnUndefined
+";
+    assert_eq!(code.to_string(), expected);
+}
+
+#[test]
+fn variables_are_used_in_place() {
+    assert_function(
+        "(a, b) => a + b * a",
+        &["Mul r3, r1, r0, ic0", "Add r2, r0, r3, ic1", "Return r2"],
+    );
+    assert_function(
+        "(a, b) => { a = b + 1 }",
+        &["LoadInt r2, 1", "Add r0, r1, r2, ic0", "ReturnUndefined"],
+    );
+    assert_function(
+        "(a) => { a++; ++a }",
+        &[
+            "Increment r0, r0, ic0",
+            "Increment r0, r0, ic1",
+            "ReturnUndefined",
+        ],
+    );
+    assert_function("(a) => { let b = a }", &["Move r1, r0", "ReturnUndefined"]);
+}
+
+#[test]
+fn operands_that_change_later_are_copied() {
+    assert_function(
+        "(a) => a + (a = 1)",
+        &[
+            "Move r2, r0",
+            "LoadInt r0, 1",
+            "Move r3, r0",
+            "Add r1, r2, r3, ic0",
+            "Return r1",
+        ],
+    );
+    let moves = |source| count(&compile(source).functions[0], Op::Move);
+    assert_eq!(moves("(a, b) => { a + b }"), 0);
+    assert_eq!(moves("(a, b) => { a + f(b = 1) }"), 1);
+    // The callee, the assignment and the argument.
+    assert_eq!(moves("(a, b) => { a(a = b) }"), 3);
+}
+
+#[test]
+fn short_circuits_do_not_clobber_the_target() {
+    // `a` must keep its value until `b && a` is complete.
+    assert_function(
+        "(a, b) => { a = b && a }",
+        &[
+            "Move r2, r1",
+            "JumpIfFalse r2, -> 4",
+            "Move r2, r0",
+            "Move r0, r2",
+            "ReturnUndefined",
+        ],
+    );
+}
+
+#[test]
+fn numbers_and_constants() {
+    assert_function(
+        "() => { return -1, -0, 1.5, 1.5, 4294967296, 'a', 'a' }",
+        &[
+            "LoadInt r1, -1",
+            "LoadConst r1, -0.0",
+            "LoadConst r1, 1.5",
+            "LoadConst r1, 1.5",
+            "LoadConst r1, 4294967296.0",
+            "LoadConst r1, \"a\"",
+            "LoadConst r0, \"a\"",
+            "Return r0",
+            "ReturnUndefined",
+        ],
+    );
+    let code = compile("0; -0; 1.5; 1.5; 'a'; 'a'; a");
+    let numbers = [-0.0, 1.5].map(Constant::Number);
+    let expected = numbers.into_iter().chain([Constant::String([97].into())]);
+    assert_eq!(code.constants, expected.collect::<Vec<_>>());
+}
+
+#[test]
+fn conditions_jump_directly() {
+    assert_function(
+        "(a, b, c) => { if (!(a && b) || c) return }",
+        &[
+            "JumpIfFalse r0, -> 6",
+            "JumpIfFalse r1, -> 6",
+            "JumpIfFalse r2, -> 7",
+            "ReturnUndefined",
+            "ReturnUndefined",
+        ],
+    );
+    assert_function(
+        "() => { while (true) ; }",
+        &["Loop -> 0", "ReturnUndefined"],
+    );
+}
+
+#[test]
+fn loops() {
+    assert_function(
+        "(n) => { for (let i = 0; i < n; i++) { if (i) continue; break } }",
+        &[
+            "LoadInt r1, 0",
+            "Lt r2, r1, r0, ic0",
+            "JumpIfFalse r2, -> 16",
+            "JumpIfFalse r1, -> 10",
+            "Jump -> 12",
+            "Jump -> 16",
+            "Increment r1, r1, ic1",
+            "Loop -> 2",
+            "ReturnUndefined",
+        ],
+    );
+}
+
+#[test]
+fn closures_use_environments() {
+    assert_function(
+        "function f(a) { let b = 1; return () => a + b }",
+        &[
+            "LoadOuterEnv r2",
+            "NewEnv r1, r2, 2",
+            "SetEnv r1, slot 0, r0",
+            "LoadInt r2, 1",
+            "SetEnv r1, slot 1, r2",
+            "NewClosure r2, r1, #0",
+            "Return r2",
+            "ReturnUndefined",
+        ],
+    );
+    let code = compile("a => { { let b; () => () => a + b } }");
+    let inner = &code.functions[0].functions[0].functions[0];
+    let hops: Vec<_> = inner
+        .instructions()
+        .filter(|i| i.op == Op::GetOuter)
+        .map(|i| (i.narrow[1], i.narrow[2]))
+        .collect();
+    // The function in between has no environment and does not count.
+    assert_eq!(hops, [(1, 0), (0, 0)]);
+}
+
+#[test]
+fn loops_copy_captured_variables() {
+    let copies = |source| count(&compile(source), Op::CopyEnv);
+    assert_eq!(copies("for (let i = 0; i < 3; i++) () => i"), 2);
+    assert_eq!(copies("for (let i = 0; i < 3; i++) i"), 0);
+    assert_eq!(copies("for (const i = 0; i < 3;) () => i"), 0);
+    // This captures a variable of the body, not of the loop.
+    assert_eq!(copies("for (let i = 0; i < 3; i++) { let j; () => j }"), 0);
+}
+
+#[test]
+fn uninitialized_variables() {
+    let ops = |source| {
+        let code = compile(source);
+        let checks = count(&code, Op::CheckInitialized);
+        (checks, count(&code, Op::ThrowUninitialized))
+    };
+    assert_eq!(ops("{ let a = 1; a }"), (0, 0));
+    assert_eq!(ops("{ a; let a }"), (0, 1));
+    assert_eq!(ops("{ let a = a }"), (0, 1));
+    assert_eq!(ops("switch (1) { case 0: let a; case 1: a }"), (1, 0));
+    // Closures can run at any time.
+    let code = compile("{ let a; () => a; var b }");
+    assert_eq!(count(&code.functions[0], Op::CheckInitialized), 1);
+    let code = compile("(function () { var a; return () => a })");
+    assert_eq!(
+        count(&code.functions[0].functions[0], Op::CheckInitialized),
+        0
+    );
+}
+
+#[test]
+fn constant_assignment() {
+    let throws = |source| count(&compile(source), Op::ThrowConstAssign);
+    assert_eq!(throws("{ const a = 1; a = 2; a++; a += 1 }"), 3);
+    // Left to the runtime.
+    assert_eq!(throws("const a = 1; a = 2"), 0);
+    let name = |source| count(&compile(source).functions[0], Op::ThrowConstAssign);
+    assert_eq!(name("(function f() { f = 1 })"), 0);
+    assert_eq!(name("(function f() { 'use strict'; f = 1 })"), 1);
+}
+
+#[test]
+fn globals() {
+    let code = compile("var a; let b; const c = 1; function d() {} { let e }");
+    let globals: Vec<_> = code
+        .globals
+        .iter()
+        .map(|g| (g.name.as_str(), g.kind))
+        .collect();
+    assert_eq!(
+        globals,
+        [
+            ("b", GlobalKind::Let),
+            ("c", GlobalKind::Const),
+            ("d", GlobalKind::Function),
+            ("a", GlobalKind::Var),
+        ]
+    );
+    assert_eq!(count(&compile("typeof a"), Op::GetGlobalForTypeof), 1);
+    assert_eq!(count(&compile("delete a"), Op::DeleteGlobal), 1);
+    assert_eq!(count(&compile("var a; delete a"), Op::DeleteGlobal), 0);
+}
+
+#[test]
+fn function_metadata() {
+    let source = "f = (a, a, b) => 1";
+    assert!(parse_script(&Arena::new(), source).is_err());
+    let code = compile(
+        "function f(a, a, b) {} let g = () => { 'use strict' }; h = function () {}; (i) = () => 1; (function j() {})",
+    );
+    let functions: Vec<_> = code
+        .functions
+        .iter()
+        .map(|f| (f.name.as_str(), f.params, f.strict))
+        .collect();
+    assert_eq!(
+        functions,
+        [
+            ("f", 3, false),
+            ("g", 0, true),
+            ("h", 0, false),
+            ("", 0, false),
+            ("j", 0, false)
+        ]
+    );
+    assert_eq!((code.kind, code.strict), (CodeKind::Script, false));
+}
+
+#[test]
+fn only_the_last_duplicate_function_is_created() {
+    let code = compile("function f() { return 1 } function f() { return 2 }");
+    assert_eq!(code.functions.len(), 1);
+    assert!(code.functions[0].to_string().contains("LoadInt r0, 2"));
+}
+
+#[test]
+fn positions_point_at_the_source() {
+    let source = "a;  b + f()";
+    let code = compile(source);
+    let at = |op: Op, nth: usize| {
+        let instruction = code.instructions().filter(|i| i.op == op).nth(nth).unwrap();
+        code.position(instruction.offset).map(|p| p as usize)
+    };
+    assert_eq!(at(Op::GetGlobal, 0), source.find('a'));
+    assert_eq!(at(Op::GetGlobal, 1), source.find('b'));
+    assert_eq!(at(Op::Call, 0), source.find('f'));
+    assert_eq!(at(Op::Return, 0), None);
+}
+
+#[test]
+fn wide_operands() {
+    let names: Vec<_> = (0..300).map(|i| format!("v{i}")).collect();
+    let list = names.join(", ");
+    let code = compile(&format!("(function ({list}) {{ return v0 + v299 }})"));
+    let function = &code.functions[0];
+    assert!(
+        function.to_string().contains("Add r300, r0, r299, ic0"),
+        "{function}"
+    );
+    // Every word operand still follows.
+    let code = compile(&format!("(function ({list}) {{ v299(v298, v297) }})"));
+    assert!(
+        code.functions[0]
+            .to_string()
+            .contains("Call r300, r299, r301, 2, ic0")
+    );
+
+    let names: Vec<_> = (0..70_000).map(|i| format!("v{i}")).collect();
+    let source = format!("(function () {{ var {}; v69999 = 1 }})", names.join(", "));
+    assert_eq!(
+        try_compile(&source),
+        Err(CompileErrorKind::FunctionTooLarge)
+    );
+}
+
+#[test]
+fn arguments_is_unsupported() {
+    let expected = Err(CompileErrorKind::Unsupported("arguments"));
+    assert_eq!(try_compile("(function () { arguments })"), expected);
+    assert!(try_compile("() => arguments").is_ok());
+}
+
+/// Runs on a test thread, whose stack is 2 MiB. Whatever the parser accepts, the
+/// compiler must handle.
+#[test]
+fn deep_nesting_and_long_chains() {
+    for (open, middle, close) in [
+        ("(", "a", ")"),
+        ("a||a*f(", "a", ")"),
+        ("a?", "a", ":a"),
+        ("a=", "a", ""),
+        ("!", "a", ""),
+        ("{let a;", "", "}"),
+        ("if(a);else ", ";", ""),
+        ("for(let a;;)", ";", ""),
+        ("a=>", "a", ""),
+        ("(function(){return a||", "a", "})"),
+        ("(()=>{switch(a){case ", "a", ":let b}})"),
+    ] {
+        let mut deepest = 0;
+        for n in 1.. {
+            let source = [open.repeat(n), middle.into(), close.repeat(n)].concat();
+            if parse_script(&Arena::new(), &source).is_err() {
+                break;
+            }
+            // Printing recurses as well.
+            drop(compile(&source).to_string());
+            deepest = n;
+        }
+        assert!(deepest >= 25, "{open}: {deepest}");
+    }
+    let n = 20_000;
+    assert_eq!(count(&compile(&format!("a{}", "+a".repeat(n))), Op::Add), n);
+    assert_eq!(
+        count(&compile(&format!("a{}", "()".repeat(n))), Op::Call),
+        n
+    );
+    compile(&format!("if (a{}) b", "&&a".repeat(n)));
+}

@@ -72,10 +72,10 @@ A **Structure** records the shape of an object: property key → offset and attr
 A register machine whose instructions are sequences of 32-bit words:
 
 ```text
-[ op:8 | a:8 | b:8 | c:8 ]  [extra word: IC index, constant or jump offset]
+[ op:8 | a:8 | b:8 | c:8 ]  [extra words: IC index, constant, jump target, ...]
 ```
 
-A `Wide` prefix extends the operands when a function needs more than 256 registers.
+A `Wide` prefix extends the register operands to 16 bits when a function needs more than 256 registers. Jump targets are word offsets from the start of the function. `Loop` is the only backward jump, so it is where iterations are counted and interrupts are checked. The full instruction set is in `crates/pwjs_bytecode/src/op.rs`.
 
 For example, `return a.x + 1`:
 
@@ -86,7 +86,14 @@ Add       r2, r2, r3         ; ic1
 Return    r2
 ```
 
-A `CodeBlock` holds the bytecode, constant table, exception handler table, source map, IC array and hotness counter.
+A `CodeBlock` holds the bytecode, constant table, exception handler table, source map, IC array and hotness counter. `pwjs_bytecode` produces the immutable part; the runtime adds the ICs and the counter.
+
+What the compiler and the interpreter agree on:
+
+- Arguments arrive in registers `0..params`. All other registers start as `undefined`, which `var` relies on.
+- Variables that no closure captures live in registers and are used in place. An operand is copied first only if evaluating the operands after it can assign it.
+- Captured variables live in environments, one for each scope that has any. A `for` with `let` copies its environment on every iteration.
+- Uses of an uninitialized `let` or `const` within one function are decided at compile time. Only closures and `switch` need checks at run time.
 
 ## VM stack and call frames
 

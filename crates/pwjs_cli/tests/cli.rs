@@ -74,3 +74,19 @@ fn dump_ast_reports_conflicting_declarations() {
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("redeclaration.js:2:5: name is already declared"));
 }
+
+#[test]
+fn dump_bytecode_prints_the_code() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fib.js");
+    let output = pwjs(&["--dump-bytecode", script]);
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("script ("), "{stdout}");
+    assert!(stdout.contains("\nfunction #0 fib (params 1"), "{stdout}");
+}
+
+#[test]
+fn only_one_action_is_allowed() {
+    let output = pwjs(&["--dump-ast", "--dump-bytecode", "a.js"]);
+    assert_eq!(output.status.code(), Some(2));
+}
