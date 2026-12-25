@@ -52,7 +52,7 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | `String` | M4 | 🟡 | complete |
 | `Number`, `Math` | M4 | 🟡 | complete |
 | `JSON` | M4 | 🟡 | complete, with `rawJSON` and the source text for revivers; test262 passes, apart from tests that need later features |
-| `Date` | M4 | 🟡 | complete. The locale methods always use the English format, and `toString` shows the IANA name of the time zone |
+| `Date` | M4 | 🟡 | complete. `toString` shows the IANA name of the time zone |
 | `Map`, `Set`, `WeakMap`, `WeakSet` | M4 | 🟡 | complete, with `getOrInsert`; test262 passes, apart from tests that need later features |
 | `Object.groupBy`, `Map.groupBy` | M4 | ✅ | |
 | Iterator helpers | M4 | 🟡 | complete, with `Iterator.concat`; test262 passes, apart from tests that need later features |
@@ -77,7 +77,7 @@ Standardization status and V8/JSC support change quickly for this group. Check t
 | `using`, `await using` | after M6 | ✅ |
 | `Temporal` | after M6 | ✅ with the calendars of ICU4X |
 | `Intl` (ECMA-402) | after M6 | 🟡 all classes, as the feature `intl` of the crate. Nine tests fail because of gaps in ICU4X, see [D-09](decisions.md) |
-| Decorators | unscheduled | ⬜ |
+| Decorators, `accessor` | after M10 | ✅ without `context.metadata`, which is a proposal of its own |
 
 ## Differences between V8 and JSC
 

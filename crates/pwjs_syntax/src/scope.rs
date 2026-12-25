@@ -1153,6 +1153,9 @@ impl<'a> Analyzer<'a> {
     }
 
     fn visit_class(&mut self, class: &Class<'a>) -> Result<()> {
+        for decorator in class.decorators {
+            self.visit_expr(decorator)?;
+        }
         let outer_strict = std::mem::replace(&mut self.strict, true);
         match class.name {
             Some(name) => self.in_scope(ScopeKind::Class, class.span, |a| {
@@ -1177,14 +1180,25 @@ impl<'a> Analyzer<'a> {
                 ClassKey::Private(_) | ClassKey::Public(PropertyKey::Computed(_))
             ),
             _ => false,
-        });
+        }) || class.has_records();
         if !needs_scope {
             return self.visit_class_members(class);
         }
         self.in_scope(ScopeKind::Class, class.body_span, |a| {
             a.declare_private_names(class)?;
+            if class.has_records() {
+                // The list, see `Class::has_records`.
+                a.add_hidden(class.body_span);
+            }
             a.visit_class_members(class)
         })
+    }
+
+    /// Declares a variable that only the compiler uses, and finds at `span`.
+    fn add_hidden(&mut self, span: Span) {
+        let id = self.add_binding(self.current, "", BindingKind::ClassInternal);
+        self.tree.resolved.insert(span.start, id);
+        self.capture(id);
     }
 
     fn declare_private_names(&mut self, class: &Class<'a>) -> Result<()> {
@@ -1193,7 +1207,9 @@ impl<'a> Analyzer<'a> {
         for member in class.members {
             let (key, kind) = match member.kind {
                 ClassMemberKind::Method { kind, key, .. } => (key, Some(kind)),
-                ClassMemberKind::Field { key, .. } => (key, None),
+                ClassMemberKind::Field { key, .. } | ClassMemberKind::Accessor { key, .. } => {
+                    (key, None)
+                }
                 _ => continue,
             };
             let ClassKey::Private(name) = key else {
@@ -1220,6 +1236,9 @@ impl<'a> Analyzer<'a> {
 
     fn visit_class_members(&mut self, class: &Class<'a>) -> Result<()> {
         for member in class.members {
+            for decorator in member.decorators {
+                self.visit_expr(decorator)?;
+            }
             match member.kind {
                 ClassMemberKind::Constructor(function) => self.visit_function(function)?,
                 ClassMemberKind::Method { key, function, .. } => {
@@ -1234,10 +1253,21 @@ impl<'a> Analyzer<'a> {
                     if let ClassKey::Public(PropertyKey::Computed(key)) = key {
                         // Evaluated here, but used by the function for the fields.
                         self.visit_expr(key)?;
-                        let id = self.add_binding(self.current, "", BindingKind::ClassInternal);
-                        self.tree.resolved.insert(member.span.start, id);
-                        self.capture(id);
+                        self.add_hidden(member.span);
+                    } else if let (ClassKey::Private(name), false) =
+                        (key, member.decorators.is_empty())
+                    {
+                        self.refer(name);
                     }
+                }
+                ClassMemberKind::Accessor { key, .. } => {
+                    match key {
+                        ClassKey::Private(name) => self.refer(name),
+                        ClassKey::Public(PropertyKey::Computed(key)) => self.visit_expr(key)?,
+                        ClassKey::Public(_) => {}
+                    }
+                    // The private name for the value.
+                    self.add_hidden(member.span);
                 }
                 ClassMemberKind::StaticBlock(_) => {}
             }
@@ -1265,8 +1295,12 @@ impl<'a> Analyzer<'a> {
                 }
                 value.map_or(Ok(()), |value| self.visit_expr(&value))
             }
+            ClassMemberKind::Accessor { value, .. } => {
+                value.map_or(Ok(()), |value| self.visit_expr(&value))
+            }
             ClassMemberKind::StaticBlock(function) => self.visit_function(function),
-            _ => unreachable!("only fields and static blocks are initializers"),
+            // Was visited already.
+            _ => Ok(()),
         }
     }
 

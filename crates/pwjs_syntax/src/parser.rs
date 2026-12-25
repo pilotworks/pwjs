@@ -77,6 +77,7 @@ pub enum ParseErrorKind {
     DuplicateAttribute,
     InvalidRegExp,
     DuplicateConstructor,
+    InvalidDecorator,
     InvalidConstructor,
     InvalidMemberName,
     DeletePrivateMember,
@@ -160,6 +161,7 @@ impl fmt::Display for ParseError {
             DuplicateAttribute => "duplicate import attribute",
             InvalidRegExp => "invalid regular expression",
             AwaitInStaticBlock => "`await` is not allowed in a static block",
+            InvalidDecorator => "a decorator is not allowed here",
             DuplicateConstructor => "a class can only have one constructor",
             InvalidConstructor => {
                 "the constructor of a class cannot be a field, getter, setter or generator"
@@ -263,6 +265,8 @@ struct Parser<'a> {
     last_await_name: Option<u32>,
     /// Where `async (` turned out to be a call.
     async_calls: HashSet<u32>,
+    /// The decorators before `export`, for the class after it.
+    pending_decorators: &'a [Expr<'a>],
     is_module: bool,
     has_top_level_await: bool,
     context: Context<'a>,
@@ -328,6 +332,7 @@ impl<'a> Parser<'a> {
             current,
             prev_end: 0,
             pattern_only: None,
+            pending_decorators: &[],
             rest_with_comma: Vec::new(),
             last_suspend: None,
             last_await_name: None,
@@ -807,7 +812,7 @@ impl<'a> Parser<'a> {
                 let kind = self.eat_using()?.expect("just checked");
                 self.parse_lexical_declaration(kind)?
             }
-            T::Class => StmtKind::Class(self.nested(|p| p.parse_class(true))?),
+            T::Class | T::At => StmtKind::Class(self.nested(|p| p.parse_class(true))?),
             _ => {
                 self.context.allows_labeled_function = true;
                 return self.parse_statement();
@@ -1554,7 +1559,12 @@ impl<'a> Parser<'a> {
 
     /// Parses a class. All of it is strict code.
     fn parse_class(&mut self, is_declaration: bool) -> Result<&'a Class<'a>> {
-        let start = self.advance()?.span.start;
+        let start = self.current.span.start;
+        let mut decorators = std::mem::take(&mut self.pending_decorators);
+        if decorators.is_empty() {
+            decorators = self.parse_decorators()?;
+        }
+        self.expect(T::Class, "`class`")?;
         let strict = std::mem::replace(&mut self.context.strict, true);
         let name = if is_declaration || self.at(T::Identifier) {
             Some(self.parse_binding()?)
@@ -1595,12 +1605,61 @@ impl<'a> Parser<'a> {
             name,
             heritage,
             members: self.arena.alloc_slice(&members),
+            decorators,
             body_span: self.span_from(body_start),
             span: self.span_from(start),
         }))
     }
 
+    /// Parses any number of decorators, which can be none.
+    /// <https://tc39.es/proposal-decorators/#prod-DecoratorList>
+    #[inline(never)]
+    fn parse_decorators(&mut self) -> Result<&'a [Expr<'a>]> {
+        let mut decorators = Vec::new();
+        while self.eat(T::At)? {
+            decorators.push(self.with_in(Self::parse_decorator)?);
+        }
+        Ok(self.arena.alloc_slice(&decorators))
+    }
+
+    fn parse_decorator(&mut self) -> Result<Expr<'a>> {
+        let start = self.current.span.start;
+        if self.at(T::LParen) {
+            return self.nested(Self::parse_parenthesized_head);
+        }
+        let name = self.parse_identifier()?;
+        self.check_reference(name)?;
+        let mut expr = self.expr(start, ExprKind::Ident(name.name));
+        while self.eat(T::Dot)? {
+            let key = if self.at(T::PrivateIdentifier) {
+                let name = self.parse_private_name()?;
+                MemberKey::Private(self.arena.alloc(name))
+            } else {
+                let name = self.parse_property_name()?;
+                MemberKey::Name(self.arena.alloc(name))
+            };
+            let member = Member {
+                object: self.arena.alloc(expr),
+                key,
+                optional: false,
+            };
+            expr = self.expr(start, ExprKind::Member(member));
+        }
+        if self.at(T::LParen) {
+            let args = self.parse_arguments()?;
+            let call = ExprKind::Call {
+                callee: self.arena.alloc(expr),
+                args,
+                optional: false,
+                eval: None,
+            };
+            expr = self.expr(start, call);
+        }
+        Ok(expr)
+    }
+
     fn parse_class_member(&mut self, is_derived: bool) -> Result<ClassMember<'a>> {
+        let decorators = self.parse_decorators()?;
         let start = self.current.span.start;
         let is_static = self.at_modifier("static")?;
         if is_static {
@@ -1611,9 +1670,17 @@ impl<'a> Parser<'a> {
         } else {
             self.parse_class_element(is_static, is_derived)?
         };
+        let takes_none = matches!(
+            kind,
+            ClassMemberKind::StaticBlock(_) | ClassMemberKind::Constructor(_)
+        );
+        if let (Some(first), true) = (decorators.first(), takes_none) {
+            return Err(error_at(first.span, ParseErrorKind::InvalidDecorator));
+        }
         Ok(ClassMember {
             kind,
             is_static,
+            decorators,
             span: self.span_from(start),
         })
     }
@@ -1688,8 +1755,15 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
+        let is_accessor = kind == MethodKind::Method
+            && self.at_modifier("accessor")?
+            && !self.peek()?.newline_before
+            && self.peek()?.kind != T::Star;
+        if is_accessor {
+            self.advance()?;
+        }
         let mut flow = Flow::Normal;
-        if kind == MethodKind::Method {
+        if kind == MethodKind::Method && !is_accessor {
             let is_async = self.at_modifier("async")? && !self.peek()?.newline_before;
             if is_async {
                 self.advance()?;
@@ -1719,7 +1793,7 @@ impl<'a> Parser<'a> {
             return Err(error_at(key_span, ParseErrorKind::InvalidMemberName));
         }
         if is_named("constructor") && !(is_static && is_method) {
-            if !is_method || kind != MethodKind::Method || flow != Flow::Normal {
+            if is_accessor || !is_method || kind != MethodKind::Method || flow != Flow::Normal {
                 return Err(error_at(key_span, ParseErrorKind::InvalidConstructor));
             }
             let kind = if is_derived {
@@ -1731,7 +1805,7 @@ impl<'a> Parser<'a> {
             return Ok(ClassMemberKind::Constructor(function));
         }
 
-        if is_method || kind != MethodKind::Method || flow != Flow::Normal {
+        if !is_accessor && (is_method || kind != MethodKind::Method || flow != Flow::Normal) {
             let method = FunctionKind::Method;
             let function = self.parse_function_rest(start.start, method, flow, None)?;
             check_accessor(kind, function)?;
@@ -1751,6 +1825,9 @@ impl<'a> Parser<'a> {
             None
         };
         self.expect_semicolon()?;
+        if is_accessor {
+            return Ok(ClassMemberKind::Accessor { key, value });
+        }
         Ok(ClassMemberKind::Field { key, value })
     }
 
@@ -2718,7 +2795,9 @@ impl<'a> Parser<'a> {
         self.check_legacy_literal()?;
         let kind = match self.current.kind {
             // These are in a function of their own to keep the frame of this one small.
-            T::Identifier | T::Function | T::Class | T::Super => self.parse_named_primary()?,
+            T::Identifier | T::Function | T::Class | T::At | T::Super => {
+                self.parse_named_primary()?
+            }
             T::Number | T::String | T::Null | T::True | T::False => {
                 let token = self.advance()?;
                 match token.value {
@@ -2777,7 +2856,7 @@ impl<'a> Parser<'a> {
     fn parse_named_primary(&mut self) -> Result<ExprKind<'a>> {
         match self.current.kind {
             T::Function => self.parse_function(false, false).map(ExprKind::Function),
-            T::Class => self.nested(|p| p.parse_class(false)).map(ExprKind::Class),
+            T::Class | T::At => self.nested(|p| p.parse_class(false)).map(ExprKind::Class),
             T::Super => self.parse_super(),
             _ if self.at_async_function()? => {
                 self.parse_function(false, false).map(ExprKind::Function)

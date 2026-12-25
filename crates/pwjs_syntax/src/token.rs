@@ -173,6 +173,7 @@ token_kinds! {
         QuestionQuestion,
         Arrow,
         Tilde,
+        At,
         Bang,
 
         Lt,

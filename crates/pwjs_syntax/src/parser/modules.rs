@@ -34,6 +34,24 @@ impl<'a> Parser<'a> {
                 StmtKind::Import(self.parse_import()?)
             }
             T::Export => StmtKind::Export(self.parse_export()?),
+            T::At => {
+                let decorators = self.parse_decorators()?;
+                self.pending_decorators = decorators;
+                if !self.at(T::Export) {
+                    // The class itself takes them.
+                    let class = self.nested(|p| p.parse_class(true))?;
+                    let span = self.span_from(start);
+                    let class = self.arena.alloc(Class { span, ..*class });
+                    let kind = StmtKind::Class(class);
+                    return Ok(Stmt { kind, span });
+                }
+                let export = self.parse_export()?;
+                // Something else than a class was exported.
+                if let Some(first) = std::mem::take(&mut self.pending_decorators).first() {
+                    return Err(error_at(first.span, ParseErrorKind::InvalidDecorator));
+                }
+                StmtKind::Export(export)
+            }
             _ => return self.parse_statement_list_item(),
         };
         let span = self.span_from(start);
@@ -177,7 +195,9 @@ impl<'a> Parser<'a> {
             }
             T::LBrace => self.parse_export_names()?,
             T::Default => self.parse_export_default()?,
-            T::Var | T::Const | T::Function | T::Class => self.parse_exported_declaration()?,
+            T::Var | T::Const | T::Function | T::Class | T::At => {
+                self.parse_exported_declaration()?
+            }
             T::Identifier if self.at_async_function()? || self.at_let_declaration()? => {
                 self.parse_exported_declaration()?
             }
@@ -246,7 +266,7 @@ impl<'a> Parser<'a> {
             let stmt = self.arena.alloc(Stmt { kind, span });
             return Ok(ExportDecl::DefaultDeclaration(stmt));
         }
-        if self.at(T::Class) {
+        if self.at(T::Class) || self.at(T::At) {
             // The name is optional, as in an expression.
             let class = self.nested(|p| p.parse_class(false))?;
             let span = self.span_from(start);

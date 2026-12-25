@@ -33,6 +33,7 @@ scripts! {
     calls,
     inline_caches,
     inlining,
+    decorators,
     instances,
     last_match,
     loops,

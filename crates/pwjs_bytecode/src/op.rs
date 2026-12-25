@@ -216,6 +216,8 @@ ops! {
     DefineMethod [Src Src Src] [Int],
     /// Object, key, value.
     DefineField [Src Src Src] [],
+    /// Loads a function of the engine by its name.
+    LoadHelper [Dst] [Const],
     /// Creates a private name, which works like a symbol that scripts never see.
     NewPrivateName [Dst] [Const],
     /// Object, name, function.

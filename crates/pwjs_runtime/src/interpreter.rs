@@ -608,6 +608,7 @@ impl Vm {
                 | Op::SetHomeObject
                 | Op::DefineMethod
                 | Op::DefineField
+                | Op::LoadHelper
                 | Op::NewPrivateName
                 | Op::DefinePrivateMethod
                 | Op::AddPrivateMethod

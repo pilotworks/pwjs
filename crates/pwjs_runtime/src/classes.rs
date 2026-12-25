@@ -7,10 +7,11 @@
 use pwjs_bytecode::Op;
 use pwjs_gc::Gc;
 
+use crate::builtins::arg;
 use crate::cells::{JsString, Symbol};
 use crate::error::{ErrorKind, Throw};
 use crate::interpreter::{describe, object};
-use crate::object::{ClassData, Function, Object, ObjectKind, accessor};
+use crate::object::{ClassData, ClosureCall, Function, Object, ObjectKind, accessor};
 use crate::property::{Attributes, PropertyKey, Slot};
 use crate::stack::Frame;
 use crate::value::Value;
@@ -68,6 +69,10 @@ impl Vm {
                 self.create_property(object(get(a)), key, get(c))?;
             }
 
+            Op::LoadHelper => {
+                let name = code.keys[word as usize].expect("the constant is a name");
+                set(a, self.self_hosted_function(name)?);
+            }
             Op::NewPrivateName => {
                 let description = code.constants[word as usize].downcast::<JsString>();
                 let name = self.alloc(Symbol {
@@ -267,6 +272,54 @@ impl Vm {
 
     // Private members
 
+    /// Defines a method of a class like the instructions do, for `self_hosted.js`. `place` is 0
+    /// for a public one, 1 for a private one of `target`, and 2 for one of its instances.
+    pub(crate) fn define_decorated(
+        &mut self,
+        target: Gc<Object>,
+        key: Value,
+        function: Value,
+        kind: u32,
+        place: u32,
+    ) -> Result<(), Throw> {
+        if place == 0 {
+            return self.define_class_method(target, key, function, kind);
+        }
+        let key = private_key(key);
+        if place == 1 {
+            let old = self.own_property(target, key);
+            let slot = self.private_method(old, function, kind);
+            self.define(target, key, slot.value, slot.attributes);
+        } else {
+            let class = class_data(&target);
+            let slot = self.private_method(class.private_method(key), function, kind);
+            class.set_private_method(key, slot);
+        }
+        Ok(())
+    }
+
+    /// Creates the getter and the setter of an `accessor` for the private name `storage`.
+    pub(crate) fn accessor_functions(
+        &mut self,
+        key: Value,
+        storage: Value,
+    ) -> Result<[Value; 2], Throw> {
+        let get: ClosureCall =
+            |vm, values, this, _| vm.get_private(this, private_key(values[0].get()));
+        let set: ClosureCall = |vm, values, this, args| {
+            vm.set_private(this, private_key(values[0].get()), arg(args, 0))?;
+            Ok(Value::UNDEFINED)
+        };
+        let get = self.new_closure("", 0, &[storage], get);
+        let set = self.new_closure("", 1, &[storage], set);
+        for (function, prefix) in [(get, "get "), (set, "set ")] {
+            let name = self.function_name(prefix, key)?;
+            let name_key = self.names.name;
+            self.define(object(function), name_key, name, Attributes::CONFIGURABLE);
+        }
+        Ok([get, set])
+    }
+
     /// Returns the property for a private method, getter or setter.
     fn private_method(&mut self, old: Option<Slot>, function: Value, kind: u32) -> Slot {
         if kind == 0 {
@@ -318,7 +371,7 @@ impl Vm {
     }
 
     /// <https://tc39.es/ecma262/#sec-privateget>
-    fn get_private(&mut self, base: Value, key: PropertyKey) -> Result<Value, Throw> {
+    pub(crate) fn get_private(&mut self, base: Value, key: PropertyKey) -> Result<Value, Throw> {
         let (_, slot) = self.find_private(base, key)?;
         if slot.attributes.has(Attributes::ACCESSOR) && accessor(slot.value).get.is_undefined() {
             let message = format!("`{}` has no getter", key.to_string_lossy());
@@ -328,7 +381,12 @@ impl Vm {
     }
 
     /// <https://tc39.es/ecma262/#sec-privateset>
-    fn set_private(&mut self, base: Value, key: PropertyKey, value: Value) -> Result<(), Throw> {
+    pub(crate) fn set_private(
+        &mut self,
+        base: Value,
+        key: PropertyKey,
+        value: Value,
+    ) -> Result<(), Throw> {
         let (object, slot) = self.find_private(base, key)?;
         if slot.attributes.has(Attributes::ACCESSOR) {
             let setter = accessor(slot.value).set;
@@ -379,7 +437,7 @@ fn class_data(class: &Gc<Object>) -> &ClassData {
 }
 
 /// For registers where the compiler put a private name.
-fn private_key(name: Value) -> PropertyKey {
+pub(crate) fn private_key(name: Value) -> PropertyKey {
     let name = name.downcast::<Symbol>();
     PropertyKey::Symbol(name.expect("the register holds a private name"))
 }

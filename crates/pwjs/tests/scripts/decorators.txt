@@ -1,0 +1,45 @@
+order: eval C1 eval C2 extends eval field key f eval m1 eval m2 key m eval static field key s eval static m key sm eval acc key a static m(function) m2(function) m1(function) acc(object) static field(undefined) field(undefined) C2(function) C1(function) init s block
+new: init f
+method,m,true,false,has/get
+method,m,false,false,has/get
+getter,g,false,false,has/get
+setter,g,false,false,has/set
+accessor,a,false,false,has/get/set
+method,#m,false,true,has/get
+getter,#g,false,true,has/get
+accessor,#a,false,true,has/get/set
+method,Symbol(Symbol.iterator),false,false,has/get
+method,12,false,false,has/get
+field,#f,true,true,has/get/set
+field,f,false,false,has/get/set
+8 42 10 2 30 2 2 x.! y?!
+f constructor,m,g,p,pf,a
+static: sm function =sf sf function block class function
+instance: m object =f f object =a a object
+8 true false 8
+Named true true true
+3 true Expression
+2 4 7 accessor 5 get x set x 0 1
+accessor TypeError
+result TypeError
+object TypeError
+part TypeError
+not callable TypeError
+late TypeError
+initializer TypeError
+temporal dead zone ReferenceError
+private TypeError
+"@a constructor() {}" SyntaxError
+"@a static {}" SyntaxError
+"accessor constructor" SyntaxError
+"static accessor prototype" SyntaxError
+"@a[b] c() {} d" SyntaxError
+"@a() c() {}" valid
+"@a?.b c() {}" SyntaxError
+"@(a, b) c() {}" valid
+"accessor\nx" valid
+"accessor x() {}" SyntaxError
+"@new.target m() {}" SyntaxError
+"@a.#b m() {}" SyntaxError
+"@a.b.c(1)(2) m() {}" SyntaxError
+@lib.dec class Text { }

@@ -286,6 +286,7 @@ impl<'a> Lexer<'a> {
             ',' => Comma,
             ':' => Colon,
             '~' => Tilde,
+            '@' => At,
             '.' => {
                 if self.source[self.pos..].starts_with("..") {
                     self.pos += 2;

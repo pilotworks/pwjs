@@ -260,6 +260,9 @@ impl Display for Function<'_> {
 impl Display for Class<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "(class {}", Optional(self.name))?;
+        for decorator in self.decorators {
+            write!(f, " (@ {decorator})")?;
+        }
         if let Some(heritage) = self.heritage {
             write!(f, " (extends {heritage})")?;
         }
@@ -274,6 +277,9 @@ impl Display for ClassMember<'_> {
             return function.fmt(f);
         }
         f.write_str(if self.is_static { "(static " } else { "(" })?;
+        for decorator in self.decorators {
+            write!(f, "(@ {decorator}) ")?;
+        }
         match self.kind {
             ClassMemberKind::Constructor(_) => unreachable!("handled above"),
             ClassMemberKind::Method {
@@ -290,6 +296,10 @@ impl Display for ClassMember<'_> {
             }
             ClassMemberKind::Field { key, value } => {
                 write!(f, "field {key}")?;
+                spaced(f, value)?;
+            }
+            ClassMemberKind::Accessor { key, value } => {
+                write!(f, "accessor {key}")?;
                 spaced(f, value)?;
             }
             ClassMemberKind::StaticBlock(function) => function.fmt(f)?,

@@ -2059,6 +2059,8 @@ impl<'a, 't> Compiler<'a, 't> {
     #[inline(never)]
     fn class(&mut self, class: &Class<'a>, name: ClassName<'_>, dst: Reg) -> Result<()> {
         let mark = self.builder.mark();
+        let decorators = self.builder.alloc();
+        self.decorators(class.decorators, decorators)?;
         let start = self.builder.position();
         let outer_strict = std::mem::replace(&mut self.strict, true);
         self.in_scope(class.span, |c| {
@@ -2071,7 +2073,7 @@ impl<'a, 't> Compiler<'a, 't> {
                 }
             };
             c.in_scope(class.body_span, |c| {
-                c.class_body(class, name, heritage, dst)
+                c.class_body(class, name, (heritage, decorators), dst)
             })
         })?;
         self.strict = outer_strict;
@@ -2088,7 +2090,7 @@ impl<'a, 't> Compiler<'a, 't> {
         &mut self,
         class: &Class<'a>,
         name: ClassName<'_>,
-        heritage: Reg,
+        (heritage, decorators): (Reg, Reg),
         dst: Reg,
     ) -> Result<()> {
         if let Some(scope) = self.scopes.scope_at(class.body_span) {
@@ -2131,6 +2133,15 @@ impl<'a, 't> Compiler<'a, 't> {
         self.builder.emit_at(source.start, Op::NewClass, &operands);
         self.builder.release(mark);
 
+        let has_records = class.has_records();
+        let records = self.builder.alloc();
+        if has_records {
+            // The first element is for the class.
+            self.builder.emit(Op::NewArray, &[records, 0]);
+            self.push_undefined(records);
+            let place = self.records_place(class);
+            self.store(place, records);
+        }
         for member in class.members {
             let object = if member.is_static {
                 constructor
@@ -2138,8 +2149,15 @@ impl<'a, 't> Compiler<'a, 't> {
                 prototype
             };
             let mark = self.builder.mark();
+            if has_records && has_record(member) {
+                self.record(member, object, records)?;
+                self.builder.release(mark);
+                continue;
+            }
             match member.kind {
-                ClassMemberKind::Constructor(_) | ClassMemberKind::StaticBlock(_) => {}
+                ClassMemberKind::Constructor(_)
+                | ClassMemberKind::StaticBlock(_)
+                | ClassMemberKind::Accessor { .. } => {}
                 ClassMemberKind::Method {
                     kind,
                     key: ClassKey::Public(key),
@@ -2183,6 +2201,26 @@ impl<'a, 't> Compiler<'a, 't> {
                 .emit(Op::SetFieldInitializer, &[constructor, function]);
             self.builder.release(mark);
         }
+        let home = self.builder.alloc();
+        self.copy(home, constructor);
+        if has_records {
+            let mark = self.builder.mark();
+            let callee = self.helper("applyDecorators");
+            let this = self.builder.alloc();
+            self.builder.emit(Op::LoadUndefined, &[this]);
+            for reg in [records, constructor, prototype, decorators] {
+                let arg = self.builder.alloc();
+                self.copy(arg, reg);
+            }
+            let name = self.builder.alloc();
+            let known: Vec<u16> = known.encode_utf16().collect();
+            let known = self.builder.string(&known);
+            self.builder.emit(Op::LoadConst, &[name, known]);
+            let operands = [constructor, callee, this, 5];
+            self.builder
+                .emit_at(class.span.start, Op::CallMethod, &operands);
+            self.builder.release(mark);
+        }
         // From here on, code in the class can use its name.
         if let Some(name) = class.name {
             let scope = self.scopes.scope_at(class.span);
@@ -2198,7 +2236,7 @@ impl<'a, 't> Compiler<'a, 't> {
         if let Some(first) = class.initializers(true).next() {
             let mark = self.builder.mark();
             let function = self.builder.alloc();
-            self.initializer(class, first.span, constructor, function)?;
+            self.initializer(class, first.span, home, function)?;
             let this = self.builder.alloc();
             self.copy(this, constructor);
             let operands = [function, function, this, 0];
@@ -2206,8 +2244,160 @@ impl<'a, 't> Compiler<'a, 't> {
                 .emit_at(first.span.start, Op::CallMethod, &operands);
             self.builder.release(mark);
         }
+        if !class.decorators.is_empty() {
+            let mark = self.builder.mark();
+            self.call_for_record("runExtraInitializers", class, 0, constructor, None);
+            self.builder.release(mark);
+        }
         self.copy(dst, constructor);
         Ok(())
+    }
+
+    // Decorators
+    //
+    // The compiler puts what it knows about each element into an array, which the functions
+    // in `self_hosted.js` go through. They explain the format.
+
+    /// Evaluates decorators to an array with each function and its `this`, or to `undefined`.
+    #[inline(never)]
+    fn decorators(&mut self, decorators: &'a [Expr<'a>], dst: Reg) -> Result<()> {
+        if decorators.is_empty() {
+            self.builder.emit(Op::LoadUndefined, &[dst]);
+            return Ok(());
+        }
+        self.builder.emit(Op::NewArray, &[dst, 0]);
+        for decorator in decorators {
+            let mark = self.builder.mark();
+            let function = self.builder.alloc();
+            let this = self.builder.alloc();
+            match decorator.without_parens().kind {
+                ExprKind::Member(member) if member.object.kind != ExprKind::Super => {
+                    self.expr(member.object, this)?;
+                    let reference = self.member(this, &member.key)?;
+                    self.read_member(reference, function);
+                }
+                _ => {
+                    self.expr(decorator, function)?;
+                    self.builder.emit(Op::LoadUndefined, &[this]);
+                }
+            }
+            self.builder.emit(Op::ArrayPush, &[dst, function]);
+            self.builder.emit(Op::ArrayPush, &[dst, this]);
+            self.builder.release(mark);
+        }
+        Ok(())
+    }
+
+    /// Returns the variable with the array of all elements.
+    fn records_place(&self, class: &Class<'a>) -> Place<'a> {
+        let (name, span) = ("", class.body_span);
+        self.place(Ident { name, span })
+    }
+
+    fn push_undefined(&mut self, array: Reg) {
+        let mark = self.builder.mark();
+        let value = self.builder.alloc();
+        self.builder.emit(Op::LoadUndefined, &[value]);
+        self.builder.emit(Op::ArrayPush, &[array, value]);
+        self.builder.release(mark);
+    }
+
+    fn helper(&mut self, name: &str) -> Reg {
+        let callee = self.builder.alloc();
+        let name = self.builder.name(name);
+        self.builder.emit(Op::LoadHelper, &[callee, name]);
+        callee
+    }
+
+    /// Evaluates an element and appends it to `records`. `object` is what it belongs to.
+    #[inline(never)]
+    fn record(&mut self, member: &'a ClassMember<'a>, object: Reg, records: Reg) -> Result<()> {
+        let [record, decorators, key, value, storage, scratch] =
+            [(); 6].map(|()| self.builder.alloc());
+        self.decorators(member.decorators, decorators)?;
+        for reg in [value, storage] {
+            self.builder.emit(Op::LoadUndefined, &[reg]);
+        }
+        let (kind, class_key) = match member.kind {
+            ClassMemberKind::Method { kind, key, .. } => (method_prefix(kind).1, key),
+            ClassMemberKind::Field { key, .. } => (3, key),
+            ClassMemberKind::Accessor { key, .. } => (4, key),
+            _ => unreachable!("other elements have no record"),
+        };
+        let name = match class_key {
+            ClassKey::Public(public) => {
+                self.property_key(&public, key)?;
+                known_name(&public)
+            }
+            ClassKey::Private(name) => {
+                self.read(self.place(name), key);
+                Some(name.name.to_owned())
+            }
+        };
+        match member.kind {
+            ClassMemberKind::Method { kind, function, .. } => {
+                let (prefix, kind) = method_prefix(kind);
+                let full_name = name.as_ref().map(|name| format!("{prefix}{name}"));
+                self.method(function, full_name.as_deref().unwrap_or(""), object, value)?;
+                if name.is_none() {
+                    self.builder.emit(Op::NameFunction, &[value, key, kind]);
+                }
+            }
+            ClassMemberKind::Field { .. } => {
+                if matches!(class_key, ClassKey::Public(PropertyKey::Computed(_))) {
+                    let place = self.field_key(member);
+                    self.store(place, key);
+                }
+            }
+            _ => {
+                let name = self.builder.name(name.as_deref().unwrap_or("accessor"));
+                self.builder.emit(Op::NewPrivateName, &[storage, name]);
+                let place = self.field_key(member);
+                self.store(place, storage);
+            }
+        }
+        self.builder.emit(Op::NewArray, &[record, 0]);
+        let is_private = matches!(class_key, ClassKey::Private(_));
+        self.builder.emit(Op::LoadInt, &[scratch, kind]);
+        self.builder.emit(Op::ArrayPush, &[record, scratch]);
+        for flag in [member.is_static, is_private] {
+            let op = if flag { Op::LoadTrue } else { Op::LoadFalse };
+            self.builder.emit(op, &[scratch]);
+            self.builder.emit(Op::ArrayPush, &[record, scratch]);
+        }
+        for reg in [key, value, decorators, storage] {
+            self.builder.emit(Op::ArrayPush, &[record, reg]);
+        }
+        self.push_undefined(record);
+        self.push_undefined(record);
+        self.builder.emit(Op::ArrayPush, &[records, record]);
+        Ok(())
+    }
+
+    /// Calls a function with `this`, the array of elements, and the position of one. `value`
+    /// is another argument, which the result replaces.
+    fn call_for_record(
+        &mut self,
+        helper: &str,
+        class: &Class<'a>,
+        index: u32,
+        this: Reg,
+        value: Option<Reg>,
+    ) {
+        let callee = self.helper(helper);
+        let receiver = self.builder.alloc();
+        self.copy(receiver, this);
+        let (records, position) = (self.builder.alloc(), self.builder.alloc());
+        self.read(self.records_place(class), records);
+        self.builder.emit(Op::LoadInt, &[position, index]);
+        if let Some(value) = value {
+            let arg = self.builder.alloc();
+            self.copy(arg, value);
+        }
+        let count = 2 + u32::from(value.is_some());
+        let operands = [value.unwrap_or(callee), callee, receiver, count];
+        self.builder
+            .emit_at(class.span.start, Op::CallMethod, &operands);
     }
 
     /// Defines a method, getter or setter with a public name.
@@ -2257,10 +2447,20 @@ impl<'a, 't> Compiler<'a, 't> {
         let this = c.scopes.lookup(scope, "this");
         let this = this.expect("initializers always have it");
         let this = c.place_of(this, Ident { name: "this", span });
-        for member in class.initializers(is_static) {
+        // What decorators of methods added comes before all fields.
+        let is_method =
+            |member: &&ClassMember<'_>| matches!(member.kind, ClassMemberKind::Method { .. });
+        for member in class.initializers(is_static).filter(is_method) {
             let mark = c.builder.mark();
             let this = c.read_any(this);
-            c.initialize_member(member, this)?;
+            let index = record_index(class, member);
+            c.call_for_record("runExtraInitializers", class, index, this, None);
+            c.builder.release(mark);
+        }
+        for member in class.initializers(is_static).filter(|m| !is_method(m)) {
+            let mark = c.builder.mark();
+            let this = c.read_any(this);
+            c.initialize_member(class, member, this)?;
             c.builder.release(mark);
         }
         c.builder.emit(Op::ReturnUndefined, &[]);
@@ -2277,10 +2477,17 @@ impl<'a, 't> Compiler<'a, 't> {
     }
 
     #[inline(never)]
-    fn initialize_member(&mut self, member: &ClassMember<'a>, this: Reg) -> Result<()> {
+    fn initialize_member(
+        &mut self,
+        class: &Class<'a>,
+        member: &ClassMember<'a>,
+        this: Reg,
+    ) -> Result<()> {
         let source = member.span.start;
         let (key, value) = match member.kind {
-            ClassMemberKind::Field { key, value } => (key, value),
+            ClassMemberKind::Field { key, value } | ClassMemberKind::Accessor { key, value } => {
+                (key, value)
+            }
             ClassMemberKind::StaticBlock(function) => {
                 let callee = self.builder.alloc();
                 self.method(function, "", this, callee)?;
@@ -2292,7 +2499,16 @@ impl<'a, 't> Compiler<'a, 't> {
             }
             _ => unreachable!("only fields and static blocks are initializers"),
         };
+        let is_accessor = matches!(member.kind, ClassMemberKind::Accessor { .. });
         let (key_reg, name, op) = match key {
+            _ if is_accessor => {
+                let storage = self.read_any(self.field_key(member));
+                let name = match key {
+                    ClassKey::Private(name) => Some(name.name.to_owned()),
+                    ClassKey::Public(key) => known_name(&key),
+                };
+                (storage, name, Op::DefinePrivateField)
+            }
             ClassKey::Private(name) => {
                 let key = self.read_any(self.place(name));
                 (key, Some(name.name.to_owned()), Op::DefinePrivateField)
@@ -2311,11 +2527,20 @@ impl<'a, 't> Compiler<'a, 't> {
         match &value {
             Some(value) => match name {
                 Some(name) => self.named_expr(value, &name, result)?,
+                // Its key is not known here.
+                None if is_accessor => self.expr(value, result)?,
                 None => self.expr_named_by(value, key_reg, 0, result)?,
             },
             None => self.builder.emit(Op::LoadUndefined, &[result]),
         }
+        let index = (!member.decorators.is_empty()).then(|| record_index(class, member));
+        if let Some(index) = index {
+            self.call_for_record("initialValue", class, index, this, Some(result));
+        }
         self.builder.emit_at(source, op, &[this, key_reg, result]);
+        if let Some(index) = index {
+            self.call_for_record("runExtraInitializers", class, index, this, None);
+        }
         Ok(())
     }
 
@@ -4170,6 +4395,28 @@ fn method_prefix(kind: MethodKind) -> (&'static str, u32) {
         MethodKind::Getter => ("get ", 1),
         MethodKind::Setter => ("set ", 2),
     }
+}
+
+/// Whether an element of a class with records has one.
+fn has_record(member: &ClassMember<'_>) -> bool {
+    match member.kind {
+        // Private methods without decorators do not have to wait for the others.
+        ClassMemberKind::Method { key, .. } => {
+            matches!(key, ClassKey::Public(_)) || !member.decorators.is_empty()
+        }
+        ClassMemberKind::Field { .. } => !member.decorators.is_empty(),
+        ClassMemberKind::Accessor { .. } => true,
+        ClassMemberKind::Constructor(_) | ClassMemberKind::StaticBlock(_) => false,
+    }
+}
+
+/// Returns the position of the record for an element.
+fn record_index(class: &Class<'_>, member: &ClassMember<'_>) -> u32 {
+    let before = class
+        .members
+        .iter()
+        .take_while(|other| other.span != member.span);
+    before.filter(|other| has_record(other)).count() as u32 + 1
 }
 
 /// Compiles the constructor of a class that does not define one.

@@ -487,6 +487,8 @@ pub struct Class<'a> {
     /// What comes after `extends`.
     pub heritage: Option<Expr<'a>>,
     pub members: &'a [ClassMember<'a>],
+    /// What comes after each `@`.
+    pub decorators: &'a [Expr<'a>],
     /// The part in braces.
     pub body_span: Span,
     pub span: Span,
@@ -496,7 +498,8 @@ pub struct Class<'a> {
 pub struct ClassMember<'a> {
     pub kind: ClassMemberKind<'a>,
     pub is_static: bool,
-    /// Includes `static`.
+    pub decorators: &'a [Expr<'a>],
+    /// Includes `static`, but not the decorators.
     pub span: Span,
 }
 
@@ -510,6 +513,11 @@ pub enum ClassMemberKind<'a> {
         function: &'a Function<'a>,
     },
     Field {
+        key: ClassKey<'a>,
+        value: Option<Expr<'a>>,
+    },
+    /// A getter and a setter for a value that nothing else can reach.
+    Accessor {
         key: ClassKey<'a>,
         value: Option<Expr<'a>>,
     },
@@ -539,15 +547,28 @@ impl<'a> Class<'a> {
         })
     }
 
+    /// Whether the elements are in a list for a while, which the functions for decorators and
+    /// for `accessor` work with.
+    pub fn has_records(&self) -> bool {
+        !self.decorators.is_empty()
+            || self.members.iter().any(|member| {
+                let is_accessor = matches!(member.kind, ClassMemberKind::Accessor { .. });
+                is_accessor || !member.decorators.is_empty()
+            })
+    }
+
     /// Returns the fields and static blocks, which run in order in one function: for
-    /// each new instance, or once for the class itself.
+    /// each new instance, or once for the class itself. Methods with decorators can have
+    /// something to run there, too.
     pub fn initializers(&self, is_static: bool) -> impl Iterator<Item = &'a ClassMember<'a>> {
         self.members.iter().filter(move |member| {
             let is_initializer = matches!(
                 member.kind,
-                ClassMemberKind::Field { .. } | ClassMemberKind::StaticBlock(_)
+                ClassMemberKind::Field { .. }
+                    | ClassMemberKind::Accessor { .. }
+                    | ClassMemberKind::StaticBlock(_)
             );
-            is_initializer && member.is_static == is_static
+            (is_initializer || !member.decorators.is_empty()) && member.is_static == is_static
         })
     }
 
@@ -557,12 +578,13 @@ impl<'a> Class<'a> {
             let is_element = matches!(
                 member.kind,
                 ClassMemberKind::Field { .. }
+                    | ClassMemberKind::Accessor { .. }
                     | ClassMemberKind::Method {
                         key: ClassKey::Private(_),
                         ..
                     }
             );
-            is_element && !member.is_static
+            (is_element || !member.decorators.is_empty()) && !member.is_static
         })
     }
 }
