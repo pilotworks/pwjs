@@ -2,6 +2,7 @@
 
 use crate::builtins::{Builtin, Result, arg};
 use crate::convert::f64_to_int32;
+use crate::error::ErrorKind;
 use crate::jit::Intrinsic;
 use crate::object::{Object, ObjectKind};
 use crate::operators::exponentiate;
@@ -88,6 +89,7 @@ impl Vm {
             ("random", 0, random),
         ];
         self.define_methods(math, &methods);
+        self.define_methods(math, &[("sumPrecise", 1, sum_precise)]);
         for (name, intrinsic) in [
             ("abs", Intrinsic::Abs),
             ("ceil", Intrinsic::Ceil),
@@ -176,4 +178,114 @@ fn random(vm: &mut Vm, _: Value, _: &[Value]) -> Result {
     let bits = state.wrapping_mul(0x2545_F491_4F6C_DD1D);
     // The upper 53 bits make a double below 1.
     Ok(Value::from_f64((bits >> 11) as f64 / (1_u64 << 53) as f64))
+}
+
+/// Adds numbers without rounding in between. The sum is a whole number of the smallest
+/// positive double, in digits of 32 bits. Each of them can be negative, and has room for
+/// adding many times before the carries have to move on.
+struct ExactSum {
+    digits: [i64; 68],
+    additions: u32,
+}
+
+impl ExactSum {
+    /// The exponent of the smallest positive double.
+    const LOWEST: i32 = -1074;
+
+    fn add(&mut self, x: f64) {
+        let bits = x.to_bits();
+        let exponent = (bits >> 52 & 0x7ff) as usize;
+        let mantissa = bits & ((1 << 52) - 1);
+        let (mantissa, shift) = match exponent {
+            0 => (mantissa, 0),
+            _ => (mantissa | 1 << 52, exponent - 1),
+        };
+        let shifted = u128::from(mantissa) << (shift % 32);
+        for part in 0..3 {
+            let digit = (shifted >> (part * 32)) as u32;
+            let digit = i64::from(digit);
+            self.digits[shift / 32 + part] += if x < 0.0 { -digit } else { digit };
+        }
+        self.additions += 1;
+        if self.additions == 1 << 30 {
+            self.carry();
+        }
+    }
+
+    /// Brings all digits but the last one between 0 and 2^32.
+    fn carry(&mut self) {
+        self.additions = 0;
+        let mut carry = 0;
+        let last = self.digits.len() - 1;
+        for digit in &mut self.digits[..last] {
+            let sum = *digit + carry;
+            *digit = sum & 0xffff_ffff;
+            carry = sum >> 32;
+        }
+        self.digits[last] += carry;
+    }
+
+    /// Rounds to the closest double, and to the even one of two.
+    fn round(mut self) -> f64 {
+        self.carry();
+        let is_negative = self.digits[self.digits.len() - 1] < 0;
+        if is_negative {
+            self.digits.iter_mut().for_each(|digit| *digit = -*digit);
+            self.carry();
+        }
+        let is_set = |bit: usize| self.digits[bit / 32] >> (bit % 32) & 1 == 1;
+        let Some(top) = (0..self.digits.len() * 32).rev().find(|bit| is_set(*bit)) else {
+            return 0.0;
+        };
+        // Sums below 2^53 units are exact.
+        let low = (top + 1).saturating_sub(53);
+        let mut mantissa = (low..=top)
+            .rev()
+            .fold(0_u64, |m, bit| m << 1 | u64::from(is_set(bit)));
+        if low > 0 && is_set(low - 1) {
+            let is_more = (0..low - 1).any(is_set);
+            if is_more || mantissa & 1 == 1 {
+                mantissa += 1;
+            }
+        }
+        // The number may not have the mantissa's leading bit in place, so scale in two steps.
+        let exponent = low as i32 + Self::LOWEST;
+        let half = exponent / 2;
+        let result = mantissa as f64 * 2_f64.powi(half) * 2_f64.powi(exponent - half);
+        if is_negative { -result } else { result }
+    }
+}
+
+/// <https://tc39.es/ecma262/#sec-math.sumprecise>
+fn sum_precise(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    let items = arg(args, 0);
+    if items.is_undefined() || items.is_null() {
+        return Err(vm.throw(ErrorKind::TypeError, "`Math.sumPrecise` needs an iterable"));
+    }
+    let mut sum = ExactSum {
+        digits: [0; 68],
+        additions: 0,
+    };
+    // Whatever is not finite decides the result. The sum of nothing is -0.
+    let (mut special, mut is_minus_zero) = (0.0, true);
+    let iterator = vm.get_iterator(items)?;
+    vm.iterate(iterator, |vm, value| {
+        let Some(x) = value.as_f64() else {
+            return Err(vm.throw(ErrorKind::TypeError, "`Math.sumPrecise` only adds numbers"));
+        };
+        if x.is_finite() {
+            is_minus_zero &= x == 0.0 && x.is_sign_negative();
+            sum.add(x);
+        } else {
+            special += x;
+        }
+        Ok(())
+    })?;
+    Ok(Value::from_f64(if special != 0.0 {
+        special
+    } else if is_minus_zero {
+        -0.0
+    } else {
+        sum.round()
+    }))
 }

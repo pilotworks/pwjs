@@ -7,6 +7,7 @@
 
 mod arrays;
 mod atomics;
+mod base64;
 mod bigints;
 mod buffers;
 mod builtins;

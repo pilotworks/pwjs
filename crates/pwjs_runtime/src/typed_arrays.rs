@@ -47,6 +47,21 @@ impl TypedArray {
         }
     }
 
+    /// Copies all bytes.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let length = self.view.byte_length().unwrap_or(0);
+        let bytes = self.view.buffer().bytes.borrow();
+        let from = self.view.offset;
+        bytes
+            .as_ref()
+            .map_or(Vec::new(), |bytes| bytes[from..from + length].to_vec())
+    }
+
+    /// Overwrites the first bytes. There must be enough.
+    pub fn write_bytes(&self, new: &[u8]) {
+        write_bytes(self, 0, new);
+    }
+
     /// Returns where an element starts in the buffer.
     pub fn position(&self, index: usize) -> Option<usize> {
         (index < self.length()?).then(|| self.view.offset + index * self.kind.size())
@@ -160,6 +175,19 @@ impl Vm {
             length: Some(bytes as usize),
         };
         Ok(self.wrap_view(prototype, kind, view))
+    }
+
+    /// Creates a `Uint8Array`.
+    pub(crate) fn new_byte_array(
+        &mut self,
+        prototype: Gc<Object>,
+        bytes: &[u8],
+    ) -> Result<Gc<Object>> {
+        let array = self.new_typed_array(prototype, ElementKind::Uint8, bytes.len() as u64)?;
+        typed_array(&array)
+            .expect("just created")
+            .write_bytes(bytes);
+        Ok(array)
     }
 
     /// Creates an array of the same class as `like`, without asking for its species.

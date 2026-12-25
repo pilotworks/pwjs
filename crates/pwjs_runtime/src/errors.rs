@@ -237,8 +237,10 @@ impl Vm {
                     self.set_prototype(class, base);
                 }
                 None => {
-                    let methods: [(&str, u32, Builtin); 1] =
-                        [("captureStackTrace", 2, capture_stack_trace)];
+                    let methods: [(&str, u32, Builtin); 2] = [
+                        ("captureStackTrace", 2, capture_stack_trace),
+                        ("isError", 1, is_error),
+                    ];
                     self.define_methods(class, &methods);
                     base = Some(class);
                 }
@@ -257,6 +259,13 @@ impl Vm {
             self.define(prototype, key, value, Attributes::HIDDEN);
         }
     }
+}
+
+/// <https://tc39.es/ecma262/#sec-error.iserror>
+fn is_error(_: &mut Vm, _: Value, args: &[Value]) -> Result {
+    let object = arg(args, 0).downcast::<Object>();
+    let is_error = object.is_some_and(|object| matches!(object.kind, ObjectKind::Error(_)));
+    Ok(Value::from_bool(is_error))
 }
 
 /// <https://tc39.es/ecma262/#sec-error-message>

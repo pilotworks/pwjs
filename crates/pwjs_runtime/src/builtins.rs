@@ -255,6 +255,7 @@ impl Vm {
         self.install_proxy();
         self.install_buffers();
         self.install_typed_arrays();
+        self.install_base64();
         self.install_atomics();
         self.install_weak_refs();
     }

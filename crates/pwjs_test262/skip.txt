@@ -33,10 +33,7 @@ feature tail-call-optimization: not decided, see parity.md
 path test/built-ins/AbstractModuleSource/: after M6
 path test/built-ins/Array/fromAsync/: after M6
 path test/built-ins/DisposableStack/: after M6
-path test/built-ins/Error/isError/: after M6
-path test/built-ins/Math/sumPrecise/: after M6
 path test/built-ins/ShadowRealm/: not part of the standard yet
 path test/built-ins/SuppressedError/: after M6
 path test/built-ins/Temporal/: after M6
-path test/built-ins/Uint8Array/: after M6
 feature IsHTMLDDA: only browsers have such an object
