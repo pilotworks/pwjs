@@ -312,7 +312,7 @@ unsafe impl Trace for Object {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         self.structure.get().trace(tracer);
         self.structure_for_children.get().trace(tracer);
-        self.slots.borrow().trace(tracer);
+        self.slots.iter().for_each(|value| value.trace(tracer));
         self.elements.borrow().trace(tracer);
         match &self.kind {
             ObjectKind::Ordinary

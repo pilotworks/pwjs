@@ -82,7 +82,7 @@ impl PropertyIc {
         let entry = self.first.get();
         match entry.found {
             Found::Own(slot) if entry.structure == Some(object.structure.get()) => {
-                Some(object.slots.borrow()[slot as usize])
+                Some(object.slots.get(slot as usize))
             }
             _ => None,
         }
@@ -95,7 +95,7 @@ impl PropertyIc {
         match entry.found {
             Found::Own(slot) if entry.structure == Some(object.structure.get()) => {
                 // The write barrier goes here.
-                object.slots.borrow_mut()[slot as usize] = value;
+                object.slots.set(slot as usize, value);
                 true
             }
             _ => false,
@@ -192,7 +192,7 @@ impl Vm {
         if !object.is_incomplete.get() {
             match ic.find(object.structure.get()) {
                 Some(Found::Own(slot) | Found::OwnReadOnly(slot)) => {
-                    return Ok(object.slots.borrow()[slot as usize]);
+                    return Ok(object.slots.get(slot as usize));
                 }
                 Some(Found::Prototype {
                     holder,
@@ -200,7 +200,7 @@ impl Vm {
                     epoch,
                     is_accessor,
                 }) if epoch == self.prototype_epoch => {
-                    let value = holder.slots.borrow()[slot as usize];
+                    let value = holder.slots.get(slot as usize);
                     if !is_accessor {
                         return Ok(value);
                     }
@@ -297,7 +297,7 @@ impl Vm {
                 holder,
                 slot,
                 epoch,
-            } if epoch == self.prototype_epoch => return Ok(holder.slots.borrow()[slot as usize]),
+            } if epoch == self.prototype_epoch => return Ok(holder.slots.get(slot as usize)),
             _ => {}
         }
         let mut found = None;
@@ -343,7 +343,7 @@ impl Vm {
         match ic.find(structure) {
             Some(Found::Own(slot)) => {
                 // The write barrier goes here.
-                object.slots.borrow_mut()[slot as usize] = value;
+                object.slots.set(slot as usize, value);
                 return Ok(());
             }
             Some(Found::Added { next, epoch })
@@ -421,7 +421,7 @@ impl Vm {
     fn push_slot(&mut self, object: &Object, next: Gc<Structure>, value: Value) {
         // The write barrier goes here.
         object.structure.set(next);
-        object.slots.borrow_mut().push(value);
+        object.slots.push(value);
         self.heap.add_bytes(size_of::<Value>());
     }
 }

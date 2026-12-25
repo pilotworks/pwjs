@@ -26,6 +26,7 @@ use crate::property::{Attributes, Descriptor, PropertyKey, Slot};
 use crate::proxies::ProxyData;
 use crate::regexps::{RegExpData, RegExpStringIterator};
 use crate::rooted::RootedVec;
+use crate::slots::Slots;
 use crate::structure::Structure;
 use crate::typed_arrays::{TypedArray, numeric_index};
 use crate::value::Value;
@@ -35,7 +36,7 @@ use crate::weak_refs::{Registry, WeakCell};
 pub struct Object {
     pub(crate) structure: Cell<Gc<Structure>>,
     /// The values of the properties that the structure describes.
-    pub(crate) slots: RefCell<Vec<Value>>,
+    pub(crate) slots: Slots,
     pub(crate) elements: RefCell<Elements>,
     pub(crate) is_extensible: Cell<bool>,
     /// The structure of objects that have this one as their prototype.
@@ -204,7 +205,7 @@ impl Object {
         );
         Self {
             structure: Cell::new(structure),
-            slots: RefCell::default(),
+            slots: Slots::new(),
             elements: RefCell::default(),
             is_extensible: Cell::new(true),
             structure_for_children: Cell::new(None),
@@ -222,7 +223,7 @@ impl Object {
             ObjectKind::FinalizationRegistry(registry) => registry.bytes(),
             _ => 0,
         };
-        own + self.slots.borrow().len() * size_of::<Value>() + self.elements.borrow().bytes()
+        own + self.slots.len() * size_of::<Value>() + self.elements.borrow().bytes()
     }
 
     pub(crate) fn as_function(&self) -> Option<&Function> {
@@ -399,7 +400,7 @@ impl Vm {
                     });
                 }
                 let (slot, attributes) = object.structure.get().lookup(key)?;
-                let value = object.slots.borrow()[slot];
+                let value = object.slots.get(slot);
                 Some(Slot { value, attributes })
             }
         }
@@ -474,7 +475,7 @@ impl Vm {
             self.note_prototype_change(&object);
             let next = self.extend_structure(structure, key, attributes);
             object.structure.set(next);
-            object.slots.borrow_mut().push(value);
+            object.slots.push(value);
             self.heap.add_bytes(size_of::<Value>());
             return;
         };
@@ -483,7 +484,7 @@ impl Vm {
             self.make_dictionary(object)
                 .set_attributes(slot, attributes);
         }
-        object.slots.borrow_mut()[slot] = value;
+        object.slots.set(slot, value);
     }
 
     fn make_dictionary(&mut self, object: Gc<Object>) -> Gc<Structure> {
@@ -517,8 +518,7 @@ impl Vm {
             self.note_prototype_change(&object);
             let kept = self.make_dictionary(object).remove(key);
             if let Some(kept) = kept {
-                let mut slots = object.slots.borrow_mut();
-                *slots = kept.into_iter().map(|slot| slots[slot]).collect();
+                object.slots.keep(&kept);
             }
         }
         true

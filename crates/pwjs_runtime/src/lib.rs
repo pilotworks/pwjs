@@ -40,6 +40,7 @@ mod property;
 mod proxies;
 mod regexps;
 mod rooted;
+mod slots;
 mod stack;
 mod strings;
 mod structure;
