@@ -112,6 +112,8 @@ impl Vm {
             jit_give_up_at: _,
             panic: _,
             object_image: _,
+            last_match,
+            self_hosted,
             interrupt: _,
             interrupt_address: _,
             jobs,
@@ -136,6 +138,8 @@ impl Vm {
             type_names.all().trace(tracer);
             names.all().trace(tracer);
             null_structure.trace(tracer);
+            last_match.trace(tracer);
+            self_hosted.trace(tracer);
             let functions = [
                 throw_type_error,
                 array_iterator_next,
@@ -376,6 +380,7 @@ unsafe impl Trace for Object {
             ObjectKind::DataView(view) => view.buffer.trace(tracer),
             ObjectKind::WeakRef(cell) => cell.trace(tracer),
             ObjectKind::FinalizationRegistry(registry) => registry.trace(tracer),
+            ObjectKind::Resources(resources) => resources.trace(tracer),
             ObjectKind::Promise(data) => data.trace(tracer),
             ObjectKind::RegExp(data) => data.trace(tracer),
             ObjectKind::RegExpStringIterator(iterator) => iterator.trace(tracer),

@@ -340,6 +340,21 @@ ops! {
     YieldDelegate [Dst Src Src] [],
     /// Destination, value, coroutine.
     Await [Dst Src Src] [],
+    // Resources of `using` declarations
+    /// Creates the list of what the end of a scope has to dispose of.
+    NewResources [Dst] [],
+    /// List, value. Adds the value, unless it is `undefined` or `null`. The integer is 1 for
+    /// `await using`.
+    AddResource [Src Src] [Int],
+    /// State, list. Disposes of everything. The state is how the scope ended, as for
+    /// `finally`: 1 in the first register if with the exception in the second one. Errors
+    /// change that.
+    Dispose [Src Src] [],
+    /// Value, state, list. Goes on until there is something to wait for, or jumps once
+    /// everything is done.
+    DisposeNext [Dst Src Src] [Target],
+    /// State, result of an `AwaitCatch`. If that is an error, changes the state.
+    DisposeResult [Src Src] [],
     /// Like `Await`, with a second destination that is 0 or 2.
     AwaitCatch [Dst Src Src] [],
     /// Destination, coroutine, value. Settles the promise, and loads it.

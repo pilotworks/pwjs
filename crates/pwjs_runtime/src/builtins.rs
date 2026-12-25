@@ -170,8 +170,11 @@ impl Vm {
         self.define_methods(prototype, &ARRAY_METHODS);
         let class = self.define_class("Array", 1, Box::new(array_constructor), prototype);
         self.array_class = Some(class);
-        let methods: [(&str, u32, Builtin); 3] = [
+        let methods: [(&str, u32, Builtin); 4] = [
             ("from", 1, array_from),
+            ("fromAsync", 1, |vm, this, args| {
+                vm.call_self_hosted("fromAsync", this, args)
+            }),
             ("isArray", 1, array_is_array),
             ("of", 0, array_of),
         ];
@@ -258,6 +261,7 @@ impl Vm {
         self.install_base64();
         self.install_atomics();
         self.install_weak_refs();
+        self.install_resources();
     }
 
     pub(crate) fn new_native(&mut self, function: NativeFunction) -> Gc<Object> {
@@ -873,6 +877,7 @@ pub(crate) fn object_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result 
             | ObjectKind::DataView(_)
             | ObjectKind::WeakRef(_)
             | ObjectKind::FinalizationRegistry(_)
+            | ObjectKind::Resources(_)
             | ObjectKind::Promise(_)
             | ObjectKind::RegExpStringIterator(_)
             | ObjectKind::Coroutine(_)

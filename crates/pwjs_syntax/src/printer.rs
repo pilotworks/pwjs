@@ -203,6 +203,8 @@ impl Display for VarDecl<'_> {
         f.write_str(match self.kind {
             VarKind::Var => "(var",
             VarKind::Let => "(let",
+            VarKind::Using => "(using",
+            VarKind::AwaitUsing => "(await-using",
             VarKind::Const => "(const",
         })?;
         for Declarator { target, init } in self.declarators {

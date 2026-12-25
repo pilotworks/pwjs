@@ -697,6 +697,18 @@ impl Vm {
                     // SAFETY: as above.
                     check!(unsafe { self.delegation_op(op, frame, [a, b, c], word) });
                 }
+                Op::NewResources | Op::AddResource | Op::Dispose | Op::DisposeResult => {
+                    let word = if op == Op::AddResource { word!() } else { 0 };
+                    // SAFETY: as above.
+                    check!(unsafe { self.resource_op(op, frame, [a, b], word) });
+                }
+                Op::DisposeNext => {
+                    let target = word!();
+                    // SAFETY: as above.
+                    if check!(unsafe { self.dispose_next_op(frame, [a, b, c]) }) {
+                        pc = target;
+                    }
+                }
                 Op::AsyncIteratorValue => {
                     let target = word!();
                     // SAFETY: as above.

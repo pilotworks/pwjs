@@ -1,0 +1,6 @@
+|||||||||
+c|d||abcde|bcd|bcd|d|a|e|abcde
+|||xay|a|a||x|y|xay
+|||xay|a|a||x|y|xay
+|||new|a|a||x|y|new
+k|v||k=v|k=v|k=v|v|||k=v

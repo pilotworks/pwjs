@@ -246,6 +246,17 @@ pub enum VarKind {
     Var,
     Let,
     Const,
+    /// `using`. Like `const`, but the end of the scope disposes of the value.
+    Using,
+    /// `await using`
+    AwaitUsing,
+}
+
+impl VarKind {
+    /// Whether the end of the scope disposes of the value.
+    pub fn is_using(self) -> bool {
+        matches!(self, Self::Using | Self::AwaitUsing)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

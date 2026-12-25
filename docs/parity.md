@@ -58,7 +58,7 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | Iterator helpers | M4 | 🟡 | complete, with `Iterator.concat`; test262 passes, apart from tests that need later features |
 | `Set` operations | M4 | 🟡 | complete; test262 passes, apart from tests that need later features |
 | `Promise` | M5 | 🟡 | complete, including `withResolvers`, `try` and `AggregateError`; test262 passes, apart from tests that need later features |
-| `RegExp` | M6 | 🟡 | complete, with the `v` flag, named groups and lookbehind. Known failures of the engine, see D-08. The static properties such as `RegExp.$1` are missing |
+| `RegExp` | M6 | 🟡 | complete, with the `v` flag, named groups and lookbehind. Known failures of the engine, see D-08. |
 | `RegExp.escape`, pattern modifiers | M6 | ✅ | |
 | `Proxy`, `Reflect` | M6 | 🟡 | complete; test262 passes, apart from tests that need later features |
 | `ArrayBuffer`, `TypedArray`, `DataView` | M6 | 🟡 | complete, with resizable buffers and `Float16Array`; test262 passes, apart from tests that need later features. A buffer has less than 4 GiB |
@@ -71,10 +71,10 @@ Standardization status and V8/JSC support change quickly for this group. Check t
 
 | Feature | Milestone | pwjs |
 |---|---|---|
-| `Array.fromAsync` | after M6 | ⬜ |
-| `Error.isError`, `Math.sumPrecise` | after M6 | ⬜ |
-| `Uint8Array` to and from base64 and hex | after M6 | ⬜ |
-| `using`, `await using` | after M6 | ⬜ |
+| `Array.fromAsync` | after M6 | ✅ |
+| `Error.isError`, `Math.sumPrecise` | after M6 | ✅ |
+| `Uint8Array` to and from base64 and hex | after M6 | ✅ |
+| `using`, `await using` | after M6 | ✅ |
 | `Temporal` | after M6 | ⬜ |
 | Decorators | unscheduled | ⬜ |
 
@@ -108,7 +108,7 @@ In strict mode, `missing = value` looks up the variable only after evaluating th
 | Baseline JIT | Sparkplug | Baseline | yes, only on ARM64 so far | M8 | 🟡 |
 | Mid-tier JIT | Maglev | DFG | no | | ⛔ |
 | Optimizing JIT | TurboFan | FTL | yes, only for loops so far | M10 | 🟡 |
-| Generational GC | yes, moving | yes, non-moving | yes, non-moving | M9 | ⬜ |
+| Generational GC | yes, moving | yes, non-moving | yes, non-moving | M9 | ✅ |
 | Concurrent GC | yes | yes | unscheduled | | ⬜ |
 | Background-thread JIT | yes | yes | unscheduled | | ⬜ |
 

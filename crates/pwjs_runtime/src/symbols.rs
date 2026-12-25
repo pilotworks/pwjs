@@ -35,7 +35,9 @@ macro_rules! well_known {
 }
 
 well_known! {
+    async_dispose = "asyncDispose",
     async_iterator = "asyncIterator",
+    dispose = "dispose",
     has_instance = "hasInstance",
     is_concat_spreadable = "isConcatSpreadable",
     iterator = "iterator",

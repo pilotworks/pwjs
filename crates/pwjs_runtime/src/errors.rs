@@ -9,8 +9,9 @@ use crate::builtins::{Builtin, Result, arg};
 use crate::cells::Symbol;
 use crate::code::Code;
 use crate::error::{Error, ErrorKind, Pending, Throw};
-use crate::object::{Object, ObjectKind};
+use crate::object::{NativeCall, Object, ObjectKind};
 use crate::property::{Attributes, PropertyKey};
+use crate::resources::construct_suppressed;
 use crate::value::Value;
 use crate::vm::{Proto, Vm};
 
@@ -103,7 +104,12 @@ impl Vm {
     }
 
     /// Creates an error object. A message that is `undefined` is left out.
-    fn new_error(&mut self, kind: ErrorKind, prototype: Gc<Object>, message: Value) -> Gc<Object> {
+    pub(crate) fn new_error(
+        &mut self,
+        kind: ErrorKind,
+        prototype: Gc<Object>,
+        message: Value,
+    ) -> Gc<Object> {
         let mut header = kind.name().to_owned();
         if let Some(message) = message.downcast::<crate::cells::JsString>()
             && !message.units().is_empty()
@@ -246,17 +252,29 @@ impl Vm {
                 }
             }
         }
-        let prototype = self.proto(Proto::AggregateError);
-        self.set_prototype(prototype, Some(self.error_prototypes[0]));
-        let call = Box::new(construct_aggregate);
-        let class = self.define_class("AggregateError", 2, call, prototype);
-        self.set_prototype(class, base);
-        for (key, text) in [
-            (self.names.name, "AggregateError"),
-            (self.names.message, ""),
-        ] {
-            let value = self.new_string_from(text);
-            self.define(prototype, key, value, Attributes::HIDDEN);
+        let classes: [(Proto, &str, u32, NativeCall); 2] = [
+            (
+                Proto::AggregateError,
+                "AggregateError",
+                2,
+                Box::new(construct_aggregate),
+            ),
+            (
+                Proto::SuppressedError,
+                "SuppressedError",
+                3,
+                Box::new(construct_suppressed),
+            ),
+        ];
+        for (prototype, name, length, call) in classes {
+            let prototype = self.proto(prototype);
+            self.set_prototype(prototype, Some(self.error_prototypes[0]));
+            let class = self.define_class(name, length, call, prototype);
+            self.set_prototype(class, base);
+            for (key, text) in [(self.names.name, name), (self.names.message, "")] {
+                let value = self.new_string_from(text);
+                self.define(prototype, key, value, Attributes::HIDDEN);
+            }
         }
     }
 }

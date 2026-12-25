@@ -1,0 +1,15 @@
+block: body -2 -1
+function: ret -a end -b -a
+for-of: b -1 -2 b -3 b -4
+labels: -x1 -x2
+errors: -2 -1 SuppressedError 1 2 0
+generator: 1 -g
+static: in -static
+names: 3
+stack: true v5 d
+async: body -3 -2 ~1 =1
+for await: it ~p =p it ~q =q caught q
+async stack: d -8 ~7 =7
+fromAsync: 2,4 5,6
+null: n
+done

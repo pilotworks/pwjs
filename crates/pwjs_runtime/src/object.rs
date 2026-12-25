@@ -26,6 +26,7 @@ use crate::promises::PromiseData;
 use crate::property::{Attributes, Descriptor, PropertyKey, Slot};
 use crate::proxies::ProxyData;
 use crate::regexps::{RegExpData, RegExpStringIterator};
+use crate::resources::Resources;
 use crate::rooted::RootedVec;
 use crate::slots::{InlineSlots, Slots};
 use crate::structure::Structure;
@@ -87,6 +88,7 @@ pub(crate) enum ObjectKind {
     DataView(View),
     WeakRef(Gc<WeakCell>),
     FinalizationRegistry(Box<Registry>),
+    Resources(Box<Resources>),
     Promise(PromiseData),
     RegExp(RegExpData),
     RegExpStringIterator(RegExpStringIterator),

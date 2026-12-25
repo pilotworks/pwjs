@@ -366,6 +366,8 @@ struct Compiler<'a, 't> {
     control: Vec<Control<'a>>,
     /// The labels in front of the statement being compiled.
     pending_labels: &'a [Ident<'a>],
+    /// The register with the list for `using` declarations, inside of a scope with some.
+    resources: Option<Reg>,
     /// Where an optional chain goes when it finds `undefined` or `null`.
     chain_exit: Option<Label>,
 }
@@ -430,11 +432,17 @@ enum Binds {
     New,
 }
 
+/// Returns what `with_resources` needs for the declaration in the head of a loop.
+fn disposal(decl: &VarDecl<'_>, span: Span) -> Option<(u32, bool)> {
+    let is_async = decl.kind == VarKind::AwaitUsing;
+    decl.kind.is_using().then_some((span.start, is_async))
+}
+
 impl From<VarKind> for Binds {
     fn from(kind: VarKind) -> Self {
         match kind {
             VarKind::Var => Self::Existing,
-            VarKind::Let | VarKind::Const => Self::New,
+            _ => Self::New,
         }
     }
 }
@@ -506,6 +514,7 @@ impl<'a, 't> Compiler<'a, 't> {
             completion: None,
             control: Vec::new(),
             pending_labels: &[],
+            resources: None,
             chain_exit: None,
         }
     }
@@ -1127,7 +1136,101 @@ impl<'a, 't> Compiler<'a, 't> {
     // Statements
 
     fn stmts(&mut self, stmts: &'a [Stmt<'a>]) -> Result<()> {
-        stmts.iter().try_for_each(|stmt| self.stmt(stmt))
+        let kinds = stmts.iter().filter_map(|stmt| match &stmt.kind {
+            StmtKind::Var(decl) if decl.kind.is_using() => Some((decl.kind, stmt.span.start)),
+            _ => None,
+        });
+        let mut disposal = None;
+        for (kind, source) in kinds {
+            // One `await using` makes everything wait.
+            let is_async = kind == VarKind::AwaitUsing;
+            let (_, was_async) = disposal.unwrap_or((source, false));
+            disposal = Some((source, is_async || was_async));
+        }
+        self.with_resources(disposal, |c| stmts.iter().try_for_each(|stmt| c.stmt(stmt)))
+    }
+
+    /// Compiles code with `using` declarations, and disposes of their values at the end.
+    /// `disposal` is where in the source an error from that belongs, and whether to wait.
+    /// Does nothing more than `body` if that is `None`.
+    fn with_resources(
+        &mut self,
+        disposal: Option<(u32, bool)>,
+        body: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let Some((source, is_async)) = disposal else {
+            return body(self);
+        };
+        let mark = self.builder.mark();
+        let list = self.builder.alloc();
+        self.builder.emit(Op::NewResources, &[list]);
+        // Like a `finally` block.
+        let label = self.builder.new_label();
+        let (next, value) = (self.builder.alloc(), self.builder.alloc());
+        self.control.push(Control::Finally(Finally {
+            label,
+            next,
+            value,
+            exits: Vec::new(),
+        }));
+        let start = self.builder.position();
+        let outer = self.resources.replace(list);
+        body(self)?;
+        self.resources = outer;
+        let exits = self.finish_protected(start);
+
+        if is_async {
+            let result = self.builder.alloc();
+            self.builder.alloc();
+            let (again, done) = (self.builder.new_label(), self.builder.new_label());
+            self.builder.bind(again);
+            let position = self.builder.position();
+            self.builder.positions.push((position, source));
+            self.builder
+                .jump(Op::DisposeNext, &[result, next, list], done);
+            let operands = [result, result, self.coroutine()];
+            self.builder.emit_at(source, Op::AwaitCatch, &operands);
+            self.builder.emit(Op::DisposeResult, &[next, result]);
+            self.builder.jump(Op::Loop, &[], again);
+            self.builder.bind(done);
+        } else {
+            self.builder.emit_at(source, Op::Dispose, &[next, list]);
+        }
+        self.leave_finally(next, value, exits, source);
+        self.builder.release(mark);
+        Ok(())
+    }
+
+    /// Ends the blocks before a `finally` block, which comes next. Returns the ways out of
+    /// them.
+    fn finish_protected(&mut self, start: u32) -> Vec<Exit> {
+        // The way in without an exception, then the one with an exception.
+        let Some(Control::Finally(Finally {
+            label,
+            next,
+            value,
+            exits,
+        })) = self.control.pop()
+        else {
+            unreachable!("nested statements remove their entries");
+        };
+        self.builder.emit(Op::LoadInt, &[next, 0]);
+        self.builder.jump(Op::Jump, &[], label);
+        let end = self.builder.position();
+        self.builder.handle(start, end, &[], value);
+        self.builder.emit(Op::LoadInt, &[next, 1]);
+        self.builder.bind(label);
+        exits
+    }
+
+    /// Goes on after a `finally` block.
+    fn leave_finally(&mut self, next: Reg, value: Reg, exits: Vec<Exit>, source: u32) {
+        self.when(next, 1, |c| {
+            c.builder.emit_at(source, Op::Throw, &[value]);
+        });
+        for (exit, index) in exits.into_iter().zip(2..) {
+            self.when(next, index, |c| c.leave(exit, Some(value)));
+        }
     }
 
     fn stmt(&mut self, stmt: &'a Stmt<'a>) -> Result<()> {
@@ -1581,16 +1684,7 @@ impl<'a, 't> Compiler<'a, 't> {
             return Ok(());
         };
 
-        // The way in without an exception, then the one with an exception.
-        let Some(Control::Finally(Finally { label, exits, .. })) = self.control.pop() else {
-            unreachable!("nested statements remove their entries");
-        };
-        self.builder.emit(Op::LoadInt, &[next, 0]);
-        self.builder.jump(Op::Jump, &[], label);
-        let end = self.builder.position();
-        self.builder.handle(start, end, &[], value);
-        self.builder.emit(Op::LoadInt, &[next, 1]);
-        self.builder.bind(label);
+        let exits = self.finish_protected(start);
 
         // The block does not change the completion value, unless it is left early.
         let saved = self.completion.map(|completion| {
@@ -1604,12 +1698,7 @@ impl<'a, 't> Compiler<'a, 't> {
             self.builder.emit(Op::Move, &[completion, saved]);
         }
 
-        self.when(next, 1, |c| {
-            c.builder.emit_at(span.start, Op::Throw, &[value]);
-        });
-        for (exit, index) in exits.into_iter().zip(2..) {
-            self.when(next, index, |c| c.leave(exit, Some(value)));
-        }
+        self.leave_finally(next, value, exits, span.start);
         Ok(())
     }
 
@@ -1669,6 +1758,16 @@ impl<'a, 't> Compiler<'a, 't> {
                 }
                 continue;
             }
+            if decl.kind.is_using() {
+                let mark = self.builder.mark();
+                let value = self.builder.alloc();
+                let init = init.as_ref().expect("the parser checked");
+                self.named_expr(init, name.name, value)?;
+                self.add_resource(decl.kind, value, name.span.start);
+                self.bind(target, value, Binds::New)?;
+                self.builder.release(mark);
+                continue;
+            }
             self.initialize_new(name, |c, dst| match init {
                 Some(init) => c.named_expr(init, name.name, dst),
                 None => {
@@ -1678,6 +1777,13 @@ impl<'a, 't> Compiler<'a, 't> {
             })?;
         }
         Ok(())
+    }
+
+    fn add_resource(&mut self, kind: VarKind, value: Reg, source: u32) {
+        let list = self.resources.expect("the scope has a list");
+        let is_async = u32::from(kind == VarKind::AwaitUsing);
+        self.builder
+            .emit_at(source, Op::AddResource, &[list, value, is_async]);
     }
 
     /// Gives a new variable its first value, after which it can be used.
@@ -2348,6 +2454,14 @@ impl<'a, 't> Compiler<'a, 't> {
     }
 
     fn for_(&mut self, for_: &'a For<'a>, span: Span, labels: &'a [Ident<'a>]) -> Result<()> {
+        let disposal = match &for_.init {
+            Some(ForInit::Var(decl)) => disposal(decl, span),
+            _ => None,
+        };
+        self.with_resources(disposal, |c| c.plain_for(for_, span, labels))
+    }
+
+    fn plain_for(&mut self, for_: &'a For<'a>, span: Span, labels: &'a [Ident<'a>]) -> Result<()> {
         // Each iteration gets a copy of the `let` variables, so that closures
         // from different iterations do not share them.
         let mut iteration_env = None;
@@ -2401,6 +2515,9 @@ impl<'a, 't> Compiler<'a, 't> {
             ForInHead::Target(target) => self.bind(target, value, Binds::Existing),
             ForInHead::Var(decl) => {
                 let target = &decl.declarators[0].target;
+                if decl.kind.is_using() {
+                    self.add_resource(decl.kind, value, target.span().start);
+                }
                 self.bind(target, value, Binds::from(decl.kind))
             }
         }
@@ -2486,9 +2603,38 @@ impl<'a, 't> Compiler<'a, 't> {
         } else {
             self.builder.jump(Op::IteratorNext, &[value, iterator], end);
         }
-        self.bind_iteration(&for_.head, env, value)?;
-        self.builder.release(value_mark);
-        self.loop_body(&for_.body, target)?;
+        let disposal = match &for_.head {
+            ForInHead::Var(decl) => disposal(decl, span),
+            ForInHead::Target(_) => None,
+        };
+        if disposal.is_some() {
+            // The end of each round disposes of its value, also if that is the last one.
+            let depth = self.control.len();
+            self.with_resources(disposal, |c| {
+                c.bind_iteration(&for_.head, env, value)?;
+                let break_label = c.builder.new_label();
+                let after = c.builder.new_label();
+                let inner = JumpTarget {
+                    break_label,
+                    ..target
+                };
+                c.loop_body(&for_.body, inner)?;
+                c.builder.jump(Op::Jump, &[], after);
+                c.builder.bind(break_label);
+                let exit = Exit::Jump {
+                    label: broken,
+                    depth,
+                };
+                c.leave(exit, None);
+                c.builder.bind(after);
+                Ok(())
+            })?;
+            self.builder.release(value_mark);
+        } else {
+            self.bind_iteration(&for_.head, env, value)?;
+            self.builder.release(value_mark);
+            self.loop_body(&for_.body, target)?;
+        }
         self.builder.jump(Op::Loop, &[], start);
         let last = self.builder.position();
         let Some(Control::Iterator(_, _, holes) | Control::AsyncIterator(_, _, holes)) =

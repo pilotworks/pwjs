@@ -33,6 +33,7 @@ scripts! {
     inline_caches,
     inlining,
     instances,
+    last_match,
     loops,
     object_lists,
     object_literals,
@@ -41,4 +42,5 @@ scripts! {
     proxy,
     regexp,
     typed_arrays,
+    using,
 }

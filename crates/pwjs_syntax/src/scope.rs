@@ -562,7 +562,7 @@ impl<'a> Analyzer<'a> {
         let kind = match decl.kind {
             VarKind::Var => return Ok(()),
             VarKind::Let => BindingKind::Let,
-            VarKind::Const => BindingKind::Const,
+            VarKind::Const | VarKind::Using | VarKind::AwaitUsing => BindingKind::Const,
         };
         for Declarator { target, .. } in decl.declarators {
             self.declare_names(target, |a, name| a.declare_lexical(name, kind))?;

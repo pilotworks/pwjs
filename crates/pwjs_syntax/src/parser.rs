@@ -33,6 +33,7 @@ pub enum ParseErrorKind {
     TooDeep,
     InvalidAssignmentTarget,
     MissingInitializer,
+    MisplacedUsing,
     LetInLexicalDeclaration,
     UnaryBeforeExponent,
     ReservedInStrictMode,
@@ -110,6 +111,7 @@ impl fmt::Display for ParseError {
             Unsupported(feature) => return write!(f, "not supported yet: {feature}"),
             TooDeep => "source is nested too deeply",
             InvalidAssignmentTarget => "invalid assignment target",
+            MisplacedUsing => "`using` is not allowed here",
             MissingInitializer => "missing initializer in declaration",
             LetInLexicalDeclaration => "`let` is not a valid name in a lexical declaration",
             UnaryBeforeExponent => "parenthesize the unary expression before `**`",
@@ -203,6 +205,8 @@ pub fn parse_eval<'a>(
         parser.context.rules = rules;
         parser.context.strict = strict;
         let body = parser.parse_body(T::Eof)?;
+        // The end of a script is not the end of its variables.
+        parser.check_no_using(body)?;
         let strict = parser.context.strict;
         Ok(Program { body, strict })
     })
@@ -303,6 +307,12 @@ struct Label<'a> {
     is_loop: bool,
 }
 
+/// Whether the token is a contextual keyword.
+fn is_word(token: &Token<'_>, word: &str) -> bool {
+    matches!(&token.value, TokenValue::Name { name, escaped: false }
+        if token.kind == T::Identifier && name == word)
+}
+
 impl<'a> Parser<'a> {
     fn new(arena: &'a Arena, source: &'a str) -> Result<Self> {
         Self::with_lexer(arena, Lexer::new(source)?, source)
@@ -336,8 +346,7 @@ impl<'a> Parser<'a> {
 
     /// Whether the current token is this contextual word, written literally.
     fn at_word(&self, word: &str) -> bool {
-        matches!(&self.current.value, TokenValue::Name { name, escaped: false }
-            if self.at(T::Identifier) && name == word)
+        is_word(&self.current, word)
     }
 
     fn peek(&self) -> Result<Token<'a>> {
@@ -794,6 +803,10 @@ impl<'a> Parser<'a> {
                 self.advance()?;
                 self.parse_lexical_declaration(VarKind::Let)?
             }
+            T::Identifier if self.at_using()?.is_some() => {
+                let kind = self.eat_using()?.expect("just checked");
+                self.parse_lexical_declaration(kind)?
+            }
             T::Class => StmtKind::Class(self.nested(|p| p.parse_class(true))?),
             _ => {
                 self.context.allows_labeled_function = true;
@@ -823,6 +836,50 @@ impl<'a> Parser<'a> {
             ))
     }
 
+    /// Whether a `using` or `await using` declaration starts here. Both words are also valid
+    /// names, so what follows decides.
+    fn at_using(&self) -> Result<Option<VarKind>> {
+        let is_name = |token: &Token<'a>| {
+            // `in` and `instanceof` are not names, so this is no expression.
+            matches!(token.kind, T::Identifier | T::EscapedKeyword) && !token.newline_before
+        };
+        let next = self.peek()?;
+        if self.at_word("using") {
+            return Ok(is_name(&next).then_some(VarKind::Using));
+        }
+        if !self.at_word("await") || !self.context.flow.is_async() || !is_name(&next) {
+            return Ok(None);
+        }
+        let mut lexer = self.lexer.clone();
+        let using = lexer.next_token()?;
+        let is_using = is_word(&using, "using");
+        Ok((is_using && is_name(&lexer.next_token()?)).then_some(VarKind::AwaitUsing))
+    }
+
+    /// Consumes the words in front of the names.
+    fn eat_using(&mut self) -> Result<Option<VarKind>> {
+        let kind = self.at_using()?;
+        if kind == Some(VarKind::AwaitUsing) {
+            self.note_suspend()?;
+            self.has_top_level_await |= !self.context.in_function;
+            self.advance()?;
+        }
+        if kind.is_some() {
+            self.advance()?;
+        }
+        Ok(kind)
+    }
+
+    /// Fails if one of the statements itself is a `using` declaration.
+    fn check_no_using(&self, stmts: &[Stmt<'a>]) -> Result<()> {
+        let is_using =
+            |stmt: &&Stmt<'a>| matches!(stmt.kind, StmtKind::Var(decl) if decl.kind.is_using());
+        match stmts.iter().find(is_using) {
+            Some(stmt) => Err(error_at(stmt.span, ParseErrorKind::MisplacedUsing)),
+            None => Ok(()),
+        }
+    }
+
     fn parse_lexical_declaration(&mut self, kind: VarKind) -> Result<StmtKind<'a>> {
         let decl = self.parse_declarators(kind)?;
         self.check_initializers(&decl)?;
@@ -834,7 +891,11 @@ impl<'a> Parser<'a> {
     fn parse_declarators(&mut self, kind: VarKind) -> Result<VarDecl<'a>> {
         let mut declarators = Vec::new();
         loop {
-            let target = self.parse_binding_pattern()?;
+            let target = if kind.is_using() {
+                Pattern::Ident(self.parse_binding()?)
+            } else {
+                self.parse_binding_pattern()?
+            };
             if kind != VarKind::Var {
                 let mut names = Vec::new();
                 target.for_each_name(&mut |name| names.push(name));
@@ -862,7 +923,8 @@ impl<'a> Parser<'a> {
     /// needs no initializer.
     fn check_initializers(&self, decl: &VarDecl<'a>) -> Result<()> {
         let needs_one = |declarator: &&Declarator<'a>| {
-            decl.kind == VarKind::Const || declarator.target.as_ident().is_none()
+            !matches!(decl.kind, VarKind::Var | VarKind::Let)
+                || declarator.target.as_ident().is_none()
         };
         let mut missing = decl.declarators.iter().filter(|d| d.init.is_none());
         match missing.find(needs_one) {
@@ -1205,6 +1267,9 @@ impl<'a> Parser<'a> {
                 if !is_valid {
                     return Err(self.error(ParseErrorKind::InvalidForInDeclaration));
                 }
+                if kind == ForInKind::In && decl.kind.is_using() {
+                    return Err(self.unexpected(None));
+                }
                 ForInHead::Var(*decl)
             }
             // `for (async of ...` would look like the start of an arrow function.
@@ -1248,6 +1313,11 @@ impl<'a> Parser<'a> {
             T::Var => VarKind::Var,
             T::Const => VarKind::Const,
             T::Identifier if self.at_let_declaration()? => VarKind::Let,
+            // `for (using of of)` loops over `of`, with a variable that exists already.
+            T::Identifier if self.at_using()?.is_some() && !self.at_using_of()? => {
+                let kind = self.eat_using()?.expect("just checked");
+                return Ok(Some(ForInit::Var(self.parse_declarators(kind)?)));
+            }
             _ => {
                 let start = self.current.span.start;
                 let first = self.parse_assignment_or_pattern()?;
@@ -1257,6 +1327,16 @@ impl<'a> Parser<'a> {
         };
         self.advance()?;
         Ok(Some(ForInit::Var(self.parse_declarators(kind)?)))
+    }
+
+    fn at_using_of(&self) -> Result<bool> {
+        if !self.at_word("using") {
+            return Ok(false);
+        }
+        let mut lexer = self.lexer.clone();
+        let is_of = is_word(&lexer.next_token()?, "of");
+        // `for (using of = x;;)` declares `of`.
+        Ok(is_of && lexer.next_token()?.kind != T::Eq)
     }
 
     fn parse_optional_expression(&mut self, end: TokenKind) -> Result<Option<Expr<'a>>> {
@@ -1292,6 +1372,7 @@ impl<'a> Parser<'a> {
             self.parse_statements_until(&mut body, |kind| {
                 matches!(kind, T::Case | T::Default | T::RBrace)
             })?;
+            self.check_no_using(&body)?;
             cases.push(SwitchCase {
                 test,
                 body: self.arena.alloc_slice(&body),

@@ -217,6 +217,9 @@ impl Instruction {
             Op::CallEval => (b, count.saturating_add(2)),
             Op::GetIterator | Op::IteratorClose | Op::IteratorAbandon => (a, 3),
             Op::IteratorNext | Op::IteratorStep | Op::IteratorRest => (b, 3),
+            Op::Dispose => (a, 2),
+            Op::DisposeNext => (b, 2),
+            Op::DisposeResult => return [a..a + 2, b..b + 2, 0..0],
             // This one has pairs in all places.
             Op::DelegateCall => return [a..a + 2, b..b + 3, c..c + 2],
             _ => (0, 0),

@@ -9,10 +9,10 @@ use pwjs_syntax::is_line_terminator;
 use pwjs_syntax::regexp::{Match, RegExp, RegExpFlags};
 
 use crate::builtins::{Builtin, Result, arg};
-use crate::cells::JsString;
+use crate::cells::{Accessor, JsString};
 use crate::convert::to_boolean;
 use crate::error::ErrorKind;
-use crate::object::{Object, ObjectKind, is_callable};
+use crate::object::{NativeFunction, Object, ObjectKind, is_callable};
 use crate::operators::same_value;
 use crate::property::{Attributes, PropertyKey};
 use crate::rooted::RootedVec;
@@ -25,6 +25,36 @@ pub(crate) struct RegExpData {
     source: Cell<Gc<JsString>>,
     flags: Cell<Gc<JsString>>,
     program: RefCell<Rc<RegExp>>,
+    /// Whether `RegExp` itself created it. Only then do the static properties of that show the
+    /// last match.
+    is_plain: bool,
+}
+
+/// What the old static properties such as `RegExp.$1` show.
+/// <https://github.com/tc39/proposal-regexp-legacy-features>
+#[derive(Default)]
+pub(crate) enum LastMatch {
+    /// There was no match yet.
+    #[default]
+    None,
+    /// The last match was by an instance of a subclass, which hides everything.
+    Hidden,
+    Of {
+        input: Gc<JsString>,
+        /// The string that the match is in.
+        text: Gc<JsString>,
+        groups: Vec<Option<std::ops::Range<usize>>>,
+    },
+}
+
+// SAFETY: reports the string.
+unsafe impl Trace for LastMatch {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        if let Self::Of { input, text, .. } = self {
+            input.trace(tracer);
+            text.trace(tracer);
+        }
+    }
 }
 
 // SAFETY: reports both strings. The program holds no cells.
@@ -120,6 +150,7 @@ impl Vm {
         let class = self.define_class("RegExp", 2, Box::new(constructor), prototype);
         self.regexp_class = Value::from_cell(class);
         self.define_methods(class, &[("escape", 1, escape)]);
+        self.install_last_match(class);
         let species = self.symbols.species;
         self.define_getter(class, species, "get [Symbol.species]", |_, this, _| {
             Ok(this)
@@ -165,6 +196,7 @@ impl Vm {
         prototype: Gc<Object>,
         source: Gc<JsString>,
         flags: Gc<JsString>,
+        is_plain: bool,
     ) -> Result {
         let program = self.compile_regexp(source.units(), flags.units())?;
         let structure = self.root_structure(Some(prototype));
@@ -174,6 +206,7 @@ impl Vm {
                 source: Cell::new(source),
                 flags: Cell::new(flags),
                 program: RefCell::new(program),
+                is_plain,
             }),
         ));
         let (key, zero) = (self.names.last_index, Value::from_i32(0));
@@ -184,7 +217,8 @@ impl Vm {
     /// Creates an object for a literal.
     pub(crate) fn regexp_literal(&mut self, source: Value, flags: Value) -> Result {
         let string = |value: Value| value.downcast().expect("the compiler emits strings");
-        self.create_regexp(self.proto(Proto::RegExp), string(source), string(flags))
+        let prototype = self.proto(Proto::RegExp);
+        self.create_regexp(prototype, string(source), string(flags), true)
     }
 
     /// Creates a regular expression from a pattern given as any value.
@@ -192,7 +226,7 @@ impl Vm {
         let source = self.pattern_string(pattern)?;
         let flags = JsString::new(flags.encode_utf16().collect::<Vec<_>>());
         let flags = self.alloc(flags);
-        self.create_regexp(self.proto(Proto::RegExp), source, flags)
+        self.create_regexp(self.proto(Proto::RegExp), source, flags, true)
     }
 
     /// Converts a pattern or flags, for which `undefined` is the same as an empty string.
@@ -204,7 +238,7 @@ impl Vm {
     }
 
     /// <https://tc39.es/ecma262/#sec-tolength>
-    fn to_length(&mut self, value: Value) -> Result<f64> {
+    pub(crate) fn to_length(&mut self, value: Value) -> Result<f64> {
         let length = self.to_integer(value)?;
         Ok(length.clamp(0.0, crate::numbers::MAX_SAFE_INTEGER))
     }
@@ -279,6 +313,17 @@ impl Vm {
         if keeps_index {
             let end = found.as_ref().map_or(0, Match::end);
             self.set_last_index(this, end as f64)?;
+        }
+        if let Some(found) = &found {
+            self.last_match = if data.is_plain {
+                LastMatch::Of {
+                    input: string,
+                    text: string,
+                    groups: found.groups().collect(),
+                }
+            } else {
+                LastMatch::Hidden
+            };
         }
         Ok(found.map(|found| (found, program.flags.has_indices)))
     }
@@ -435,14 +480,19 @@ fn constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
         (pattern, flags)
     };
     let prototype = vm.prototype_for(new_target, vm.proto(Proto::RegExp))?;
+    let is_plain = new_target.is_none_or(|class| Value::from_cell(class) == vm.regexp_class);
     let source = vm.pattern_string(source)?;
     let flags = vm.pattern_string(flags)?;
-    vm.create_regexp(prototype, source, flags)
+    vm.create_regexp(prototype, source, flags, is_plain)
 }
 
 /// <https://tc39.es/ecma262/#sec-regexp.prototype.compile>
 fn compile(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let object = this_regexp(vm, this)?;
+    if !regexp_data(&object).expect("just checked").is_plain {
+        let message = "`compile` does not work for subclasses of `RegExp`";
+        return Err(vm.throw(ErrorKind::TypeError, message));
+    }
     let (pattern, flags) = (arg(args, 0), arg(args, 1));
     let other = pattern.downcast::<Object>();
     let (source, flags) = if let Some(other) = other.as_deref().and_then(regexp_data) {
@@ -879,4 +929,120 @@ fn split(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let rest = vm.new_string(&units[start..]);
     push(vm, rest)?;
     Ok(result)
+}
+
+// The old static properties
+
+/// A property that shows a part of the last match.
+#[derive(Clone, Copy)]
+enum Part {
+    Input,
+    Whole,
+    LastGroup,
+    Before,
+    After,
+    Group(usize),
+}
+
+impl Vm {
+    fn install_last_match(&mut self, class: Gc<Object>) {
+        let mut names = vec![
+            ("input".to_owned(), Part::Input),
+            ("$_".to_owned(), Part::Input),
+            ("lastMatch".to_owned(), Part::Whole),
+            ("$&".to_owned(), Part::Whole),
+            ("lastParen".to_owned(), Part::LastGroup),
+            ("$+".to_owned(), Part::LastGroup),
+            ("leftContext".to_owned(), Part::Before),
+            ("$`".to_owned(), Part::Before),
+            ("rightContext".to_owned(), Part::After),
+            ("$'".to_owned(), Part::After),
+        ];
+        names.extend((1..10).map(|group| (format!("${group}"), Part::Group(group))));
+        for (name, part) in names {
+            let get = self.new_native(NativeFunction {
+                name: format!("get {name}"),
+                length: 0,
+                is_constructor: false,
+                intrinsic: Default::default(),
+                call: Box::new(move |vm: &mut Self, this, _: &[Value]| vm.last_match(this, part)),
+            });
+            let mut set = Value::UNDEFINED;
+            if matches!(part, Part::Input) {
+                set = Value::from_cell(self.new_native(NativeFunction {
+                    name: format!("set {name}"),
+                    length: 1,
+                    is_constructor: false,
+                    intrinsic: Default::default(),
+                    call: Box::new(set_input),
+                }));
+            }
+            let get = Value::from_cell(get);
+            let accessor = Value::from_cell(self.alloc(Accessor { get, set }));
+            let key = self.key_from_str(&name);
+            let attributes = Attributes::ACCESSOR | Attributes::CONFIGURABLE;
+            self.define(class, key, accessor, attributes);
+        }
+    }
+
+    fn check_regexp_class(&mut self, this: Value) -> Result<()> {
+        if this != self.regexp_class {
+            let message = "this property only works on `RegExp` itself";
+            return Err(self.throw(ErrorKind::TypeError, message));
+        }
+        Ok(())
+    }
+
+    fn last_match(&mut self, this: Value, part: Part) -> Result {
+        self.check_regexp_class(this)?;
+        let (input, string, groups) = match &self.last_match {
+            LastMatch::None => return Ok(self.new_string([])),
+            LastMatch::Hidden => {
+                let message = "the last match was by a subclass of `RegExp`";
+                return Err(self.throw(ErrorKind::TypeError, message));
+            }
+            LastMatch::Of {
+                input,
+                text,
+                groups,
+            } => (*input, *text, groups),
+        };
+        if matches!(part, Part::Input) {
+            return Ok(Value::from_cell(input));
+        }
+        let units = string.units();
+        let whole = groups.first().cloned().flatten().unwrap_or(0..0);
+        let range = match part {
+            Part::Input => unreachable!("handled above"),
+            Part::Whole => whole,
+            Part::LastGroup => match &groups[..] {
+                [_, .., last] => last.clone().unwrap_or(0..0),
+                _ => 0..0,
+            },
+            Part::Before => 0..whole.start,
+            Part::After => whole.end..units.len(),
+            Part::Group(group) => groups.get(group).cloned().flatten().unwrap_or(0..0),
+        };
+        let text = units[range].to_vec();
+        Ok(self.new_string(text))
+    }
+}
+
+/// Replaces only what `RegExp.input` shows.
+fn set_input(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    vm.check_regexp_class(this)?;
+    let new = vm.to_js_string(arg(args, 0))?;
+    vm.last_match = match std::mem::take(&mut vm.last_match) {
+        LastMatch::Of { text, groups, .. } => LastMatch::Of {
+            input: new,
+            text,
+            groups,
+        },
+        _ => LastMatch::Of {
+            input: new,
+            text: vm.alloc(JsString::new([])),
+            groups: Vec::new(),
+        },
+    };
+    Ok(Value::UNDEFINED)
 }

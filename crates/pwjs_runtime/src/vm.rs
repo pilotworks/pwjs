@@ -18,7 +18,7 @@ use crate::modules::ModuleLoader;
 use crate::object::{Function, NativeFunction, Object, ObjectKind};
 use crate::promises::Jobs;
 use crate::property::{Attributes, Names, PropertyKey};
-use crate::regexps::RegExpCache;
+use crate::regexps::{LastMatch, RegExpCache};
 use crate::rooted::RootLists;
 use crate::stack::{Frame, Stack};
 use crate::structure::Structure;
@@ -99,6 +99,9 @@ pub struct Vm {
     pub(crate) logs_gc: bool,
     /// See `LoopRequest::give_up_at`. Goes up with each loop.
     pub(crate) jit_give_up_at: Option<usize>,
+    pub(crate) last_match: LastMatch,
+    /// The functions of `self_hosted.js`, once something needed one.
+    pub(crate) self_hosted: Value,
     /// Tells scripts to stop.
     pub(crate) interrupt: Interrupt,
     /// Where the byte for that is. For machine code.
@@ -133,6 +136,7 @@ pub struct Vm {
 pub(crate) enum Proto {
     AggregateError,
     ArrayBuffer,
+    AsyncDisposableStack,
     AsyncFromSyncIterator,
     AsyncFunction,
     AsyncGenerator,
@@ -141,6 +145,7 @@ pub(crate) enum Proto {
     BigInt,
     DataView,
     Date,
+    DisposableStack,
     FinalizationRegistry,
     Generator,
     GeneratorFunction,
@@ -153,6 +158,7 @@ pub(crate) enum Proto {
     Set,
     SetIterator,
     SharedArrayBuffer,
+    SuppressedError,
     TypedArray,
     WeakMap,
     WeakRef,
@@ -318,6 +324,8 @@ impl Vm {
             jit_compiler: None,
             logs_gc: false,
             jit_give_up_at: None,
+            last_match: LastMatch::None,
+            self_hosted: Value::UNDEFINED,
             interrupt_address: interrupt.address(),
             interrupt,
             object_image: object_image(null_structure),
