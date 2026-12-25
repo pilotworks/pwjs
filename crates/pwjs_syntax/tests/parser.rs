@@ -193,7 +193,10 @@ fn arrays() {
         ("[a][0]", "([] (array a) 0)"),
     ]);
     assert_unexpected(&[("[a b]", "b"), ("[a", ""), ("a[]", "]")]);
-    assert_errors(InvalidAssignmentTarget, &["([a]) = b"]);
+    assert_errors(
+        InvalidAssignmentTarget,
+        &["[(a = 1)] = b", "[([a])] = b", "([a]) = b"],
+    );
 }
 
 #[test]
@@ -291,7 +294,194 @@ fn throw_and_try() {
         EvalOrArgumentsInStrictMode,
         &["'use strict'; try {} catch (eval) {}"],
     );
-    assert_errors(Unsupported("destructuring"), &["try {} catch ({ a }) {}"]);
+}
+
+#[test]
+fn binding_patterns() {
+    assert_trees(&[
+        (
+            "let [a, , b = 1, ...c] = d",
+            "(let ([a _ (= b 1) (... c)] d))",
+        ),
+        (
+            "var { a, b: c, d = 1, 'e': f = 2, [g]: h, ...i } = j",
+            "(var ({(a a) (b c) (d (= d 1)) (\"e\" (= f 2)) ([g] h) (... i)} j))",
+        ),
+        ("const [{ a: [b] }] = c", "(const ([{(a [b])}] c))"),
+        ("let {} = a, [] = b", "(let ({} a) ([] b))"),
+        ("let [...[a, b]] = c", "(let ([(... [a b])] c))"),
+        ("try {} catch ({ a }) {}", "(try (block) (catch {(a a)}))"),
+        (
+            "for (const [a, b] of c) ;",
+            "(for-of (const ([a b])) c (empty))",
+        ),
+        (
+            "for (var { a } in b) ;",
+            "(for-in (var ({(a a)})) b (empty))",
+        ),
+    ]);
+    assert_errors(
+        MissingInitializer,
+        &["let [a]", "var { a }", "for (let [a];;) ;"],
+    );
+    assert_errors(
+        RestNotLast,
+        &[
+            "let [...a, b] = c",
+            "let [...a,] = c",
+            "let [...a = 1] = b",
+            "let { ...a, b } = c",
+        ],
+    );
+    assert_errors(LetInLexicalDeclaration, &["let [let] = a"]);
+    assert_unexpected(&[
+        ("let [a.b] = c", "."),
+        ("let { a: b.c } = d", "."),
+        ("let { ...{ a } } = b", "{"),
+        ("let { if } = a", "}"),
+    ]);
+}
+
+#[test]
+fn assignment_patterns() {
+    assert_trees(&[
+        ("[a, b.c, d[0] = 1] = e", "(= [a (. b c) (= ([] d 0) 1)] e)"),
+        (
+            "({ a, b: c.d, e = 1, ...f.g } = h)",
+            "(= {(a a) (b (. c d)) (e (= e 1)) (... (. f g))} h)",
+        ),
+        ("[a, [b], { c }] = d", "(= [a [b] {(c c)}] d)"),
+        ("[(a), (b.c)] = d", "(= [a (. b c)] d)"),
+        ("[a] = [b] = c", "(= [a] (= [b] c))"),
+        ("[[a] = b] = c", "(= [(= [a] b)] c)"),
+        (
+            "({ __proto__: a, '__proto__': b } = c)",
+            "(= {(__proto__ a) (\"__proto__\" b)} c)",
+        ),
+        ("for ([a, b] of c) ;", "(for-of [a b] c (empty))"),
+        ("for ({ a = 1 } of b) ;", "(for-of {(a (= a 1))} b (empty))"),
+    ]);
+    assert_errors(
+        InvalidPattern,
+        &[
+            "[a + b] = c",
+            "[f()] = a",
+            "({ a() {} } = b)",
+            "({ get a() {} } = b)",
+            "({ ...[a] } = b)",
+        ],
+    );
+    assert_errors(
+        RestNotLast,
+        &["[...a, b] = c", "[...a,] = c", "({ ...a, } = b)"],
+    );
+    assert_errors(
+        InvalidAssignmentTarget,
+        &["([a]) = b", "({ a }) = b", "[a] += b", "[a]++"],
+    );
+    assert_errors(
+        EvalOrArgumentsInStrictMode,
+        &[
+            "'use strict'; [eval] = a",
+            "'use strict'; ({ eval = 1 } = a)",
+        ],
+    );
+    // Only a pattern may have these.
+    assert_errors(DuplicatePrototype, &["({ __proto__: a, __proto__: b })"]);
+    for source in [
+        "({ a = 1 })",
+        "f({ a = 1 })",
+        "[{ a = 1 }].b",
+        "({ a = 1 }) => {} + {b = 1}",
+        "({ a = 1 }), b",
+        "for ({ a = 1 };;) ;",
+        "a ? { b = 1 } : c",
+        "[...{ a = 1 }]",
+        "({ a: { b = 1 } })",
+    ] {
+        assert!(
+            matches!(error(source).0, UnexpectedToken { .. }),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn parameters() {
+    assert_trees(&[
+        (
+            "function f(a = 1, { b }, [c] = d, ...e) {}",
+            "(function f ((= a 1) {(b b)} (= [c] d) (... e)) { })",
+        ),
+        (
+            "(a = 1, { b, c = 2 }, [d], ...e) => a",
+            "(=> ((= a 1) {(b b) (c (= c 2))} [d] (... e)) a)",
+        ),
+        ("({ a }) => a", "(=> ({(a a)}) a)"),
+        ("([a] = b) => a", "(=> ((= [a] b)) a)"),
+        ("(...[a]) => a", "(=> ((... [a])) a)"),
+        (
+            "({ a(b = 1) {}, set c([d]) {} })",
+            "(object (a (method ((= b 1)) { })) (set c (method ([d]) { })))",
+        ),
+    ]);
+    assert_errors(
+        DuplicateParameter,
+        &[
+            "(a, [a]) => b",
+            "function f(a, a = 1) {}",
+            "function f([a, a]) {}",
+        ],
+    );
+    assert_errors(
+        RestNotLast,
+        &["(...a, b) => c", "function f(...a,) {}", "(...a,) => b"],
+    );
+    assert_errors(
+        InvalidPattern,
+        &[
+            "(a.b) => c",
+            "([a.b]) => c",
+            "([(a)]) => b",
+            "((a)) => b",
+            "(a, (b)) => c",
+            "([(a)] = b) => c",
+            "([a.b] = c) => d",
+            "(a + b) => c",
+        ],
+    );
+    assert_errors(
+        UseStrictWithComplexParams,
+        &[
+            "function f(a = 1) { 'use strict' }",
+            "(...a) => { 'use strict' }",
+        ],
+    );
+    assert_errors(AccessorParameters, &["({ set a(...b) {} })"]);
+    assert_unexpected(&[("(...a)", ""), ("(a, ...b) + 1", "+")]);
+}
+
+#[test]
+fn spread() {
+    assert_trees(&[
+        ("[a, ...b, ...c]", "(array a (... b) (... c))"),
+        ("f(a, ...b,)", "(call f a (... b))"),
+        ("new A(...b)", "(new A (... b))"),
+        ("({ a, ...b, c })", "(object (a a) (... b) (c c))"),
+    ]);
+    assert_unexpected(&[("...a", "..."), ("[...]", "]"), ("f(...)", ")")]);
+}
+
+#[test]
+fn for_of_loops() {
+    assert_trees(&[
+        ("for (let a of b) c", "(for-of (let (a)) b c)"),
+        ("for (a.b of c) ;", "(for-of (. a b) c (empty))"),
+        ("for (let of of of) ;", "(for-of (let (of)) of (empty))"),
+        ("for (var of of a) ;", "(for-of (var (of)) a (empty))"),
+    ]);
+    assert_unexpected(&[("for (let a of b, c) ;", ","), ("for (let of a) ;", "a")]);
+    assert_errors(InvalidForInDeclaration, &["for (let a = 1 of b) ;"]);
 }
 
 #[test]
@@ -380,7 +570,7 @@ fn declarations() {
         (r"var \u0061b", "(var (ab))"),
     ]);
     assert_errors(
-        MissingConstInitializer,
+        MissingInitializer,
         &["const a", "const a = 1, b", "for (const a;;);"],
     );
     assert_errors(
@@ -550,10 +740,6 @@ fn arrow_functions() {
         ("a || b => c", "=>"),
         ("a || () => c", "=>"),
         ("a\n=> b", "=>"),
-        ("((a)) => b", "=>"),
-        ("((a, b)) => c", "=>"),
-        ("(a + b) => c", "=>"),
-        ("(1) => c", "=>"),
         ("a => {} || b", "||"),
         ("a => {}()", "("),
     ]);
@@ -684,17 +870,8 @@ fn syntax_for_later_milestones_is_reported_as_unsupported() {
         ("new.target", "new.target"),
         ("({ a() { super.b } })", "super"),
         ("a.#b", "private members"),
-        ("({...a})", "spread"),
         ("({*a() {}})", "generators"),
         ("({async a() {}})", "async functions"),
-        ("({a = 1})", "destructuring"),
-        ("[a] = b", "destructuring"),
-        ("([a]) => b", "destructuring"),
-        ("[...a]", "spread"),
-        ("for ([a] in b) ;", "destructuring"),
-        ("({a} = b)", "destructuring"),
-        ("({a}) => b", "destructuring"),
-        ("let[a] = b", "destructuring"),
         ("class A {}", "classes"),
         ("(class {})", "classes"),
         ("with (a) b", "with"),
@@ -703,18 +880,10 @@ fn syntax_for_later_milestones_is_reported_as_unsupported() {
         ("`a`", "template literals"),
         ("a`b`", "tagged templates"),
         ("1n", "BigInt"),
-        ("var [a] = b", "destructuring"),
-        ("let {a} = b", "destructuring"),
-        ("f(...a)", "spread"),
-        ("(...a) => b", "rest parameters"),
-        ("(a = 1) => b", "default parameters"),
-        ("function f(a = 1) {}", "default parameters"),
         ("function* f() {}", "generators"),
         ("async function f() {}", "async functions"),
         ("async a => b", "async functions"),
         ("async (a) => b", "async functions"),
-        ("for (a of b) ;", "for-of"),
-        ("for (const a of b) ;", "for-of"),
         ("import 'a'", "import"),
         ("export var a", "export"),
         (
@@ -787,6 +956,8 @@ fn deep_nesting_is_an_error() {
         ("a[", "a", "]"),
         ("[", "a", "]"),
         ("a?.[", "a", "]"),
+        ("[...", "a", "]"),
+        ("[", "a", "]=b"),
         ("for(a in b)", ";", ""),
         ("a??=", "a", ""),
         ("new ", "a", ""),
@@ -802,6 +973,32 @@ fn deep_nesting_is_an_error() {
             parse_script(&arena, &nest(n)).is_ok_and(|program| !program.to_string().is_empty())
         });
         assert!(deepest.count() > 0, "{open}");
+    }
+}
+
+/// Also on a test thread.
+#[test]
+fn deeply_nested_patterns_are_an_error() {
+    for (before, open, close, after) in [
+        ("let ", "[", "]", "=b"),
+        ("let ", "{a:", "}", "=b"),
+        ("(", "[", "]", ")=>b"),
+        ("(", "{a:", "}", ")=>b"),
+        ("(", "[", "=c]", ")=>b"),
+        ("for(", "[", "]", " of b);"),
+    ] {
+        let nest = |n: usize| [before, &open.repeat(n), "a", &close.repeat(n), after].concat();
+        parse(&nest(25));
+        assert_eq!(error(&nest(10_000)).0, TooDeep, "{before}{open}");
+        for n in 25..2_000 {
+            let arena = Arena::new();
+            let source = nest(n);
+            let Ok(program) = parse_script(&arena, &source) else {
+                break;
+            };
+            assert!(!program.to_string().is_empty());
+            assert!(analyze_scopes(&program).is_ok());
+        }
     }
 }
 
@@ -889,6 +1086,8 @@ fn arbitrary_tokens_do_not_panic() {
         "catch",
         "finally",
         "throw",
+        "...",
+        "=>",
     ];
     let mut state: u32 = 1;
     for _ in 0..100_000 {

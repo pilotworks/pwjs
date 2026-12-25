@@ -29,7 +29,7 @@ pwjs_syntax ← pwjs_bytecode ← pwjs_runtime ← pwjs_jit ← pwjs ← cli, te
 
 - **The lexer** runs on demand from the parser, because `/` is a division or a RegExp depending on context. It always returns `/` and `}` as punctuators; the parser calls `relex_regexp` or `relex_template_continuation` where the grammar needs something else.
 - **The parser** is recursive descent, with an operator stack for binary expressions so that each level of nesting uses little native stack. A depth limit turns excessively nested input into an error instead of a stack overflow. The limit is lower in debug builds, whose frames are much larger.
-- **Cover grammar**: `(a, b)` can be an expression or arrow function parameters. It is parsed as an expression and converted when `=>` appears.
+- **Cover grammar**: `(a, b)` can be an expression or arrow function parameters, and `[a, b]` an array or a pattern. They are parsed as expressions and converted when `=>`, `=`, `in` or `of` appears. What is only valid in a pattern, such as `{ a = 1 }`, is an error that waits until it is clear that no pattern follows.
 - **The AST** lives in an arena and is dropped once bytecode is generated. Chains such as `a + b + c` and `f()()()` nest to the left without limit, so code that walks the AST must loop on that side instead of recursing.
 - **Syntax that is not supported yet** gives a separate `Unsupported` error, distinct from real syntax errors.
 - **Scope analysis** decides whether each variable lives in a register or in an environment on the heap. Only variables captured by a closure go to the heap; direct `eval` and `with` force the whole scope there. It also reports conflicting declarations. The results are side tables keyed by source position, so the AST stays unchanged.
@@ -99,6 +99,9 @@ What the compiler and the interpreter agree on:
 - `this` works like a variable that is loaded once on entry, so arrow functions capture it like any other.
 - The `arguments` object of a sloppy function shares its values with the parameters. All parameters of such a function are treated as captured, so that both sides use the same environment slots.
 - Captured variables live in environments, one for each scope that has any. A `for` with `let` copies its environment on every iteration.
+- A function whose parameters contain expressions has a second scope for its body, so that closures in the parameters do not see the variables of the body. The same goes for `catch`.
+- An iterator takes three registers: the object, its `next` method, and whether it is done. Closing one that is done does nothing. It counts as done while `next` runs, so an exception from there does not close it.
+- `return`, `break` and `continue` close the iterators of the loops they leave on the spot. The exception table leaves out that code, so that an exception from it does not reach handlers that were already left.
 - Uses of an uninitialized `let` or `const` within one function are decided at compile time. Only closures and `switch` need checks at run time.
 
 ## VM stack and call frames
@@ -120,7 +123,7 @@ The VM stack is a contiguous region, separate from the native stack:
 ```
 
 - A JS-to-JS call, including one by `new`, only pushes a new frame. It does not recurse in Rust. A flag in the frame tells `new` calls apart, which return `this` unless the function returns another object.
-- A builtin that calls back into JS (the callback of `Array.prototype.map`) does re-enter the interpreter and uses native stack, and so do getters, setters and conversions such as `valueOf`. Both limits need checking. Overflow becomes a `RangeError`.
+- A builtin that calls back into JS (the callback of `Array.prototype.map`) does re-enter the interpreter and uses native stack, and so do getters, setters, conversions such as `valueOf`, and the methods of iterators written in JS. For arrays with the original `next` method, the interpreter gets the values directly. Both limits need checking. Overflow becomes a `RangeError`.
 - On `yield`, a generator copies the registers of its own frame to the heap, and `next()` copies them back. `async/await` uses the same mechanism plus the microtask queue.
 
 ## Interpreter

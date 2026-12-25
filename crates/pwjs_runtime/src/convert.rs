@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use pwjs_syntax::{is_line_terminator, is_whitespace, parse_power_of_two_radix};
 
-use crate::cells::JsString;
+use crate::cells::{JsString, Symbol};
 use crate::error::{ErrorKind, Throw};
 use crate::object::{Object, is_callable};
 use crate::property::PropertyKey;
@@ -116,22 +116,32 @@ pub fn number_to_string(n: f64) -> String {
     out
 }
 
-/// Which kind of primitive value is preferred. The spec's default hint is the
-/// same as `Number` for all objects that exist so far.
+/// Which kind of primitive value is preferred.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Hint {
+    /// Like `Number`, unless the object has a `Symbol.toPrimitive` method.
+    Default,
     Number,
     String,
 }
 
 impl Vm {
     /// Converts objects, and returns everything else as it is.
-    /// <https://tc39.es/ecma262/#sec-toprimitive>, without symbols.
+    /// <https://tc39.es/ecma262/#sec-toprimitive>
     pub(crate) fn to_primitive(&mut self, value: Value, hint: Hint) -> Result<Value, Throw> {
         debug_assert!(!value.is_empty(), "an uninitialized value leaked");
         let Some(object) = value.downcast::<Object>() else {
             return Ok(value);
         };
+        if let Some(method) = self.get_method(value, self.symbols.to_primitive)? {
+            let hint = hint.name(self);
+            let result = self.call(method, value, &[hint])?;
+            if result.downcast::<Object>().is_none() {
+                return Ok(result);
+            }
+            let message = "`Symbol.toPrimitive` returned an object";
+            return Err(self.throw(ErrorKind::TypeError, message));
+        }
         let mut methods = [self.names.value_of, self.names.to_string];
         if hint == Hint::String {
             methods.reverse();
@@ -158,6 +168,9 @@ impl Vm {
         if let Some(string) = value.downcast::<JsString>() {
             return Ok(self.key_from_string(string));
         }
+        if let Some(symbol) = value.downcast::<Symbol>() {
+            return Ok(PropertyKey::Symbol(symbol));
+        }
         let mut units = Vec::new();
         self.append_string(value, &mut units)?;
         Ok(self.key(&units))
@@ -175,6 +188,9 @@ impl Vm {
             Ok(0.0)
         } else if let Some(string) = value.downcast::<JsString>() {
             Ok(string_to_number(string.units()))
+        } else if value.downcast::<Symbol>().is_some() {
+            let message = "cannot convert a symbol to a number";
+            Err(self.throw(ErrorKind::TypeError, message))
         } else {
             let primitive = self.to_primitive(value, Hint::Number)?;
             self.to_number(primitive)
@@ -192,6 +208,9 @@ impl Vm {
     pub(crate) fn append_string(&mut self, value: Value, out: &mut Vec<u16>) -> Result<(), Throw> {
         if let Some(string) = value.downcast::<JsString>() {
             out.extend_from_slice(string.units());
+        } else if value.downcast::<Symbol>().is_some() {
+            let message = "cannot convert a symbol to a string";
+            return Err(self.throw(ErrorKind::TypeError, message));
         } else if value.is_cell() {
             let primitive = self.to_primitive(value, Hint::String)?;
             return self.append_string(primitive, out);

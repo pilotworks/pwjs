@@ -8,7 +8,7 @@ path test/staging: not part of the standard yet
 flag async: needs Promise, M5
 flag module: M6
 
-feature AggregateError: needs iterators, M4
+feature AggregateError: comes with Promise, M5
 feature ArrayBuffer: M6
 feature Atomics: M6
 feature BigInt: M4
@@ -25,20 +25,12 @@ feature Reflect.set: M6
 feature Reflect.setPrototypeOf: M6
 feature Set: M4
 feature SharedArrayBuffer: M6
-feature Symbol: M4
 feature Symbol.asyncIterator: M5
-feature Symbol.hasInstance: M4
-feature Symbol.isConcatSpreadable: M4
-feature Symbol.iterator: M4
 feature Symbol.match: M6
 feature Symbol.matchAll: M6
 feature Symbol.replace: M6
 feature Symbol.search: M6
-feature Symbol.species: M4
 feature Symbol.split: M6
-feature Symbol.toPrimitive: M4
-feature Symbol.toStringTag: M4
-feature Symbol.unscopables: M4
 feature Temporal: after M6
 feature TypedArray: M6
 feature WeakMap: M4
@@ -60,22 +52,17 @@ feature top-level-await: M6
 
 # Builtins that do not exist yet
 path test/built-ins/AbstractModuleSource/: after M6
-path test/built-ins/AggregateError/: needs iterators, M4
-path test/built-ins/Array/from/: M4
+path test/built-ins/AggregateError/: comes with Promise, M5
 path test/built-ins/Array/fromAsync/: after M6
 path test/built-ins/Array/prototype/copyWithin/: M4
-path test/built-ins/Array/prototype/entries/: M4
 path test/built-ins/Array/prototype/flat/: M4
 path test/built-ins/Array/prototype/flatMap/: M4
-path test/built-ins/Array/prototype/keys/: M4
 path test/built-ins/Array/prototype/toLocaleString/: M4
 path test/built-ins/Array/prototype/toReversed/: M4
 path test/built-ins/Array/prototype/toSorted/: M4
 path test/built-ins/Array/prototype/toSpliced/: M4
-path test/built-ins/Array/prototype/values/: M4
 path test/built-ins/Array/prototype/with/: M4
 path test/built-ins/ArrayBuffer/: M6
-path test/built-ins/ArrayIteratorPrototype/: M4
 path test/built-ins/Async: M5
 path test/built-ins/Atomics/: M6
 path test/built-ins/BigInt/: M4
@@ -94,8 +81,6 @@ path test/built-ins/Number/prototype/toExponential/: M4
 path test/built-ins/Number/prototype/toFixed/: M4
 path test/built-ins/Number/prototype/toLocaleString/: M4
 path test/built-ins/Number/prototype/toPrecision/: M4
-path test/built-ins/Object/fromEntries/: M4
-path test/built-ins/Object/getOwnPropertySymbols/: M4
 path test/built-ins/Object/groupBy/: M4
 path test/built-ins/Object/prototype/__: Annex B, M4
 path test/built-ins/Object/prototype/toLocaleString/: M4
@@ -109,9 +94,7 @@ path test/built-ins/SharedArrayBuffer/: M6
 path test/built-ins/String/fromCodePoint/: M4
 path test/built-ins/String/prototype/: M4
 path test/built-ins/String/raw/: M4
-path test/built-ins/StringIteratorPrototype/: M4
 path test/built-ins/SuppressedError/: after M6
-path test/built-ins/Symbol/: M4
 path test/built-ins/Temporal/: after M6
 path test/built-ins/TypedArray: M6
 path test/built-ins/Uint8Array/: after M6

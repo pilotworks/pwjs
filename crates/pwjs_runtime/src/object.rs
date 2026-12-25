@@ -7,12 +7,14 @@ use std::collections::HashSet;
 use pwjs_gc::Gc;
 use pwjs_syntax::ast::FunctionKind;
 
-use crate::cells::{Accessor, Environment, JsString, KeyIterator};
+use crate::cells::{Accessor, Environment, JsString, KeyIterator, Symbol};
 use crate::code::Code;
+use crate::convert::to_boolean;
 use crate::elements::Elements;
 use crate::error::{ErrorKind, Throw};
 use crate::errors::ErrorData;
-use crate::operators::same_value;
+use crate::iterators::{ArrayIterator, StringIterator};
+use crate::operators::{is_nullish, same_value};
 use crate::property::{Attributes, Descriptor, PropertyKey, Slot};
 use crate::rooted::RootedVec;
 use crate::structure::Structure;
@@ -46,8 +48,10 @@ pub(crate) enum ObjectKind {
     Array(ArrayLength),
     Arguments(MappedArguments),
     Error(ErrorData),
-    /// The object form of a string, number or boolean.
+    /// The object form of a string, number, boolean or symbol.
     Primitive(Value),
+    ArrayIterator(ArrayIterator),
+    StringIterator(StringIterator),
     /// The global object. Its properties are in `Vm::globals`.
     Global,
 }
@@ -219,7 +223,7 @@ impl Vm {
         }
         let (length, has_prototype) = match &object.kind {
             ObjectKind::Function(function) => (
-                function.code.params,
+                function.code.length,
                 function.code.kind == Some(FunctionKind::Normal),
             ),
             ObjectKind::Native(native) => (native.length, false),
@@ -276,10 +280,8 @@ impl Vm {
                 }
                 object.elements.borrow().get(index)
             }
-            PropertyKey::String(_) if matches!(object.kind, ObjectKind::Global) => {
-                self.globals.property(key)
-            }
-            PropertyKey::String(_) => {
+            _ if matches!(object.kind, ObjectKind::Global) => self.globals.property(key),
+            _ => {
                 if let ObjectKind::Array(length) = &object.kind
                     && key == self.names.length
                 {
@@ -512,6 +514,8 @@ impl Vm {
         } else {
             keys.extend(object.structure.get().keys());
         }
+        // Strings come before symbols.
+        keys.sort_by_key(|key| key.is_symbol());
         list.extend(&keys);
         list
     }
@@ -680,6 +684,8 @@ impl Vm {
             Some(self.boolean_prototype)
         } else if value.downcast::<JsString>().is_some() {
             Some(self.string_prototype)
+        } else if value.downcast::<Symbol>().is_some() {
+            Some(self.symbol_prototype)
         } else {
             None
         }
@@ -785,7 +791,8 @@ impl Vm {
                     let slot = self.own_property(object, key);
                     // A property hides those with the same name further up, even
                     // if it is not enumerable itself.
-                    if seen.insert(key)
+                    if !key.is_symbol()
+                        && seen.insert(key)
                         && slot.is_some_and(|s| s.attributes.has(Attributes::ENUMERABLE))
                     {
                         keys.push((key, object));
@@ -811,14 +818,70 @@ impl Vm {
         }
     }
 
-    /// <https://tc39.es/ecma262/#sec-ordinaryhasinstance>
+    /// Copies the enumerable properties of `source`, except for those in
+    /// `excluded`, to an object that scripts cannot see yet.
+    /// <https://tc39.es/ecma262/#sec-copydataproperties>
+    pub(crate) fn copy_properties(
+        &mut self,
+        target: Gc<Object>,
+        source: Value,
+        excluded: &[PropertyKey],
+    ) -> Result<(), Throw> {
+        if is_nullish(source) {
+            return Ok(());
+        }
+        let source = self.to_object(source)?;
+        for key in self.own_keys(source) {
+            if excluded.contains(&key) {
+                continue;
+            }
+            // A getter may have changed it.
+            let slot = self.own_property(source, key);
+            if let Some(slot) = slot.filter(|s| s.attributes.has(Attributes::ENUMERABLE)) {
+                let value = self.slot_value(slot, Value::from_cell(source))?;
+                self.define(target, key, value, Attributes::DEFAULT);
+            }
+        }
+        Ok(())
+    }
+
+    /// Creates the object for the `...rest` of an object pattern. `keys` are the
+    /// ones that the pattern has already, converted to property keys.
+    pub(crate) fn copy_rest(&mut self, source: Value, keys: &[Value]) -> Result<Value, Throw> {
+        let excluded = RootedVec::new(self);
+        for key in keys {
+            excluded.push(self.to_property_key(*key)?);
+        }
+        let rest = self.new_object(Some(self.object_prototype));
+        self.copy_properties(rest, source, &excluded.values())?;
+        Ok(Value::from_cell(rest))
+    }
+
+    /// <https://tc39.es/ecma262/#sec-instanceofoperator>
     pub(crate) fn instance_of(&mut self, value: Value, class: Value) -> Result<bool, Throw> {
-        let Some(mut class) = class.downcast::<Object>().filter(|c| c.is_callable()) else {
-            let message = "right side of `instanceof` is not callable";
-            return Err(self.throw(ErrorKind::TypeError, message));
+        if class.downcast::<Object>().is_some() {
+            if let Some(method) = self.get_method(class, self.symbols.has_instance)? {
+                return self.call(method, class, &[value]).map(to_boolean);
+            }
+            if is_callable(class) {
+                return self.ordinary_has_instance(class, value);
+            }
+        }
+        let message = "right side of `instanceof` is not callable";
+        Err(self.throw(ErrorKind::TypeError, message))
+    }
+
+    /// <https://tc39.es/ecma262/#sec-ordinaryhasinstance>
+    pub(crate) fn ordinary_has_instance(
+        &mut self,
+        class: Value,
+        value: Value,
+    ) -> Result<bool, Throw> {
+        let Some(class) = class.downcast::<Object>().filter(|c| c.is_callable()) else {
+            return Ok(false);
         };
-        while let ObjectKind::Bound(bound) = &class.kind {
-            class = bound.target;
+        if let ObjectKind::Bound(bound) = &class.kind {
+            return self.instance_of(value, Value::from_cell(bound.target));
         }
         let Some(object) = value.downcast::<Object>() else {
             return Ok(false);

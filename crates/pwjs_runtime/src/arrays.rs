@@ -1,7 +1,6 @@
 //! Arrays and `Array`: <https://tc39.es/ecma262/#sec-array-objects>
 //!
-//! As in the spec, the methods work on anything with a `length`. New arrays never
-//! come from `Symbol.species`, which needs symbols.
+//! As in the spec, the methods work on anything with a `length`.
 
 use pwjs_gc::Gc;
 
@@ -149,7 +148,7 @@ impl Vm {
         }
     }
 
-    fn put_length(&mut self, object: Gc<Object>, length: u64) -> Result<()> {
+    pub(crate) fn put_length(&mut self, object: Gc<Object>, length: u64) -> Result<()> {
         let key = self.names.length;
         self.set_value(Value::from_cell(object), key, number(length), true)
     }
@@ -197,16 +196,52 @@ impl Vm {
     }
 
     /// Creates an array for a result with this length.
-    fn result_array(&mut self, length: u64) -> Result<Gc<Object>> {
+    pub(crate) fn result_array(&mut self, length: u64) -> Result<Gc<Object>> {
         match u32::try_from(length) {
             Ok(length) => Ok(self.new_array(length)),
             Err(_) => Err(self.throw(ErrorKind::RangeError, "invalid array length")),
         }
     }
 
-    fn define_index(&mut self, array: Gc<Object>, index: u64, value: Value) {
+    /// Creates the array for the result of a method called on `original`, whose
+    /// class can choose another one.
+    /// <https://tc39.es/ecma262/#sec-arrayspeciescreate>
+    fn species_array(&mut self, original: Gc<Object>, length: u64) -> Result<Gc<Object>> {
+        if !original.is_array() {
+            return self.result_array(length);
+        }
+        let mut class = self.get(original, self.names.constructor)?;
+        if let Some(object) = class.downcast::<Object>() {
+            class = self.get(object, self.symbols.species)?;
+            if class.is_null() {
+                class = Value::UNDEFINED;
+            }
+        }
+        if class.is_undefined() || class == Value::from_cell(self.array_constructor()) {
+            return self.result_array(length);
+        }
+        let result = self.construct(class, &[number(length)])?;
+        self.to_object(result)
+    }
+
+    /// Creates an element of a result, which may be any kind of object.
+    pub(crate) fn create_index(
+        &mut self,
+        object: Gc<Object>,
+        index: u64,
+        value: Value,
+    ) -> Result<()> {
         let key = key_at(self, index);
-        self.define(array, key, value, Attributes::DEFAULT);
+        // Appending to an array needs no closer look.
+        if let ObjectKind::Array(length) = &object.kind
+            && object.is_extensible.get()
+            && !length.is_read_only.get()
+            && object.elements.borrow().dense_len() == Some(index as usize)
+        {
+            self.define(object, key, value, Attributes::DEFAULT);
+            return Ok(());
+        }
+        self.create_property(object, key, value)
     }
 }
 
@@ -241,8 +276,7 @@ pub(crate) fn array_of(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let array = vm.construct(this, &[length])?;
     let object = vm.to_object(array)?;
     for (value, index) in args.iter().zip(0..) {
-        let key = key_at(vm, index);
-        vm.create_property(object, key, *value)?;
+        vm.create_index(object, index, *value)?;
     }
     vm.put_length(object, args.len() as u64)?;
     Ok(array)
@@ -345,12 +379,14 @@ fn slice(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let length = vm.length_of(object)?;
     let start = vm.to_position(arg(args, 0), length, 0)?;
     let end = vm.to_position(arg(args, 1), length, length)?;
-    let result = vm.result_array(end.saturating_sub(start))?;
+    let count = end.saturating_sub(start);
+    let result = vm.species_array(object, count)?;
     for index in start..end {
         if let Some(value) = vm.get_present(object, index)? {
-            vm.define_index(result, index - start, value);
+            vm.create_index(result, index - start, value)?;
         }
     }
+    vm.put_length(result, count)?;
     Ok(Value::from_cell(result))
 }
 
@@ -368,12 +404,13 @@ fn splice(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let added = items.len() as u64;
     vm.check_length(length - removed + added)?;
 
-    let result = vm.result_array(removed)?;
+    let result = vm.species_array(object, removed)?;
     for index in 0..removed {
         if let Some(value) = vm.get_present(object, start + index)? {
-            vm.define_index(result, index, value);
+            vm.create_index(result, index, value)?;
         }
     }
+    vm.put_length(result, removed)?;
     let tail = start + removed..length;
     if added < removed {
         for index in tail {
@@ -396,24 +433,40 @@ fn splice(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     Ok(Value::from_cell(result))
 }
 
+/// Returns the object if `concat` adds its elements rather than the object itself.
+/// <https://tc39.es/ecma262/#sec-isconcatspreadable>
+fn spreadable(vm: &mut Vm, item: Value) -> Result<Option<Gc<Object>>> {
+    let Some(object) = item.downcast::<Object>() else {
+        return Ok(None);
+    };
+    let choice = vm.get(object, vm.symbols.is_concat_spreadable)?;
+    let is_spreadable = if choice.is_undefined() {
+        object.is_array()
+    } else {
+        to_boolean(choice)
+    };
+    Ok(is_spreadable.then_some(object))
+}
+
 fn concat(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let object = vm.to_object(this)?;
-    let result = vm.new_array(0);
+    let result = vm.species_array(object, 0)?;
     let mut length = 0;
     for item in std::iter::once(&Value::from_cell(object)).chain(args) {
-        match item.downcast::<Object>().filter(|o| o.is_array()) {
+        match spreadable(vm, *item)? {
             Some(array) => {
                 let count = vm.length_of(array)?;
                 vm.check_length(length + count)?;
                 for index in 0..count {
                     if let Some(value) = vm.get_present(array, index)? {
-                        vm.define_index(result, length + index, value);
+                        vm.create_index(result, length + index, value)?;
                     }
                 }
                 length += count;
             }
             None => {
-                vm.define_index(result, length, *item);
+                vm.check_length(length + 1)?;
+                vm.create_index(result, length, *item)?;
                 length += 1;
             }
         }
@@ -635,12 +688,12 @@ impl Callback {
     fn visit(
         &self,
         vm: &mut Vm,
-        mut visit: impl FnMut(&mut Vm, u64, Value, Value) -> bool,
+        mut visit: impl FnMut(&mut Vm, u64, Value, Value) -> Result<bool>,
     ) -> Result<bool> {
         for index in 0..self.length {
             if let Some(value) = vm.get_present(self.object, index)? {
                 let result = self.call(vm, value, index)?;
-                if visit(vm, index, value, result) {
+                if visit(vm, index, value, result)? {
                     return Ok(true);
                 }
             }
@@ -665,43 +718,43 @@ impl Callback {
 }
 
 fn for_each(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
-    Callback::new(vm, this, args)?.visit(vm, |_, _, _, _| false)?;
+    Callback::new(vm, this, args)?.visit(vm, |_, _, _, _| Ok(false))?;
     Ok(Value::UNDEFINED)
 }
 
 fn map(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let callback = Callback::new(vm, this, args)?;
-    let array = vm.result_array(callback.length)?;
+    let array = vm.species_array(callback.object, callback.length)?;
     callback.visit(vm, |vm, index, _, result| {
-        vm.define_index(array, index, result);
-        false
+        vm.create_index(array, index, result)?;
+        Ok(false)
     })?;
     Ok(Value::from_cell(array))
 }
 
 fn filter(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let callback = Callback::new(vm, this, args)?;
-    let array = vm.new_array(0);
+    let array = vm.species_array(callback.object, 0)?;
     let mut next = 0;
     callback.visit(vm, |vm, _, value, result| {
         if to_boolean(result) {
-            vm.define_index(array, next, value);
+            vm.create_index(array, next, value)?;
             next += 1;
         }
-        false
+        Ok(false)
     })?;
     Ok(Value::from_cell(array))
 }
 
 fn some(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let callback = Callback::new(vm, this, args)?;
-    let found = callback.visit(vm, |_, _, _, result| to_boolean(result))?;
+    let found = callback.visit(vm, |_, _, _, result| Ok(to_boolean(result)))?;
     Ok(Value::from_bool(found))
 }
 
 fn every(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let callback = Callback::new(vm, this, args)?;
-    let failed = callback.visit(vm, |_, _, _, result| !to_boolean(result))?;
+    let failed = callback.visit(vm, |_, _, _, result| Ok(!to_boolean(result)))?;
     Ok(Value::from_bool(!failed))
 }
 

@@ -2,7 +2,7 @@
 
 Feature coverage of pwjs against ECMAScript, V8 and JSC.
 
-**Currently the language core and objects run (M1 and M2).** The milestones in the tables come from the [roadmap](roadmap.md).
+**Currently the language core, objects and exceptions run (M1 to M3), and part of M4.** The milestones in the tables come from the [roadmap](roadmap.md).
 
 ## Legend
 
@@ -29,10 +29,10 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | Optional chaining, `??`, logical assignment | M2 | 🟡 | test262 passes, apart from tests that need later features |
 | `for...in` | M2 | 🟡 | test262 passes, apart from tests that need later features |
 | `throw`, `try`/`catch`/`finally` | M3 | 🟡 | test262 passes, apart from tests that need later features |
-| Destructuring, spread, rest | M4 | ⬜ | |
+| Destructuring, spread, default and rest parameters | M4 | 🟡 | test262 passes, apart from tests that need later features |
 | Template literals, tagged templates | M4 | ⬜ | |
 | Classes, private members, static blocks | M4 | ⬜ | |
-| `for...of`, the iterator protocol | M4 | ⬜ | |
+| `for...of`, the iterator protocol | M4 | 🟡 | test262 passes, apart from tests that need later features |
 | BigInt | M4 | ⬜ | |
 | `with`, direct `eval` | M4 | ⬜ | forces scopes onto the heap |
 | Annex B | M4 | ⬜ | needed for old web code; the lexer does not accept HTML-like comments yet (`<!--`, `-->`), and functions declared in a block are not visible outside it |
@@ -45,10 +45,11 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 
 | Group | Milestone | pwjs | Notes |
 |---|---|---|---|
-| `Object`, `Function` | M2–M4 | 🟡 | missing `Object.fromEntries`, `Object.groupBy`, `Symbol`-related parts and creating functions from strings |
-| `Array` | M2–M4 | 🟡 | missing iterators, `from`, `flat`, `flatMap`, `copyWithin`, `toSorted`, `toReversed`, `toSpliced`, `with` and `Symbol.species` |
-| `Error` and its subclasses, `cause` | M3 | 🟡 | `AggregateError` needs iterators, so it comes with M4 |
-| `String`, `Symbol` | M4 | 🟡 | only conversion with `String` and `fromCharCode`. `normalize` needs Unicode data |
+| `Object`, `Function` | M2–M4 | 🟡 | missing `Object.groupBy`, `Object.prototype.__proto__` and creating functions from strings |
+| `Array` | M2–M4 | 🟡 | missing `flat`, `flatMap`, `copyWithin`, `toSorted`, `toReversed`, `toSpliced`, `with` and `toLocaleString` |
+| `Error` and its subclasses, `cause` | M3 | 🟡 | `AggregateError` comes with `Promise`, M5 |
+| `Symbol` | M4 | 🟡 | complete, but nothing uses the symbols for RegExp and async iteration yet |
+| `String` | M4 | 🟡 | only conversion with `String`, `fromCharCode` and iteration. `normalize` needs Unicode data |
 | `Number`, `Math` | M4 | 🟡 | `Math` is complete. `Number` misses `toFixed`, `toPrecision`, `toExponential`, `toLocaleString` and `toString` with a radix |
 | `JSON` | M4 | ⬜ | |
 | `Date` | M4 | ⬜ | needs the operating system's time zone data |
@@ -84,6 +85,9 @@ Standardization status and V8/JSC support change quickly for this group. Check t
 | Proper tail calls in strict mode | no | yes | follow the spec, revisit if it hinders debugging |
 | `error.stack` format | V8 style | JSC style | V8 style, because many tools parse it. Has no entries for native functions |
 | `Error.captureStackTrace` | yes | yes | yes |
+| Assigning to a pattern with members as targets, from `null` | evaluates the targets first | not checked | throws first, as in the spec |
+| `...rest` in an array pattern after the iterator is done | calls `next` again | not checked | does not, as in the spec |
+| `var arguments` with a default parameter | starts as `undefined` | not checked | starts as the `arguments` object, as in the spec |
 | Order of global functions and `var`s in `for...in` | as in the source | not checked | functions first, as in the spec |
 
 In strict mode, `missing = value` looks up the variable only after evaluating the value. The spec wants it before, which makes a difference if the value creates the variable. This is the only known failure in test262 that is not about a missing feature.
@@ -121,5 +125,6 @@ Each update adds a row, including the commit of the test262 suite because the nu
 | Date | pwjs | test262 | Total | Passed | Failed | Unsupported | Skipped |
 |---|---|---|---|---|---|---|---|
 | 2026-12-25 | end of M3 | `3bdf15a6` | 103,970 | 20,892 (20.1%) | 197 | 11,447 | 71,434 |
+| 2026-12-25 | M4: destructuring, spread, symbols, iterators | `3bdf15a6` | 103,970 | 26,274 (25.3%) | 161 | 7,800 | 69,735 |
 
 Report the pass rate over all tests, skipped ones included, so that skipping tests does not improve the number.

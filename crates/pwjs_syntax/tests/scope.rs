@@ -12,9 +12,11 @@ fn describe(tree: &ScopeTree<'_>) -> String {
             ScopeKind::Function(FunctionKind::Arrow) => "arrow",
             ScopeKind::Function(FunctionKind::Method) => "method",
             ScopeKind::Block => "block",
+            ScopeKind::Body => "body",
             ScopeKind::For => "for",
             ScopeKind::Switch => "switch",
             ScopeKind::Catch => "catch",
+            ScopeKind::CatchBody => "catch-body",
         });
         for id in &scope.bindings {
             let binding = tree.binding(*id);
@@ -323,6 +325,64 @@ fn catch_scopes() {
 }
 
 #[test]
+fn patterns_declare_and_refer() {
+    assert_scopes("let [a, { b: c, ...d }] = e", &["script a:let c:let d:let"]);
+    assert_scopes("{ var [a] = b }", &["script a:var"]);
+    assert_scopes(
+        "try {} catch ({ a }) { () => a }",
+        &["script", "catch a:let*", "arrow"],
+    );
+    assert_scopes(
+        "for (const [a] of b) () => a",
+        &["script", "for a:const*", "arrow"],
+    );
+    assert_scopes(
+        "(a, b, c, d) => () => { [a, b.x = c] = d }",
+        &[
+            "script",
+            "arrow a:param* b:param* c:param* d:param*",
+            "arrow",
+        ],
+    );
+}
+
+#[test]
+fn parameters_with_expressions_have_a_scope_of_their_own() {
+    assert_scopes(
+        "(function ({ a }, ...b) { var c })",
+        &["script", "function a:param b:param c:var"],
+    );
+    assert_scopes(
+        "(function (a, b = () => a) { var a, c; let d })",
+        &[
+            "script",
+            "function a:param* b:param",
+            "arrow",
+            "body d:let a:var c:var",
+        ],
+    );
+    assert_scopes(
+        "(function (a = 1) { var arguments })",
+        &[
+            "script",
+            "function a:param arguments:arguments",
+            "body arguments:var",
+        ],
+    );
+    assert_scopes("(a = 1) => a", &["script", "arrow a:param"]);
+    assert_scopes(
+        "try {} catch ([a = () => b]) { let b; () => b }",
+        &[
+            "script",
+            "catch a:let",
+            "arrow",
+            "catch-body b:let*",
+            "arrow",
+        ],
+    );
+}
+
+#[test]
 fn conflicting_declarations() {
     for source in [
         "let a; let a",
@@ -342,6 +402,14 @@ fn conflicting_declarations() {
         "for (let a, a;;) ;",
         "for (let a;;) var a",
         "for (let a in b) { var a }",
+        "let [a, a] = b",
+        "let { a } = b; var [a] = c",
+        "(b = 1, a) => { let a }",
+        "try {} catch ([a]) { var a }",
+        "try {} catch ([a, a]) {}",
+        "try {} catch ([a = 1]) { let a }",
+        "try {} catch ([a = 1]) { function a() {} }",
+        "try {} catch ([a = 1]) { var a }",
         "try {} catch (a) { let a }",
         "try {} catch (a) { function a() {} }",
         "for (let a;;) { { var a } }",

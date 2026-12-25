@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use pwjs_gc::Gc;
 
 use crate::builtins::{Builtin, Result, arg};
+use crate::cells::Symbol;
 use crate::code::Code;
 use crate::error::{Error, ErrorKind, Pending, Throw};
 use crate::object::{Object, ObjectKind};
@@ -190,6 +191,9 @@ impl Vm {
 
     /// Converts any value to a string, even if that throws.
     fn describe(&mut self, value: Value) -> String {
+        if let Some(symbol) = value.downcast::<Symbol>() {
+            return String::from_utf16_lossy(&symbol.descriptive_string());
+        }
         let mut units = Vec::new();
         match self.append_string(value, &mut units) {
             Ok(()) => String::from_utf16_lossy(&units),

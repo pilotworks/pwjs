@@ -4,7 +4,7 @@ use std::ops::BitOr;
 
 use pwjs_gc::Gc;
 
-use crate::cells::JsString;
+use crate::cells::{JsString, Symbol};
 use crate::convert::number_to_string;
 use crate::value::Value;
 use crate::vm::Vm;
@@ -16,6 +16,7 @@ pub enum PropertyKey {
     Index(u32),
     /// Any other string. There is only one such cell for each content.
     String(Gc<JsString>),
+    Symbol(Gc<Symbol>),
 }
 
 impl PropertyKey {
@@ -23,7 +24,12 @@ impl PropertyKey {
         match self {
             Self::Index(index) => index.to_string(),
             Self::String(string) => string.to_string_lossy(),
+            Self::Symbol(symbol) => String::from_utf16_lossy(&symbol.descriptive_string()),
         }
+    }
+
+    pub(crate) fn is_symbol(self) -> bool {
+        matches!(self, Self::Symbol(_))
     }
 }
 
@@ -125,6 +131,8 @@ macro_rules! names {
 names! {
     callee = "callee",
     cause = "cause",
+    default = "default",
+    done = "done",
     message = "message",
     stack = "stack",
     configurable = "configurable",
@@ -133,7 +141,9 @@ names! {
     get = "get",
     length = "length",
     name = "name",
+    next = "next",
     prototype = "prototype",
+    return_ = "return",
     set = "set",
     to_string = "toString",
     value = "value",
@@ -177,6 +187,7 @@ impl Vm {
     pub(crate) fn key_to_value(&mut self, key: PropertyKey) -> Value {
         match key {
             PropertyKey::String(string) => Value::from_cell(string),
+            PropertyKey::Symbol(symbol) => Value::from_cell(symbol),
             PropertyKey::Index(index) => {
                 let text = number_to_string(f64::from(index));
                 self.new_string(text.encode_utf16().collect::<Vec<_>>())

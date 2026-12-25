@@ -38,6 +38,29 @@ impl JsString {
     }
 }
 
+/// A symbol, which is equal to nothing but itself.
+pub struct Symbol {
+    pub(crate) description: Option<Gc<JsString>>,
+    /// Whether it comes from `Symbol.for`, with the description as its key.
+    pub(crate) is_registered: bool,
+}
+
+impl Symbol {
+    pub fn description(&self) -> Option<String> {
+        self.description.map(|text| text.to_string_lossy())
+    }
+
+    /// <https://tc39.es/ecma262/#sec-symboldescriptivestring>
+    pub(crate) fn descriptive_string(&self) -> Vec<u16> {
+        let mut text: Vec<u16> = "Symbol(".encode_utf16().collect();
+        if let Some(description) = &self.description {
+            text.extend_from_slice(description.units());
+        }
+        text.push(u16::from(b')'));
+        text
+    }
+}
+
 /// The getter and setter of an accessor property, `undefined` where missing.
 pub(crate) struct Accessor {
     pub get: Value,
@@ -134,4 +157,5 @@ cells! {
             size_of_val(&*self.keys)
         }
     }
+    Symbol = 7 {}
 }

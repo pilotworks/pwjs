@@ -138,6 +138,15 @@ impl Elements {
         }
     }
 
+    /// Returns the values of an array that was filled from the start, and that
+    /// scripts cannot see.
+    pub fn dense_values(&self) -> &[Value] {
+        match self {
+            Self::Dense(values) => values,
+            Self::Sparse(_) => unreachable!("appending keeps the values dense"),
+        }
+    }
+
     /// Returns roughly how much memory this takes up.
     pub fn bytes(&self) -> usize {
         match self {

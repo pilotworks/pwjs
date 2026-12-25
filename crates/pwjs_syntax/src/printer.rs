@@ -73,10 +73,17 @@ impl Display for Stmt<'_> {
                 }
                 write!(f, " {test} {update} {})", for_.body)
             }
-            StmtKind::ForIn(ForIn { head, object, body }) => match head {
-                ForInHead::Var(decl) => write!(f, "(for-in {decl} {object} {body})"),
-                ForInHead::Target(target) => write!(f, "(for-in {target} {object} {body})"),
-            },
+            StmtKind::ForIn(for_) => {
+                f.write_str(match for_.kind {
+                    ForInKind::In => "(for-in ",
+                    ForInKind::Of => "(for-of ",
+                })?;
+                match for_.head {
+                    ForInHead::Var(decl) => decl.fmt(f)?,
+                    ForInHead::Target(target) => target.fmt(f)?,
+                }
+                write!(f, " {} {})", for_.object, for_.body)
+            }
             StmtKind::Switch {
                 discriminant,
                 cases,
@@ -140,8 +147,8 @@ impl Display for VarDecl<'_> {
             VarKind::Let => "(let",
             VarKind::Const => "(const",
         })?;
-        for Declarator { name, init } in self.declarators {
-            write!(f, " ({name}")?;
+        for Declarator { target, init } in self.declarators {
+            write!(f, " ({target}")?;
             spaced(f, init)?;
             f.write_char(')')?;
         }
@@ -156,12 +163,10 @@ impl Display for Function<'_> {
             FunctionKind::Arrow => f.write_str("(=> (")?,
             FunctionKind::Method => f.write_str("(method (")?,
         }
-        for (i, param) in self.params.iter().enumerate() {
-            if i > 0 {
-                f.write_char(' ')?;
-            }
-            param.fmt(f)?;
-        }
+        let items = self.params.items.iter().map(ToString::to_string);
+        let rest = self.params.rest.map(|rest| format!("(... {rest})"));
+        let params: Vec<_> = items.chain(rest).collect();
+        f.write_str(&params.join(" "))?;
         f.write_char(')')?;
         match self.body {
             FunctionBody::Block(body) => {
@@ -294,6 +299,8 @@ fn fmt_unchained(expr: &Expr<'_>, f: &mut Formatter<'_>) -> fmt::Result {
             f.write_char(')')
         }
         ExprKind::LogicalAssign { op, target, value } => write!(f, "({op}= {target} {value})"),
+        ExprKind::AssignPattern { pattern, value } => write!(f, "(= {pattern} {value})"),
+        ExprKind::Spread(value) => write!(f, "(... {value})"),
         ExprKind::OptionalChain(chain) => write!(f, "(chain {chain})"),
         ExprKind::Binary { .. }
         | ExprKind::Logical { .. }
@@ -314,21 +321,66 @@ impl Display for Target<'_> {
     }
 }
 
+impl Display for Pattern<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Ident(name) => name.fmt(f),
+            Self::Member(member) => Target::Member(*member).fmt(f),
+            Self::Array(pattern) => {
+                f.write_str("[")?;
+                let elements = pattern.elements.iter().map(|e| Optional(*e).to_string());
+                let rest = pattern.rest.map(|rest| format!("(... {rest})"));
+                f.write_str(&elements.chain(rest).collect::<Vec<_>>().join(" "))?;
+                f.write_char(']')
+            }
+            Self::Object(pattern) => {
+                f.write_str("{")?;
+                let properties = pattern.properties.iter().map(ToString::to_string);
+                let rest = pattern.rest.map(|rest| format!("(... {rest})"));
+                f.write_str(&properties.chain(rest).collect::<Vec<_>>().join(" "))?;
+                f.write_char('}')
+            }
+        }
+    }
+}
+
+/// Shows a default as `(= target default)`.
+impl Display for PatternElement<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.default {
+            Some(default) => write!(f, "(= {} {default})", self.target),
+            None => self.target.fmt(f),
+        }
+    }
+}
+
+impl Display for PatternProperty<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "({} {})", self.key, self.element)
+    }
+}
+
+impl Display for PropertyKey<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Name(name) => f.write_str(name),
+            Self::String(value) => fmt_string(value, f),
+            Self::Number(value) => write!(f, "{value}"),
+            Self::Computed(key) => write!(f, "[{key}]"),
+        }
+    }
+}
+
 impl Display for Property<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(match self.kind {
-            PropertyKind::Value => "(",
+            PropertyKind::Value | PropertyKind::Default => "(",
             PropertyKind::Getter => "(get ",
             PropertyKind::Setter => "(set ",
             PropertyKind::Prototype => "(proto ",
+            PropertyKind::Spread => return write!(f, "(... {})", self.value),
         })?;
-        match self.key {
-            PropertyKey::Name(name) => f.write_str(name)?,
-            PropertyKey::String(value) => fmt_string(value, f)?,
-            PropertyKey::Number(value) => write!(f, "{value}")?,
-            PropertyKey::Computed(key) => write!(f, "[{key}]")?,
-        }
-        write!(f, " {})", self.value)
+        write!(f, "{} {})", self.key, self.value)
     }
 }
 

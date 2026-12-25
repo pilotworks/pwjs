@@ -6,7 +6,7 @@ use std::rc::Rc;
 use pwjs_bytecode::{CodeBlock, GlobalKind};
 use pwjs_gc::{Cell, Gc, Heap, StackBase};
 
-use crate::cells::JsString;
+use crate::cells::{JsString, Symbol};
 use crate::code::Source;
 use crate::error::{Error, Pending, Throw};
 use crate::globals::Globals;
@@ -15,6 +15,7 @@ use crate::property::{Attributes, Names, PropertyKey};
 use crate::rooted::RootLists;
 use crate::stack::{Frame, Stack};
 use crate::structure::Structure;
+use crate::symbols::WellKnownSymbols;
 use crate::value::Value;
 
 /// Runs bytecode and owns everything it creates.
@@ -51,6 +52,17 @@ pub struct Vm {
     pub(crate) number_prototype: Gc<Object>,
     pub(crate) string_prototype: Gc<Object>,
     pub(crate) boolean_prototype: Gc<Object>,
+    pub(crate) symbol_prototype: Gc<Object>,
+    pub(crate) symbols: WellKnownSymbols,
+    /// The symbols that `Symbol.for` created.
+    pub(crate) symbol_registry: HashMap<Box<[u16]>, Gc<Symbol>>,
+    pub(crate) iterator_prototype: Gc<Object>,
+    pub(crate) array_iterator_prototype: Gc<Object>,
+    /// The original `next` method of array iterators.
+    pub(crate) array_iterator_next: Value,
+    /// The original `Array.prototype.values`, which `arguments` objects use too.
+    pub(crate) array_values: Value,
+    pub(crate) string_iterator_prototype: Gc<Object>,
     /// The prototypes for `ErrorKind::CLASSES`.
     pub(crate) error_prototypes: [Gc<Object>; 7],
     /// The frame of the innermost JS function that is running.
@@ -68,10 +80,11 @@ pub(crate) struct TypeNames {
     pub number: Value,
     pub string: Value,
     pub function: Value,
+    pub symbol: Value,
 }
 
 impl TypeNames {
-    pub fn all(&self) -> [Value; 6] {
+    pub fn all(&self) -> [Value; 7] {
         [
             self.undefined,
             self.object,
@@ -79,6 +92,7 @@ impl TypeNames {
             self.number,
             self.string,
             self.function,
+            self.symbol,
         ]
     }
 }
@@ -108,9 +122,20 @@ impl Vm {
             number: name("number"),
             string: name("string"),
             function: name("function"),
+            symbol: name("symbol"),
         };
         let names = Names::new(|text| PropertyKey::String(atom(text)));
         let empty = Value::from_cell(atom(""));
+        let symbols = WellKnownSymbols::new(|description| {
+            let units: Vec<u16> = description.encode_utf16().collect();
+            let description = Some(alloc(&mut heap, JsString::new(units)));
+            let is_registered = false;
+            let symbol = Symbol {
+                description,
+                is_registered,
+            };
+            alloc(&mut heap, symbol)
+        });
 
         let null_structure = alloc(&mut heap, Structure::root(None));
         let object_prototype = Object::new(null_structure, ObjectKind::Ordinary);
@@ -129,7 +154,9 @@ impl Vm {
         let number_prototype = object(ObjectKind::Primitive(Value::from_i32(0)));
         let string_prototype = object(ObjectKind::Primitive(empty));
         let boolean_prototype = object(ObjectKind::Primitive(Value::FALSE));
+        let symbol_prototype = object(ObjectKind::Ordinary);
         let global_object = object(ObjectKind::Global);
+        let iterator_prototype = object(ObjectKind::Ordinary);
         // All others inherit from the first one.
         let error_prototype = object(ObjectKind::Ordinary);
         let structure = alloc(&mut heap, Structure::root(Some(error_prototype)));
@@ -138,6 +165,13 @@ impl Vm {
         for prototype in &mut error_prototypes[1..] {
             *prototype = alloc(&mut heap, Object::new(structure, ObjectKind::Ordinary));
         }
+
+        let structure = alloc(&mut heap, Structure::root(Some(iterator_prototype)));
+        iterator_prototype
+            .structure_for_children
+            .set(Some(structure));
+        let [array_iterator_prototype, string_iterator_prototype] =
+            [(); 2].map(|()| alloc(&mut heap, Object::new(structure, ObjectKind::Ordinary)));
 
         let stack = Stack::new();
         let mut vm = Self {
@@ -163,6 +197,14 @@ impl Vm {
             number_prototype,
             string_prototype,
             boolean_prototype,
+            symbol_prototype,
+            symbols,
+            symbol_registry: HashMap::new(),
+            iterator_prototype,
+            array_iterator_prototype,
+            array_iterator_next: Value::UNDEFINED,
+            array_values: Value::UNDEFINED,
+            string_iterator_prototype,
             error_prototypes,
             top_frame: None,
             pending: None,

@@ -58,6 +58,9 @@ pub(crate) struct Code {
     pub kind: Option<FunctionKind>,
     pub strict: bool,
     pub params: u32,
+    pub has_simple_params: bool,
+    /// The `length` of the function.
+    pub length: u32,
     pub uses_arguments: bool,
     /// See `CodeBlock::mapped_params`.
     pub mapped_params: Box<[Option<u32>]>,
@@ -136,6 +139,8 @@ impl Vm {
             kind,
             strict: block.strict,
             params: block.params,
+            has_simple_params: block.has_simple_params,
+            length: block.length,
             uses_arguments: block.uses_arguments,
             mapped_params: block.mapped_params.into(),
             registers: block.registers,

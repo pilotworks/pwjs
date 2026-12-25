@@ -144,6 +144,18 @@ ops! {
     NewArray [Dst] [Count],
     /// Array, value. Fills the hole at an index.
     DefineElement [Src Src] [Count],
+    /// Appends a value to an array that is still being created.
+    ArrayPush [Src Src] [],
+    ArrayHole [Src] [],
+    /// Array, iterable. Appends everything that the iterable gives.
+    ArraySpread [Src Src] [],
+    /// Creates an array of the arguments from an index on.
+    CreateRest [Dst] [Int],
+    /// Object, source. Copies the enumerable properties of the source.
+    CopyProperties [Src Src] [],
+    /// Destination, source, first key. Creates an object with the enumerable
+    /// properties of the source, except for the keys in this many registers.
+    CopyRest [Dst Src Src] [Count],
     /// Creates the `arguments` object. If the function maps it to parameters, the
     /// source holds their environment, otherwise it is not used.
     CreateArguments [Dst Src] [],
@@ -203,6 +215,24 @@ ops! {
     /// Jumps if the register is `undefined` or `null`.
     JumpIfNullish [Src] [Target],
     JumpIfNotNullish [Src] [Target],
+    JumpIfNotUndefined [Src] [Target],
+
+    // Iterators take three registers: the iterator, its `next` method, and whether
+    // it is done. It counts as done while `next` runs, so that nothing closes it if
+    // that throws.
+    /// Gets the iterator of the source.
+    GetIterator [Dst Src] [],
+    /// Loads the next value, or jumps if there is none.
+    IteratorNext [Dst Src] [Target],
+    /// Loads the next value, or `undefined` if there is none.
+    IteratorStep [Dst Src] [],
+    /// Creates an array of the remaining values.
+    IteratorRest [Dst Src] [],
+    /// Closes the iterator, unless it is done.
+    IteratorClose [Src] [],
+    /// Like `IteratorClose`, but ignores exceptions, as there is one already.
+    IteratorAbandon [Src] [],
+
     /// Lists the keys that a `for...in` over the source visits. The result is
     /// not a JS value.
     ForInStart [Dst Src] [],
@@ -216,6 +246,11 @@ ops! {
     Call [Dst Src Src] [Count Ic],
     /// Destination, callee, `this`. The arguments follow `this`.
     CallMethod [Dst Src Src] [Count Ic],
+    /// Destination, callee, `this`. The arguments are in an array in the register
+    /// after `this`.
+    CallSpread [Dst Src Src] [Ic],
+    /// Destination, constructor, array of arguments.
+    NewSpread [Dst Src Src] [Ic],
     /// Destination, constructor, first argument.
     New [Dst Src Src] [Count Ic],
     /// Throws a value. Where it goes is in `CodeBlock::handlers`.

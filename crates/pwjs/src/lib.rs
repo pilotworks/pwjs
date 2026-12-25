@@ -15,7 +15,7 @@
 use std::fmt;
 
 use pwjs_bytecode::{CompileErrorKind, compile_script};
-use pwjs_runtime::{JsString, Object, Vm};
+use pwjs_runtime::{JsString, Object, Symbol, Vm};
 use pwjs_syntax::scope::analyze_scopes;
 use pwjs_syntax::{Arena, ParseErrorKind, Span, parse_script};
 
@@ -111,6 +111,9 @@ pub enum Value {
     Number(f64),
     /// Lone surrogates are replaced with U+FFFD.
     String(String),
+    Symbol {
+        description: Option<String>,
+    },
     Function {
         name: String,
     },
@@ -130,6 +133,9 @@ impl Value {
             Self::Null
         } else if let Some(string) = value.downcast::<JsString>() {
             Self::String(string.to_string_lossy())
+        } else if let Some(symbol) = value.downcast::<Symbol>() {
+            let description = symbol.description();
+            Self::Symbol { description }
         } else {
             let object = value.downcast::<Object>();
             match object.and_then(|object| object.function_name()) {
@@ -149,6 +155,9 @@ impl fmt::Display for Value {
             Self::Bool(b) => b.fmt(f),
             Self::Number(n) => f.write_str(&pwjs_runtime::number_to_string(*n)),
             Self::String(string) => f.write_str(string),
+            Self::Symbol { description } => {
+                write!(f, "Symbol({})", description.as_deref().unwrap_or_default())
+            }
             Self::Function { name } if name.is_empty() => f.write_str("[function]"),
             Self::Function { name } => write!(f, "[function {name}]"),
             Self::Object => f.write_str("[object]"),

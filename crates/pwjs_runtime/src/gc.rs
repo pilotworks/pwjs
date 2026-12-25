@@ -3,7 +3,7 @@
 
 use pwjs_gc::{Cell, Gc, Trace, Tracer};
 
-use crate::cells::{Accessor, Environment, JsString, KeyIterator};
+use crate::cells::{Accessor, Environment, JsString, KeyIterator, Symbol};
 use crate::code::Code;
 use crate::elements::Elements;
 use crate::error::Pending;
@@ -72,6 +72,14 @@ impl Vm {
             number_prototype,
             string_prototype,
             boolean_prototype,
+            symbol_prototype,
+            symbols,
+            symbol_registry,
+            iterator_prototype,
+            array_iterator_prototype,
+            array_iterator_next,
+            array_values,
+            string_iterator_prototype,
             pending: exception,
             random_state: _,
             top_frame: _,
@@ -92,7 +100,13 @@ impl Vm {
             type_names.all().trace(tracer);
             names.all().trace(tracer);
             null_structure.trace(tracer);
-            throw_type_error.trace(tracer);
+            [*throw_type_error, *array_iterator_next, *array_values].trace(tracer);
+            for (_, symbol) in symbols.all() {
+                symbol.trace(tracer);
+            }
+            for symbol in symbol_registry.values() {
+                symbol.trace(tracer);
+            }
             array_class.trace(tracer);
             joining.trace(tracer);
             for object in [
@@ -103,6 +117,10 @@ impl Vm {
                 number_prototype,
                 string_prototype,
                 boolean_prototype,
+                symbol_prototype,
+                iterator_prototype,
+                array_iterator_prototype,
+                string_iterator_prototype,
             ] {
                 object.trace(tracer);
             }
@@ -129,8 +147,10 @@ unsafe impl Trace for Value {
 // SAFETY: an index holds nothing.
 unsafe impl Trace for PropertyKey {
     fn trace(&self, tracer: &mut Tracer<'_>) {
-        if let Self::String(string) = self {
-            string.trace(tracer);
+        match self {
+            Self::Index(_) => {}
+            Self::String(string) => string.trace(tracer),
+            Self::Symbol(symbol) => symbol.trace(tracer),
         }
     }
 }
@@ -174,6 +194,13 @@ unsafe impl Trace for Globals {
 unsafe impl Trace for JsString {
     fn trace(&self, tracer: &mut Tracer<'_>) {
         self.key.get().trace(tracer);
+    }
+}
+
+// SAFETY: a symbol only refers to its description.
+unsafe impl Trace for Symbol {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.description.trace(tracer);
     }
 }
 
@@ -243,6 +270,8 @@ unsafe impl Trace for Object {
             }
             ObjectKind::Arguments(mapped) => mapped.env.trace(tracer),
             ObjectKind::Primitive(value) => value.trace(tracer),
+            ObjectKind::ArrayIterator(iterator) => iterator.object.get().trace(tracer),
+            ObjectKind::StringIterator(iterator) => iterator.string.trace(tracer),
             ObjectKind::Error(data) => {
                 for entry in data.trace.borrow().iter() {
                     entry.code.trace(tracer);

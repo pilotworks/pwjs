@@ -24,6 +24,7 @@ macro_rules! unary {
 impl Vm {
     pub(crate) fn install_math(&mut self) {
         let math = self.new_object(Some(self.object_prototype));
+        self.define_tag(math, "Math");
         for (name, value) in [
             ("E", std::f64::consts::E),
             ("LN10", std::f64::consts::LN_10),

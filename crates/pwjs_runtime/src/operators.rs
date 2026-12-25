@@ -5,7 +5,7 @@ use std::cmp::Ordering;
 
 use pwjs_bytecode::Op;
 
-use crate::cells::JsString;
+use crate::cells::{JsString, Symbol};
 use crate::convert::{Hint, to_boolean};
 use crate::error::{ErrorKind, Throw};
 use crate::object::Object;
@@ -120,8 +120,8 @@ impl Vm {
 
     /// <https://tc39.es/ecma262/#sec-applystringornumericbinaryoperator>
     fn add(&mut self, a: Value, b: Value) -> Result<Value, Throw> {
-        let a = self.to_primitive(a, Hint::Number)?;
-        let b = self.to_primitive(b, Hint::Number)?;
+        let a = self.to_primitive(a, Hint::Default)?;
+        let b = self.to_primitive(b, Hint::Default)?;
         if a.downcast::<JsString>().is_none() && b.downcast::<JsString>().is_none() {
             return Ok(Value::from_f64(self.to_number(a)? + self.to_number(b)?));
         }
@@ -146,9 +146,12 @@ impl Vm {
             return Ok(strict_equals(a, b));
         }
         if is_object(a) || is_object(b) {
-            let a = self.to_primitive(a, Hint::Number)?;
-            let b = self.to_primitive(b, Hint::Number)?;
+            let a = self.to_primitive(a, Hint::Default)?;
+            let b = self.to_primitive(b, Hint::Default)?;
             return self.loosely_equals(a, b);
+        }
+        if a.downcast::<Symbol>().is_some() || b.downcast::<Symbol>().is_some() {
+            return Ok(a == b);
         }
         // Everything that is left compares as numbers.
         Ok(self.to_number(a)? == self.to_number(b)?)

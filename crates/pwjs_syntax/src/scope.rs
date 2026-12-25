@@ -19,16 +19,21 @@ pub struct BindingId(u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScopeKind {
     Script,
-    /// Parameters and body share one scope, which is only valid while
-    /// parameters are plain names.
+    /// Holds the parameters, and usually the variables of the body too.
     Function(FunctionKind),
+    /// The body of a function whose parameters contain expressions. Closures in
+    /// those do not see the variables of the body.
+    Body,
     Block,
     /// The head of a `for` or `for...in` that declares with `let` or `const`. Each iteration
     /// needs its own copy of the captured bindings.
     For,
     Switch,
-    /// The parameter and body of a `catch`.
+    /// The parameter of a `catch`, and usually its body too.
     Catch,
+    /// The body of a `catch` whose parameter contains expressions, for the same
+    /// reason as with functions.
+    CatchBody,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +48,9 @@ pub struct Scope {
     /// Whether this is a sloppy function with parameters and an `arguments`
     /// object, which share their values. All parameters are captured then.
     pub maps_arguments: bool,
+    /// Whether this is a function whose parameters contain expressions, which can
+    /// refer to parameters that do not have a value yet.
+    pub has_param_expressions: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +90,8 @@ pub struct ScopeTree<'a> {
     names: HashMap<(ScopeId, &'a str), BindingId>,
     /// Scopes by the start of the node that creates them.
     scope_starts: HashMap<u32, ScopeId>,
+    /// The scopes of kind `Body`, by the one of their function.
+    bodies: HashMap<ScopeId, ScopeId>,
     /// Bindings by the start of each identifier that refers to them.
     resolved: HashMap<u32, BindingId>,
 }
@@ -114,6 +124,12 @@ impl<'a> ScopeTree<'a> {
         self.scope_starts.get(&span.start).copied()
     }
 
+    /// Returns the scope for the body of a function, if that is separate from the
+    /// one of its parameters.
+    pub fn body_scope(&self, function: ScopeId) -> Option<ScopeId> {
+        self.bodies.get(&function).copied()
+    }
+
     /// Returns what the identifier at `span` refers to, or `None` for a global
     /// that this script does not declare. A `this` works like an identifier, with
     /// `None` for the one at the top level. Declared names resolve too, except
@@ -132,6 +148,7 @@ pub fn analyze_scopes<'a>(program: &Program<'a>) -> Result<ScopeTree<'a>, ParseE
             bindings: Vec::new(),
             names: HashMap::new(),
             scope_starts: HashMap::new(),
+            bodies: HashMap::new(),
             resolved: HashMap::new(),
         },
         references: Vec::new(),
@@ -170,6 +187,7 @@ impl<'a> Analyzer<'a> {
             bindings: Vec::new(),
             has_captures: false,
             maps_arguments: false,
+            has_param_expressions: false,
         });
         id
     }
@@ -212,7 +230,7 @@ impl<'a> Analyzer<'a> {
     fn holds_vars(&self, scope: ScopeId) -> bool {
         matches!(
             self.tree.scope(scope).kind,
-            ScopeKind::Script | ScopeKind::Function(_)
+            ScopeKind::Script | ScopeKind::Function(_) | ScopeKind::Body
         )
     }
 
@@ -239,13 +257,43 @@ impl<'a> Analyzer<'a> {
             VarKind::Let => BindingKind::Let,
             VarKind::Const => BindingKind::Const,
         };
-        for Declarator { name, .. } in decl.declarators {
-            if self.declared(self.current, name.name).is_some() {
-                return Err(redeclaration(*name));
-            }
-            self.add_binding(self.current, name.name, kind);
+        for Declarator { target, .. } in decl.declarators {
+            self.declare_names(target, |a, name| {
+                if a.declared(a.current, name.name).is_some() || a.is_param_of_body(name.name) {
+                    return Err(redeclaration(name));
+                }
+                a.add_binding(a.current, name.name, kind);
+                Ok(())
+            })?;
         }
         Ok(())
+    }
+
+    /// Calls `declare` for each name in `pattern`.
+    fn declare_names(
+        &mut self,
+        pattern: &Pattern<'a>,
+        mut declare: impl FnMut(&mut Self, Ident<'a>) -> Result<()>,
+    ) -> Result<()> {
+        let mut result = Ok(());
+        pattern.for_each_name(&mut |name| {
+            if result.is_ok() {
+                result = declare(self, name);
+            }
+        });
+        result
+    }
+
+    /// Whether this is the body of a function or `catch` that has a parameter with
+    /// this name in a scope of its own.
+    fn is_param_of_body(&self, name: &'a str) -> bool {
+        match self.tree.scope(self.current).kind {
+            ScopeKind::Body => {
+                self.declared(self.parent(self.current), name) == Some(BindingKind::Param)
+            }
+            ScopeKind::CatchBody => self.declared(self.parent(self.current), name).is_some(),
+            _ => false,
+        }
     }
 
     fn declare_function(&mut self, name: Ident<'a>) -> Result<()> {
@@ -261,6 +309,9 @@ impl<'a> Analyzer<'a> {
                     Ok(())
                 }
             };
+        }
+        if self.is_param_of_body(name.name) {
+            return Err(redeclaration(name));
         }
         match previous {
             None => {
@@ -294,6 +345,13 @@ impl<'a> Analyzer<'a> {
             Some(BindingKind::Let | BindingKind::Const) => Err(redeclaration(name)),
             Some(_) => Ok(()),
             None => {
+                if self.tree.scope(scope).kind == ScopeKind::Body && name.name == "arguments" {
+                    // The variable starts with the value of the implicit one.
+                    let function = self.parent(scope);
+                    if self.has_this(function) && self.declared(function, name.name).is_none() {
+                        self.add_binding(function, name.name, BindingKind::Arguments);
+                    }
+                }
                 let kind = if name.name == "arguments" && self.has_this(scope) {
                     BindingKind::Arguments
                 } else {
@@ -464,8 +522,26 @@ impl<'a> Analyzer<'a> {
             } else {
                 self.in_scope(ScopeKind::Catch, *span, |a| {
                     if let Some(param) = param {
-                        a.add_binding(a.current, param.name, BindingKind::CatchParam);
-                        a.refer(*param);
+                        // Annex B only allows a `var` with the same name for a
+                        // parameter that is a name.
+                        let kind = match param {
+                            Pattern::Ident(_) => BindingKind::CatchParam,
+                            _ => BindingKind::Let,
+                        };
+                        a.declare_names(param, |a, name| {
+                            if a.declared(a.current, name.name).is_some() {
+                                return Err(redeclaration(name));
+                            }
+                            a.add_binding(a.current, name.name, kind);
+                            Ok(())
+                        })?;
+                        a.visit_pattern(param)?;
+                        if param.has_expressions() {
+                            return a.in_scope(ScopeKind::CatchBody, param.span(), |a| {
+                                a.hoist(body)?;
+                                a.visit_stmts(body)
+                            });
+                        }
                     }
                     a.hoist(body)?;
                     a.visit_stmts(body)
@@ -479,11 +555,11 @@ impl<'a> Analyzer<'a> {
     }
 
     fn visit_var_decl(&mut self, decl: &VarDecl<'a>) -> Result<()> {
-        for Declarator { name, init } in decl.declarators {
+        for Declarator { target, init } in decl.declarators {
             if decl.kind == VarKind::Var {
-                self.declare_var(*name)?;
+                self.declare_names(target, Self::declare_var)?;
             }
-            self.refer(*name);
+            self.visit_pattern(target)?;
             if let Some(init) = init {
                 self.visit_expr(init)?;
             }
@@ -506,7 +582,7 @@ impl<'a> Analyzer<'a> {
     fn visit_for_in(&mut self, for_: &ForIn<'a>) -> Result<()> {
         match &for_.head {
             ForInHead::Var(decl) => self.visit_var_decl(decl)?,
-            ForInHead::Target(target) => self.visit_target(target)?,
+            ForInHead::Target(target) => self.visit_pattern(target)?,
         }
         self.visit_expr(&for_.object)?;
         self.visit_stmt(&for_.body)
@@ -525,23 +601,38 @@ impl<'a> Analyzer<'a> {
     fn visit_function(&mut self, function: &Function<'a>) -> Result<()> {
         let outer_strict = std::mem::replace(&mut self.strict, function.strict);
         self.in_scope(ScopeKind::Function(function.kind), function.span, |a| {
-            if !function.strict {
+            let params = &function.params;
+            a.tree.scopes[a.current.0 as usize].has_param_expressions = params.has_expressions();
+            if !function.strict && params.is_simple() {
                 a.sloppy_functions.push(a.current);
             }
-            for param in function.params {
+            params.for_each_name(&mut |name| {
                 // Sloppy functions may repeat a name.
-                if a.declared(a.current, param.name).is_none() {
-                    a.add_binding(a.current, param.name, BindingKind::Param);
+                if a.declared(a.current, name.name).is_none() {
+                    a.add_binding(a.current, name.name, BindingKind::Param);
                 }
-                a.refer(*param);
+            });
+            for item in params.items {
+                a.visit_element(item)?;
             }
-            match &function.body {
-                FunctionBody::Block(body) => {
-                    a.hoist(body)?;
-                    a.visit_stmts(body)
-                }
-                FunctionBody::Expr(expr) => a.visit_expr(expr),
+            if let Some(rest) = &params.rest {
+                a.visit_pattern(rest)?;
             }
+            let body = match &function.body {
+                FunctionBody::Block(body) => body,
+                FunctionBody::Expr(expr) => return a.visit_expr(expr),
+            };
+            if params.has_expressions() {
+                let function = a.current;
+                a.current = a.push_scope(ScopeKind::Body, Some(function));
+                a.tree.bodies.insert(function, a.current);
+                a.hoist(body)?;
+                a.visit_stmts(body)?;
+                a.current = function;
+                return Ok(());
+            }
+            a.hoist(body)?;
+            a.visit_stmts(body)
         })?;
         self.strict = outer_strict;
         Ok(())
@@ -581,7 +672,13 @@ impl<'a> Analyzer<'a> {
                     return Ok(());
                 }
                 ExprKind::Update { target, .. } => return self.visit_target(&target),
-                ExprKind::Paren(inner) | ExprKind::OptionalChain(inner) => inner,
+                ExprKind::Paren(inner)
+                | ExprKind::OptionalChain(inner)
+                | ExprKind::Spread(inner) => inner,
+                ExprKind::AssignPattern { pattern, value } => {
+                    self.visit_pattern(pattern)?;
+                    value
+                }
                 ExprKind::Array(elements) => {
                     return elements
                         .iter()
@@ -637,6 +734,43 @@ impl<'a> Analyzer<'a> {
                 ExprKind::Function(function) => return self.visit_function_expr(function),
             };
         }
+    }
+
+    /// Visits the names and expressions of a pattern.
+    fn visit_pattern(&mut self, pattern: &Pattern<'a>) -> Result<()> {
+        match pattern {
+            Pattern::Ident(name) => {
+                self.refer(*name);
+                Ok(())
+            }
+            Pattern::Member(member) => self.visit_target(&Target::Member(*member)),
+            Pattern::Array(pattern) => {
+                for element in pattern.elements.iter().flatten() {
+                    self.visit_element(element)?;
+                }
+                pattern
+                    .rest
+                    .map_or(Ok(()), |rest| self.visit_pattern(&rest))
+            }
+            Pattern::Object(pattern) => {
+                for property in pattern.properties {
+                    if let PropertyKey::Computed(key) = property.key {
+                        self.visit_expr(key)?;
+                    }
+                    self.visit_element(&property.element)?;
+                }
+                pattern
+                    .rest
+                    .map_or(Ok(()), |rest| self.visit_pattern(&rest))
+            }
+        }
+    }
+
+    fn visit_element(&mut self, element: &PatternElement<'a>) -> Result<()> {
+        self.visit_pattern(&element.target)?;
+        element
+            .default
+            .map_or(Ok(()), |default| self.visit_expr(&default))
     }
 
     fn visit_target(&mut self, target: &Target<'a>) -> Result<()> {

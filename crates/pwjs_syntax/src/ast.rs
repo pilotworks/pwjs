@@ -98,18 +98,26 @@ pub struct For<'a> {
     pub body: Stmt<'a>,
 }
 
+/// A `for...in` or `for...of` loop.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ForIn<'a> {
+    pub kind: ForInKind,
     pub head: ForInHead<'a>,
     pub object: Expr<'a>,
     pub body: Stmt<'a>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForInKind {
+    In,
+    Of,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ForInHead<'a> {
     /// Has one declarator, without an initializer.
     Var(VarDecl<'a>),
-    Target(Target<'a>),
+    Target(Pattern<'a>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -129,7 +137,7 @@ pub struct Try<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Catch<'a> {
-    pub param: Option<Ident<'a>>,
+    pub param: Option<Pattern<'a>>,
     pub body: &'a [Stmt<'a>],
     /// Starts at the `catch` keyword.
     pub span: Span,
@@ -157,15 +165,157 @@ pub struct VarDecl<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Declarator<'a> {
-    pub name: Ident<'a>,
+    pub target: Pattern<'a>,
     pub init: Option<Expr<'a>>,
+}
+
+/// What a declaration binds, or what an assignment writes to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Pattern<'a> {
+    Ident(Ident<'a>),
+    /// Only in assignments.
+    Member(Member<'a>),
+    Array(&'a ArrayPattern<'a>),
+    Object(&'a ObjectPattern<'a>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArrayPattern<'a> {
+    /// `None` for holes, which skip an element.
+    pub elements: &'a [Option<PatternElement<'a>>],
+    pub rest: Option<Pattern<'a>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ObjectPattern<'a> {
+    pub properties: &'a [PatternProperty<'a>],
+    /// Either a name or a member.
+    pub rest: Option<Pattern<'a>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PatternProperty<'a> {
+    pub key: PropertyKey<'a>,
+    pub element: PatternElement<'a>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PatternElement<'a> {
+    pub target: Pattern<'a>,
+    /// Used if the value is `undefined`.
+    pub default: Option<Expr<'a>>,
+}
+
+impl<'a> Pattern<'a> {
+    pub fn as_ident(&self) -> Option<Ident<'a>> {
+        match self {
+            Self::Ident(name) => Some(*name),
+            _ => None,
+        }
+    }
+
+    /// Returns where the pattern is. For a member, that is its object.
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Ident(name) => name.span,
+            Self::Member(member) => member.object.span,
+            Self::Array(pattern) => pattern.span,
+            Self::Object(pattern) => pattern.span,
+        }
+    }
+
+    /// Calls `visit` for each name that the pattern binds, from left to right.
+    pub fn for_each_name(&self, visit: &mut impl FnMut(Ident<'a>)) {
+        match self {
+            Self::Ident(name) => visit(*name),
+            Self::Member(_) => {}
+            Self::Array(pattern) => {
+                for element in pattern.elements.iter().flatten() {
+                    element.target.for_each_name(visit);
+                }
+                if let Some(rest) = &pattern.rest {
+                    rest.for_each_name(visit);
+                }
+            }
+            Self::Object(pattern) => {
+                for property in pattern.properties {
+                    property.element.target.for_each_name(visit);
+                }
+                if let Some(rest) = &pattern.rest {
+                    rest.for_each_name(visit);
+                }
+            }
+        }
+    }
+
+    /// Whether binding the pattern can evaluate expressions of the script.
+    pub fn has_expressions(&self) -> bool {
+        match self {
+            Self::Ident(_) => false,
+            Self::Member(_) => true,
+            Self::Array(pattern) => {
+                let mut elements = pattern.elements.iter().flatten();
+                elements.any(PatternElement::has_expressions)
+                    || pattern.rest.is_some_and(|rest| rest.has_expressions())
+            }
+            Self::Object(pattern) => pattern.properties.iter().any(|property| {
+                matches!(property.key, PropertyKey::Computed(_))
+                    || property.element.has_expressions()
+            }),
+        }
+    }
+}
+
+impl PatternElement<'_> {
+    fn has_expressions(&self) -> bool {
+        self.default.is_some() || self.target.has_expressions()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Params<'a> {
+    pub items: &'a [PatternElement<'a>],
+    pub rest: Option<Pattern<'a>>,
+}
+
+impl<'a> Params<'a> {
+    /// Whether there are only names. The spec treats such lists differently in
+    /// several places.
+    pub fn is_simple(&self) -> bool {
+        let is_simple =
+            |item: &PatternElement<'_>| item.default.is_none() && item.target.as_ident().is_some();
+        self.rest.is_none() && self.items.iter().all(is_simple)
+    }
+
+    /// Whether binding the parameters can evaluate expressions of the script.
+    pub fn has_expressions(&self) -> bool {
+        self.items.iter().any(PatternElement::has_expressions)
+            || self.rest.is_some_and(|rest| rest.has_expressions())
+    }
+
+    pub fn for_each_name(&self, visit: &mut impl FnMut(Ident<'a>)) {
+        for item in self.items {
+            item.target.for_each_name(visit);
+        }
+        if let Some(rest) = &self.rest {
+            rest.for_each_name(visit);
+        }
+    }
+
+    /// The `length` of the function.
+    pub fn length(&self) -> usize {
+        let required = self.items.iter().take_while(|item| item.default.is_none());
+        required.count()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Function<'a> {
     pub kind: FunctionKind,
     pub name: Option<Ident<'a>>,
-    pub params: &'a [Ident<'a>],
+    pub params: Params<'a>,
     pub body: FunctionBody<'a>,
     pub strict: bool,
     pub span: Span,
@@ -262,6 +412,13 @@ pub enum ExprKind<'a> {
         target: Target<'a>,
         value: &'a Expr<'a>,
     },
+    /// `pattern = value`, where the target is not just a name or member.
+    AssignPattern {
+        pattern: &'a Pattern<'a>,
+        value: &'a Expr<'a>,
+    },
+    /// `...value`, only as an element of an array or an argument.
+    Spread(&'a Expr<'a>),
     /// Marks where the parts of a chain with `?.` end. If one of them finds
     /// `undefined` or `null`, this is `undefined`.
     OptionalChain(&'a Expr<'a>),
@@ -306,6 +463,10 @@ pub enum PropertyKind {
     Setter,
     /// `__proto__: value`, which sets the prototype.
     Prototype,
+    /// `...value`. The key has no meaning.
+    Spread,
+    /// `name = value`. Only valid in a pattern, so it never gets past the parser.
+    Default,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

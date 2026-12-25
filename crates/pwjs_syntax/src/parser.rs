@@ -34,7 +34,7 @@ pub enum ParseErrorKind {
     Unsupported(&'static str),
     TooDeep,
     InvalidAssignmentTarget,
-    MissingConstInitializer,
+    MissingInitializer,
     LetInLexicalDeclaration,
     UnaryBeforeExponent,
     ReservedInStrictMode,
@@ -48,6 +48,9 @@ pub enum ParseErrorKind {
     AccessorParameters,
     InvalidForInDeclaration,
     MixedNullish,
+    InvalidPattern,
+    RestNotLast,
+    UseStrictWithComplexParams,
     NewlineAfterThrow,
     UndefinedLabel,
     ContinueLabelNotLoop,
@@ -84,7 +87,7 @@ impl fmt::Display for ParseError {
             Unsupported(feature) => return write!(f, "not supported yet: {feature}"),
             TooDeep => "source is nested too deeply",
             InvalidAssignmentTarget => "invalid assignment target",
-            MissingConstInitializer => "missing initializer in const declaration",
+            MissingInitializer => "missing initializer in declaration",
             LetInLexicalDeclaration => "`let` is not a valid name in a lexical declaration",
             UnaryBeforeExponent => "parenthesize the unary expression before `**`",
             ReservedInStrictMode => "reserved word in strict mode",
@@ -100,6 +103,11 @@ impl fmt::Display for ParseError {
                 "a for-in loop declares one variable, without an initializer"
             }
             MixedNullish => "parenthesize `??` when mixing it with `&&` or `||`",
+            InvalidPattern => "invalid destructuring pattern",
+            RestNotLast => "a rest element must be the last one, without a comma after it",
+            UseStrictWithComplexParams => {
+                "`use strict` is not allowed in a function whose parameters are not just names"
+            }
             NewlineAfterThrow => "the value of `throw` must be on the same line",
             UndefinedLabel => "undefined label",
             ContinueLabelNotLoop => "`continue` label does not belong to a loop",
@@ -139,6 +147,8 @@ pub fn parse_script<'a>(arena: &'a Arena, source: &'a str) -> Result<Program<'a>
         current,
         prev_end: 0,
         depth: 0,
+        pattern_only: None,
+        rest_with_comma: Vec::new(),
         context: Context::default(),
     };
     let body = parser.parse_body(T::Eof)?;
@@ -157,6 +167,12 @@ struct Parser<'a> {
     /// Where the last consumed token ended.
     prev_end: u32,
     depth: u32,
+    /// Something in the expression just parsed that is only valid if it turns out
+    /// to be a pattern, such as `{ a = 1 }`.
+    pattern_only: Option<ParseError>,
+    /// Where the `...` elements start that have a comma after them. That is fine
+    /// in a literal, but not in a pattern.
+    rest_with_comma: Vec<u32>,
     context: Context<'a>,
 }
 
@@ -168,6 +184,8 @@ struct Context<'a> {
     loops: u32,
     switches: u32,
     labels: Vec<Label<'a>>,
+    /// Set in a function with parameters that are not just names.
+    complex_params: bool,
     /// Set in the head of a `for`, where `in` is not an operator.
     no_in: bool,
 }
@@ -311,14 +329,244 @@ impl<'a> Parser<'a> {
 
     /// Reads the name of a new variable, parameter or function.
     fn parse_binding(&mut self) -> Result<Ident<'a>> {
-        if matches!(self.current.kind, T::LBracket | T::LBrace) {
-            return Err(self.unsupported("destructuring"));
-        }
         let ident = self.parse_identifier()?;
         if self.context.strict {
             check_strict_binding(ident)?;
         }
         Ok(ident)
+    }
+
+    /// Parses what a declaration or parameter binds.
+    fn parse_binding_pattern(&mut self) -> Result<Pattern<'a>> {
+        match self.current.kind {
+            T::LBracket => self.nested(Self::parse_array_pattern),
+            T::LBrace => self.nested(Self::parse_object_pattern),
+            _ => Ok(Pattern::Ident(self.parse_binding()?)),
+        }
+    }
+
+    fn parse_binding_element(&mut self) -> Result<PatternElement<'a>> {
+        let target = self.parse_binding_pattern()?;
+        let default = if self.eat(T::Eq)? {
+            Some(self.with_in(Self::parse_assignment)?)
+        } else {
+            None
+        };
+        Ok(PatternElement { target, default })
+    }
+
+    fn parse_array_pattern(&mut self) -> Result<Pattern<'a>> {
+        let start = self.advance()?.span.start;
+        let mut elements = Vec::new();
+        let mut rest = None;
+        while !self.at(T::RBracket) {
+            if self.eat(T::Comma)? {
+                elements.push(None);
+                continue;
+            }
+            if self.eat(T::Ellipsis)? {
+                rest = Some(self.parse_binding_pattern()?);
+                if !self.at(T::RBracket) {
+                    return Err(self.error(ParseErrorKind::RestNotLast));
+                }
+                break;
+            }
+            elements.push(Some(self.parse_binding_element()?));
+            if !self.at(T::RBracket) {
+                self.expect(T::Comma, "`,` or `]`")?;
+            }
+        }
+        self.advance()?;
+        Ok(Pattern::Array(self.arena.alloc(ArrayPattern {
+            elements: self.arena.alloc_slice(&elements),
+            rest,
+            span: self.span_from(start),
+        })))
+    }
+
+    fn parse_object_pattern(&mut self) -> Result<Pattern<'a>> {
+        let start = self.advance()?.span.start;
+        let mut properties = Vec::new();
+        let mut rest = None;
+        while !self.at(T::RBrace) {
+            if self.eat(T::Ellipsis)? {
+                rest = Some(Pattern::Ident(self.parse_binding()?));
+                if !self.at(T::RBrace) {
+                    return Err(self.error(ParseErrorKind::RestNotLast));
+                }
+                break;
+            }
+            // `{ a }` is short for `{ a: a }`.
+            let shorthand = if self.at(T::Identifier) && self.peek()?.kind != T::Colon {
+                Some(self.parse_binding_element()?)
+            } else {
+                None
+            };
+            let (key, element) = match shorthand {
+                Some(element) => {
+                    let name = element.target.as_ident().expect("it starts with a name");
+                    (PropertyKey::Name(name.name), element)
+                }
+                None => {
+                    let key = self.with_in(Self::parse_property_key)?;
+                    self.expect(T::Colon, "`:`")?;
+                    (key, self.parse_binding_element()?)
+                }
+            };
+            properties.push(PatternProperty { key, element });
+            if !self.at(T::RBrace) {
+                self.expect(T::Comma, "`,` or `}`")?;
+            }
+        }
+        self.advance()?;
+        Ok(Pattern::Object(self.arena.alloc(ObjectPattern {
+            properties: self.arena.alloc_slice(&properties),
+            rest,
+            span: self.span_from(start),
+        })))
+    }
+
+    // Expressions that turn out to be patterns
+
+    /// Reinterprets an expression as a pattern: as parameters of an arrow function
+    /// if `binds` is set, otherwise as the target of an assignment.
+    fn to_pattern(&self, expr: &Expr<'a>, binds: bool) -> Result<Pattern<'a>> {
+        let invalid = || Err(error_at(expr.span, ParseErrorKind::InvalidPattern));
+        match expr.kind {
+            ExprKind::Array(elements) => {
+                let mut patterns = Vec::new();
+                let mut rest = None;
+                for (i, element) in elements.iter().enumerate() {
+                    let Some(element) = element else {
+                        patterns.push(None);
+                        continue;
+                    };
+                    if let ExprKind::Spread(target) = element.kind {
+                        self.check_rest(element, i + 1 == elements.len())?;
+                        rest = Some(self.to_pattern(target, binds)?);
+                    } else {
+                        patterns.push(Some(self.to_pattern_element(element, binds)?));
+                    }
+                }
+                Ok(Pattern::Array(self.arena.alloc(ArrayPattern {
+                    elements: self.arena.alloc_slice(&patterns),
+                    rest,
+                    span: expr.span,
+                })))
+            }
+            ExprKind::Object(properties) => {
+                let mut patterns = Vec::new();
+                let mut rest = None;
+                for (i, property) in properties.iter().enumerate() {
+                    let Property { kind, key, value } = property;
+                    let element = match kind {
+                        PropertyKind::Spread => {
+                            self.check_rest(value, i + 1 == properties.len())?;
+                            let target = self.to_pattern(value, binds)?;
+                            if matches!(target, Pattern::Array(_) | Pattern::Object(_)) {
+                                return invalid();
+                            }
+                            rest = Some(target);
+                            continue;
+                        }
+                        PropertyKind::Getter | PropertyKind::Setter => return invalid(),
+                        PropertyKind::Value | PropertyKind::Prototype | PropertyKind::Default => {
+                            self.to_pattern_element(value, binds)?
+                        }
+                    };
+                    let key = *key;
+                    patterns.push(PatternProperty { key, element });
+                }
+                Ok(Pattern::Object(self.arena.alloc(ObjectPattern {
+                    properties: self.arena.alloc_slice(&patterns),
+                    rest,
+                    span: expr.span,
+                })))
+            }
+            ExprKind::Ident(name) => {
+                let span = expr.span;
+                let name = Ident { name, span };
+                if self.context.strict {
+                    check_strict_binding(name)?;
+                }
+                Ok(Pattern::Ident(name))
+            }
+            ExprKind::Member(member) if !binds => Ok(Pattern::Member(member)),
+            // Parentheses are fine around a name or member.
+            ExprKind::Paren(_) if !binds => match self.assignment_target(*expr)? {
+                Target::Ident(name) => Ok(Pattern::Ident(name)),
+                Target::Member(member) => Ok(Pattern::Member(member)),
+            },
+            _ => invalid(),
+        }
+    }
+
+    fn to_pattern_element(&self, expr: &Expr<'a>, binds: bool) -> Result<PatternElement<'a>> {
+        let (target, default) = match expr.kind {
+            ExprKind::Assign {
+                op: None,
+                target,
+                value,
+            } => match target {
+                Target::Member(_) if binds => {
+                    return Err(error_at(expr.span, ParseErrorKind::InvalidPattern));
+                }
+                Target::Ident(name) if binds && name.span.start != expr.span.start => {
+                    // `(a) = 1`
+                    return Err(error_at(expr.span, ParseErrorKind::InvalidPattern));
+                }
+                Target::Ident(name) => (Pattern::Ident(name), Some(*value)),
+                Target::Member(member) => (Pattern::Member(member), Some(*value)),
+            },
+            ExprKind::AssignPattern { pattern, value } => {
+                if binds {
+                    self.check_binds(pattern)?;
+                }
+                (*pattern, Some(*value))
+            }
+            _ => (self.to_pattern(expr, binds)?, None),
+        };
+        Ok(PatternElement { target, default })
+    }
+
+    /// Rejects what an assignment allows but a declaration does not. Only needed
+    /// for patterns that were already converted.
+    fn check_binds(&self, pattern: &Pattern<'a>) -> Result<()> {
+        match pattern {
+            Pattern::Ident(name) => {
+                // Only a name in parentheses has something else in front of it.
+                let before = self.source[..name.span.start as usize].trim_end();
+                if before.ends_with('(') {
+                    return Err(error_at(name.span, ParseErrorKind::InvalidPattern));
+                }
+                Ok(())
+            }
+            Pattern::Member(_) => Err(error_at(pattern.span(), ParseErrorKind::InvalidPattern)),
+            Pattern::Array(array) => {
+                for element in array.elements.iter().flatten() {
+                    self.check_binds(&element.target)?;
+                }
+                array.rest.map_or(Ok(()), |rest| self.check_binds(&rest))
+            }
+            Pattern::Object(object) => {
+                for property in object.properties {
+                    self.check_binds(&property.element.target)?;
+                }
+                object.rest.map_or(Ok(()), |rest| self.check_binds(&rest))
+            }
+        }
+    }
+
+    fn check_rest(&self, element: &Expr<'a>, is_last: bool) -> Result<()> {
+        if is_last && !self.rest_with_comma.contains(&element.span.start) {
+            return Ok(());
+        }
+        Err(error_at(element.span, ParseErrorKind::RestNotLast))
+    }
+
+    /// Whether `expr` is a literal that can be read as a pattern.
+    fn is_pattern(expr: &Expr<'a>) -> bool {
+        matches!(expr.kind, ExprKind::Array(_) | ExprKind::Object(_))
     }
 
     // Statements
@@ -345,7 +593,12 @@ impl<'a> Parser<'a> {
             }
             // Compare source text: an escape makes it an unknown directive.
             let text = &self.source[token.start as usize + 1..token.end as usize - 1];
-            self.context.strict |= text == "use strict";
+            if text == "use strict" {
+                if self.context.complex_params {
+                    return Err(error_at(token, ParseErrorKind::UseStrictWithComplexParams));
+                }
+                self.context.strict = true;
+            }
             if let (true, Some(span)) = (self.context.strict, first_legacy) {
                 return Err(error_at(span, ParseErrorKind::LegacyOctalInStrictMode));
             }
@@ -404,7 +657,7 @@ impl<'a> Parser<'a> {
 
     fn parse_lexical_declaration(&mut self, kind: VarKind) -> Result<StmtKind<'a>> {
         let decl = self.parse_declarators(kind)?;
-        self.check_const_initializers(&decl)?;
+        self.check_initializers(&decl)?;
         self.expect_semicolon()?;
         Ok(StmtKind::Var(decl))
     }
@@ -413,16 +666,20 @@ impl<'a> Parser<'a> {
     fn parse_declarators(&mut self, kind: VarKind) -> Result<VarDecl<'a>> {
         let mut declarators = Vec::new();
         loop {
-            let name = self.parse_binding()?;
-            if kind != VarKind::Var && name.name == "let" {
-                return Err(error_at(name.span, ParseErrorKind::LetInLexicalDeclaration));
+            let target = self.parse_binding_pattern()?;
+            if kind != VarKind::Var {
+                let mut names = Vec::new();
+                target.for_each_name(&mut |name| names.push(name));
+                if let Some(name) = names.iter().find(|name| name.name == "let") {
+                    return Err(error_at(name.span, ParseErrorKind::LetInLexicalDeclaration));
+                }
             }
             let init = if self.eat(T::Eq)? {
                 Some(self.parse_assignment()?)
             } else {
                 None
             };
-            declarators.push(Declarator { name, init });
+            declarators.push(Declarator { target, init });
             if !self.eat(T::Comma)? {
                 break;
             }
@@ -435,14 +692,17 @@ impl<'a> Parser<'a> {
 
     /// Separate from [`Self::parse_declarators`] because `for (const x of y)`
     /// needs no initializer.
-    fn check_const_initializers(&self, decl: &VarDecl<'a>) -> Result<()> {
-        let missing = decl.declarators.iter().find(|d| d.init.is_none());
-        match missing {
-            Some(declarator) if decl.kind == VarKind::Const => Err(error_at(
-                declarator.name.span,
-                ParseErrorKind::MissingConstInitializer,
-            )),
-            _ => Ok(()),
+    fn check_initializers(&self, decl: &VarDecl<'a>) -> Result<()> {
+        let needs_one = |declarator: &&Declarator<'a>| {
+            decl.kind == VarKind::Const || declarator.target.as_ident().is_none()
+        };
+        let mut missing = decl.declarators.iter().filter(|d| d.init.is_none());
+        match missing.find(needs_one) {
+            Some(declarator) => {
+                let kind = ParseErrorKind::MissingInitializer;
+                Err(error_at(declarator.target.span(), kind))
+            }
+            None => Ok(()),
         }
     }
 
@@ -470,6 +730,7 @@ impl<'a> Parser<'a> {
             T::Var => {
                 self.advance()?;
                 let decl = self.parse_declarators(VarKind::Var)?;
+                self.check_initializers(&decl)?;
                 self.expect_semicolon()?;
                 Ok(StmtKind::Var(decl))
             }
@@ -557,7 +818,7 @@ impl<'a> Parser<'a> {
             let start = self.advance()?.span.start;
             let mut param = None;
             if self.eat(T::LParen)? {
-                param = Some(self.parse_binding()?);
+                param = Some(self.parse_binding_pattern()?);
                 self.expect(T::RParen, "`)`")?;
             }
             let body = self.parse_block()?;
@@ -672,16 +933,17 @@ impl<'a> Parser<'a> {
         let init = self.parse_for_init();
         self.context.no_in = false;
         let init = init?;
-        if let Some(init) = &init
-            && self.at(T::In)
-        {
-            return self.parse_for_in(init);
+        if let Some(init) = &init {
+            if self.at(T::In) {
+                return self.parse_for_in(init, ForInKind::In);
+            }
+            if self.at_word("of") {
+                return self.parse_for_in(init, ForInKind::Of);
+            }
         }
-        if init.is_some() && self.at_word("of") {
-            return Err(self.unsupported("for-of"));
-        }
+        self.reject_pattern_only()?;
         if let Some(ForInit::Var(decl)) = &init {
-            self.check_const_initializers(decl)?;
+            self.check_initializers(decl)?;
         }
         // Semicolons are never inserted in the head.
         self.expect(T::Semicolon, "`;`")?;
@@ -699,8 +961,8 @@ impl<'a> Parser<'a> {
         })))
     }
 
-    /// Parses from the `in`. `init` is what came before it.
-    fn parse_for_in(&mut self, init: &ForInit<'a>) -> Result<StmtKind<'a>> {
+    /// Parses from the `in` or `of`. `init` is what came before it.
+    fn parse_for_in(&mut self, init: &ForInit<'a>, kind: ForInKind) -> Result<StmtKind<'a>> {
         let head = match init {
             ForInit::Var(decl) => {
                 if !matches!(decl.declarators, [Declarator { init: None, .. }]) {
@@ -708,13 +970,35 @@ impl<'a> Parser<'a> {
                 }
                 ForInHead::Var(*decl)
             }
-            ForInit::Expr(expr) => ForInHead::Target(self.assignment_target(*expr)?),
+            // `for (async of ...` would look like the start of an arrow function.
+            ForInit::Expr(expr)
+                if kind == ForInKind::Of
+                    && expr.kind == ExprKind::Ident("async")
+                    && expr.span.end - expr.span.start == 5 =>
+            {
+                return Err(self.unexpected(None));
+            }
+            ForInit::Expr(expr) => {
+                self.pattern_only = None;
+                ForInHead::Target(if Self::is_pattern(expr) {
+                    self.to_pattern(expr, false)?
+                } else {
+                    match self.assignment_target(*expr)? {
+                        Target::Ident(name) => Pattern::Ident(name),
+                        Target::Member(member) => Pattern::Member(member),
+                    }
+                })
+            }
         };
         self.advance()?;
-        let object = self.parse_expression()?;
+        let object = match kind {
+            ForInKind::In => self.parse_expression()?,
+            ForInKind::Of => self.parse_assignment()?,
+        };
         self.expect(T::RParen, "`)`")?;
         let body = self.parse_loop_body()?;
         Ok(StmtKind::ForIn(self.arena.alloc(ForIn {
+            kind,
             head,
             object,
             body,
@@ -727,7 +1011,12 @@ impl<'a> Parser<'a> {
             T::Var => VarKind::Var,
             T::Const => VarKind::Const,
             T::Identifier if self.at_let_declaration()? => VarKind::Let,
-            _ => return Ok(Some(ForInit::Expr(self.parse_expression()?))),
+            _ => {
+                let start = self.current.span.start;
+                let first = self.parse_assignment_or_pattern()?;
+                let expr = self.parse_sequence_rest(start, first)?;
+                return Ok(Some(ForInit::Expr(expr)));
+            }
         };
         self.advance()?;
         Ok(Some(ForInit::Var(self.parse_declarators(kind)?)))
@@ -841,35 +1130,35 @@ impl<'a> Parser<'a> {
         name: Option<Ident<'a>>,
     ) -> Result<&'a Function<'a>> {
         self.expect(T::LParen, "`(`")?;
-        let mut params = Vec::new();
+        let mut items = Vec::new();
+        let mut rest = None;
         while !self.at(T::RParen) {
-            if self.at(T::Ellipsis) {
-                return Err(self.unsupported("rest parameters"));
+            if self.eat(T::Ellipsis)? {
+                rest = Some(self.parse_binding_pattern()?);
+                if !self.at(T::RParen) {
+                    return Err(self.error(ParseErrorKind::RestNotLast));
+                }
+                break;
             }
-            params.push(self.parse_binding()?);
-            if self.at(T::Eq) {
-                return Err(self.unsupported("default parameters"));
-            }
+            items.push(self.parse_binding_element()?);
             if !self.at(T::RParen) {
                 self.expect(T::Comma, "`,` or `)`")?;
             }
         }
         self.advance()?;
+        let items = self.arena.alloc_slice(&items);
+        let params = Params { items, rest };
 
-        let (body, strict) = self.parse_function_block()?;
-        if strict {
-            // The body may have turned strict mode on after these were read.
-            for ident in name.iter().chain(&params) {
-                check_strict_binding(*ident)?;
-            }
+        let (body, strict) = self.parse_function_block(&params)?;
+        if strict && let Some(name) = name {
+            // The body may have turned strict mode on after this was read.
+            check_strict_binding(name)?;
         }
-        if strict || kind == FunctionKind::Method {
-            check_unique_params(&params)?;
-        }
+        check_params(&params, strict, kind != FunctionKind::Normal)?;
         Ok(self.arena.alloc(Function {
             kind,
             name,
-            params: self.arena.alloc_slice(&params),
+            params,
             body,
             strict,
             span: self.span_from(start),
@@ -877,9 +1166,11 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses a braced function body. Returns it with whether it is strict.
-    fn parse_function_block(&mut self) -> Result<(FunctionBody<'a>, bool)> {
+    fn parse_function_block(&mut self, params: &Params<'a>) -> Result<(FunctionBody<'a>, bool)> {
         self.expect(T::LBrace, "`{`")?;
+        let complex_params = !params.is_simple();
         let (body, strict) = self.in_function_context(|p| {
+            p.context.complex_params = complex_params;
             let body = p.parse_body(T::RBrace)?;
             Ok((FunctionBody::Block(body), p.context.strict))
         })?;
@@ -901,10 +1192,11 @@ impl<'a> Parser<'a> {
 
     /// Parses from the `=>`. `head` is what was read as an expression before it.
     fn parse_arrow_function(&mut self, head: Expr<'a>) -> Result<Expr<'a>> {
+        self.pattern_only = None;
         let params = self.arrow_params(head)?;
         self.advance()?;
         let (body, strict) = if self.at(T::LBrace) {
-            self.parse_function_block()?
+            self.parse_function_block(&params)?
         } else {
             let no_in = self.context.no_in;
             self.in_function_context(|p| {
@@ -913,12 +1205,7 @@ impl<'a> Parser<'a> {
                 Ok((FunctionBody::Expr(body), p.context.strict))
             })?
         };
-        if strict {
-            for param in params {
-                check_strict_binding(*param)?;
-            }
-        }
-        check_unique_params(params)?;
+        check_params(&params, strict, true)?;
         let function = self.arena.alloc(Function {
             kind: FunctionKind::Arrow,
             name: None,
@@ -931,7 +1218,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Reinterprets an expression as arrow function parameters.
-    fn arrow_params(&self, head: Expr<'a>) -> Result<&'a [Ident<'a>]> {
+    fn arrow_params(&self, head: Expr<'a>) -> Result<Params<'a>> {
         let exprs = match head.kind {
             ExprKind::Paren(Expr {
                 kind: ExprKind::Sequence(exprs),
@@ -940,25 +1227,18 @@ impl<'a> Parser<'a> {
             ExprKind::Paren(expr) => std::slice::from_ref(expr),
             _ => &[head],
         };
-        let mut params = Vec::with_capacity(exprs.len());
-        for expr in exprs {
-            match expr.kind {
-                ExprKind::Ident(name) => params.push(Ident {
-                    name,
-                    span: expr.span,
-                }),
-                ExprKind::Assign { op: None, .. } => {
-                    let feature = ParseErrorKind::Unsupported("default parameters");
-                    return Err(error_at(expr.span, feature));
-                }
-                ExprKind::Object(_) | ExprKind::Array(_) => {
-                    let feature = ParseErrorKind::Unsupported("destructuring");
-                    return Err(error_at(expr.span, feature));
-                }
-                _ => return Err(self.unexpected(None)),
+        let mut items = Vec::with_capacity(exprs.len());
+        let mut rest = None;
+        for (i, expr) in exprs.iter().enumerate() {
+            if let ExprKind::Spread(target) = expr.kind {
+                self.check_rest(expr, i + 1 == exprs.len())?;
+                rest = Some(self.to_pattern(target, true)?);
+            } else {
+                items.push(self.to_pattern_element(expr, true)?);
             }
         }
-        Ok(self.arena.alloc_slice(&params))
+        let items = self.arena.alloc_slice(&items);
+        Ok(Params { items, rest })
     }
 
     // Expressions
@@ -966,9 +1246,15 @@ impl<'a> Parser<'a> {
     fn parse_expression(&mut self) -> Result<Expr<'a>> {
         let start = self.current.span.start;
         let first = self.parse_assignment()?;
+        self.parse_sequence_rest(start, first)
+    }
+
+    /// Parses the rest of an expression with commas.
+    fn parse_sequence_rest(&mut self, start: u32, first: Expr<'a>) -> Result<Expr<'a>> {
         if !self.at(T::Comma) {
             return Ok(first);
         }
+        self.reject_pattern_only()?;
         let mut exprs = vec![first];
         while self.eat(T::Comma)? {
             exprs.push(self.parse_assignment()?);
@@ -978,7 +1264,30 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_assignment(&mut self) -> Result<Expr<'a>> {
-        self.nested(Self::parse_assignment_inner)
+        let outer = self.pattern_only.take();
+        let expr = self.parse_assignment_or_pattern()?;
+        self.reject_pattern_only()?;
+        self.pattern_only = outer;
+        Ok(expr)
+    }
+
+    /// Like [`Self::parse_assignment`], but if the result is a literal, it may
+    /// only be valid as a pattern. `pattern_only` tells whether that is so.
+    fn parse_assignment_or_pattern(&mut self) -> Result<Expr<'a>> {
+        self.nested(|p| {
+            let outer = p.pattern_only.take();
+            let expr = p.parse_assignment_inner()?;
+            if !Self::is_pattern(&expr) && !matches!(expr.kind, ExprKind::Paren(_)) {
+                p.reject_pattern_only()?;
+            }
+            // The first problem is the one to report.
+            p.pattern_only = outer.or(p.pattern_only.take());
+            Ok(expr)
+        })
+    }
+
+    fn reject_pattern_only(&mut self) -> Result<()> {
+        self.pattern_only.take().map_or(Ok(()), Err)
     }
 
     fn parse_assignment_inner(&mut self) -> Result<Expr<'a>> {
@@ -1012,6 +1321,17 @@ impl<'a> Parser<'a> {
             let value = self.arena.alloc(value);
             return Ok(self.expr(start, ExprKind::LogicalAssign { op, target, value }));
         }
+        if self.at(T::Eq) && Self::is_pattern(&left) {
+            self.pattern_only = None;
+            let pattern = self.to_pattern(&left, false)?;
+            self.advance()?;
+            let value = self.parse_assignment()?;
+            let kind = ExprKind::AssignPattern {
+                pattern: self.arena.alloc(pattern),
+                value: self.arena.alloc(value),
+            };
+            return Ok(self.expr(start, kind));
+        }
         let op = match self.current.kind {
             T::Eq => None,
             T::PlusEq => Some(BinaryOp::Add),
@@ -1037,25 +1357,21 @@ impl<'a> Parser<'a> {
 
     fn assignment_target(&self, expr: Expr<'a>) -> Result<Target<'a>> {
         let inner = expr.without_parens();
-        let kind = match inner.kind {
+        match inner.kind {
             ExprKind::Ident(name) => {
                 let span = inner.span;
                 let target = Ident { name, span };
                 if self.context.strict {
                     check_strict_binding(target)?;
                 }
-                return Ok(Target::Ident(target));
+                Ok(Target::Ident(target))
             }
-            ExprKind::Member(member) => return Ok(Target::Member(member)),
-            // Not in parentheses, where it is not a pattern.
-            ExprKind::Object(_) | ExprKind::Array(_)
-                if !matches!(expr.kind, ExprKind::Paren(_)) =>
-            {
-                ParseErrorKind::Unsupported("destructuring")
+            ExprKind::Member(member) => Ok(Target::Member(member)),
+            _ => {
+                let kind = ParseErrorKind::InvalidAssignmentTarget;
+                Err(error_at(expr.span, kind))
             }
-            _ => ParseErrorKind::InvalidAssignmentTarget,
-        };
-        Err(error_at(expr.span, kind))
+        }
     }
 
     fn parse_conditional(&mut self) -> Result<Expr<'a>> {
@@ -1316,6 +1632,18 @@ impl<'a> Parser<'a> {
         Ok(key)
     }
 
+    /// Parses an element of an array, or a parameter in parentheses, which may start
+    /// with `...`.
+    fn parse_element(&mut self) -> Result<Expr<'a>> {
+        let start = self.current.span.start;
+        if !self.eat(T::Ellipsis)? {
+            return self.parse_assignment_or_pattern();
+        }
+        let value = self.parse_assignment_or_pattern()?;
+        let value = self.arena.alloc(value);
+        Ok(self.expr(start, ExprKind::Spread(value)))
+    }
+
     fn parse_array(&mut self) -> Result<ExprKind<'a>> {
         self.advance()?;
         let mut elements = Vec::new();
@@ -1324,12 +1652,11 @@ impl<'a> Parser<'a> {
                 elements.push(None);
                 continue;
             }
-            if self.at(T::Ellipsis) {
-                return Err(self.unsupported("spread"));
-            }
-            elements.push(Some(self.parse_assignment()?));
+            let element = self.parse_element()?;
+            elements.push(Some(element));
             if !self.at(T::RBracket) {
                 self.expect(T::Comma, "`,` or `]`")?;
+                self.rest_with_comma.push(element.span.start);
             }
         }
         self.advance()?;
@@ -1347,13 +1674,15 @@ impl<'a> Parser<'a> {
             let property = self.parse_property()?;
             if property.kind == PropertyKind::Prototype {
                 if has_prototype {
-                    return Err(error_at(start, ParseErrorKind::DuplicatePrototype));
+                    let error = error_at(start, ParseErrorKind::DuplicatePrototype);
+                    self.pattern_only.get_or_insert(error);
                 }
                 has_prototype = true;
             }
             properties.push(property);
             if !self.at(T::RBrace) {
                 self.expect(T::Comma, "`,` or `}`")?;
+                self.rest_with_comma.push(property.value.span.start);
             }
         }
         self.advance()?;
@@ -1362,7 +1691,14 @@ impl<'a> Parser<'a> {
 
     fn parse_property(&mut self) -> Result<Property<'a>> {
         match self.current.kind {
-            T::Ellipsis => return Err(self.unsupported("spread")),
+            T::Ellipsis => {
+                self.advance()?;
+                return Ok(Property {
+                    kind: PropertyKind::Spread,
+                    key: PropertyKey::Name(""),
+                    value: self.parse_assignment_or_pattern()?,
+                });
+            }
             T::Star => return Err(self.unsupported("generators")),
             _ => {}
         }
@@ -1388,7 +1724,7 @@ impl<'a> Parser<'a> {
             let key = self.parse_property_key()?;
             let function = self.parse_function_rest(start, FunctionKind::Method, None)?;
             let expected = usize::from(kind == PropertyKind::Setter);
-            if function.params.len() != expected {
+            if function.params.items.len() != expected || function.params.rest.is_some() {
                 return Err(error_at(function.span, ParseErrorKind::AccessorParameters));
             }
             let value = self.expr(start, ExprKind::Function(function));
@@ -1416,9 +1752,31 @@ impl<'a> Parser<'a> {
                 if is_proto {
                     kind = PropertyKind::Prototype;
                 }
-                self.parse_assignment()?
+                self.parse_assignment_or_pattern()?
             }
-            T::Eq if is_identifier => return Err(self.unsupported("destructuring")),
+            T::Eq if is_identifier => {
+                let PropertyKey::Name(name) = key else {
+                    unreachable!("identifiers are names");
+                };
+                let error = self.unexpected(Some("`:`"));
+                let target = Ident {
+                    name,
+                    span: key_span,
+                };
+                if self.context.strict {
+                    check_strict_binding(target)?;
+                }
+                self.advance()?;
+                let value = self.parse_assignment()?;
+                self.pattern_only.get_or_insert(error);
+                kind = PropertyKind::Default;
+                let assign = ExprKind::Assign {
+                    op: None,
+                    target: Target::Ident(target),
+                    value: self.arena.alloc(value),
+                };
+                self.expr(start, assign)
+            }
             _ => {
                 let PropertyKey::Name(name) = key else {
                     return Err(self.unexpected(Some("`:`")));
@@ -1481,10 +1839,14 @@ impl<'a> Parser<'a> {
         self.advance()?;
         let mut args = Vec::new();
         while !self.at(T::RParen) {
-            if self.at(T::Ellipsis) {
-                return Err(self.unsupported("spread"));
+            let start = self.current.span.start;
+            if self.eat(T::Ellipsis)? {
+                let value = self.parse_assignment()?;
+                let value = self.arena.alloc(value);
+                args.push(self.expr(start, ExprKind::Spread(value)));
+            } else {
+                args.push(self.parse_assignment()?);
             }
-            args.push(self.parse_assignment()?);
             if !self.at(T::RParen) {
                 self.expect(T::Comma, "`,` or `)`")?;
             }
@@ -1542,15 +1904,16 @@ impl<'a> Parser<'a> {
         let start = self.advance()?.span.start;
         let mut exprs = Vec::new();
         let mut only_params = true;
+        let mut has_rest = false;
         while !self.at(T::RParen) {
-            if self.at(T::Ellipsis) {
-                return Err(self.unsupported("rest parameters"));
-            }
-            exprs.push(self.parse_assignment()?);
+            let element = self.parse_element()?;
+            exprs.push(element);
+            has_rest |= matches!(element.kind, ExprKind::Spread(_));
             only_params = self.eat(T::Comma)?;
             if !only_params {
                 break;
             }
+            self.rest_with_comma.push(element.span.start);
         }
         let inner = match exprs[..] {
             [expr] => expr,
@@ -1561,8 +1924,11 @@ impl<'a> Parser<'a> {
             }
         };
         self.expect(T::RParen, "`)`")?;
-        if only_params && !self.at(T::Arrow) {
-            return Err(self.unexpected(Some("`=>`")));
+        if !self.at(T::Arrow) {
+            if only_params || has_rest {
+                return Err(self.unexpected(Some("`=>`")));
+            }
+            self.reject_pattern_only()?;
         }
         let inner = self.arena.alloc(inner);
         Ok(self.expr(start, ExprKind::Paren(inner)))
@@ -1601,12 +1967,22 @@ fn check_strict_binding(ident: Ident<'_>) -> Result<()> {
     Ok(())
 }
 
-fn check_unique_params(params: &[Ident<'_>]) -> Result<()> {
-    let mut seen = HashSet::new();
-    match params.iter().find(|param| !seen.insert(param.name)) {
-        Some(param) => Err(error_at(param.span, ParseErrorKind::DuplicateParameter)),
-        None => Ok(()),
+/// Checks the names of parameters, once it is known whether the function is strict.
+fn check_params(params: &Params<'_>, strict: bool, must_be_unique: bool) -> Result<()> {
+    let mut names = Vec::new();
+    params.for_each_name(&mut |name| names.push(name));
+    if strict {
+        names
+            .iter()
+            .try_for_each(|name| check_strict_binding(*name))?;
     }
+    if strict || must_be_unique || !params.is_simple() {
+        let mut seen = HashSet::new();
+        if let Some(name) = names.iter().find(|name| !seen.insert(name.name)) {
+            return Err(error_at(name.span, ParseErrorKind::DuplicateParameter));
+        }
+    }
+    Ok(())
 }
 
 fn is_unary_operator(kind: TokenKind) -> bool {

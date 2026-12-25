@@ -524,3 +524,71 @@ fn deep_nesting_and_long_chains() {
     compile(&format!("if (a{}) b", "&&a".repeat(n)));
     compile(&format!("a{} = 1", ".a()[a]".repeat(n)));
 }
+
+/// The way out of the loop closes the iterator. An exception from that belongs to
+/// the `catch` around the loop, but not to the handler of the loop itself.
+#[test]
+fn for_of_closes_its_iterator() {
+    assert_function(
+        "function f(a) { try { for (const x of a) return x; } catch {} }",
+        &[
+            "GetIterator r2, r0",
+            "IteratorNext r5, r2, -> 13",
+            "Move r1, r5",
+            "IteratorClose r2",
+            "Return r1",
+            "Loop -> 1",
+            "IteratorClose r2",
+            "Jump -> 13",
+            "IteratorAbandon r2",
+            "Throw r5",
+            "Jump -> 15",
+            "ReturnUndefined",
+            "handler 1..4 -> 11, r5",
+            "handler 6..8 -> 11, r5",
+            "handler 0..5 -> 15, r1",
+            "handler 6..13 -> 15, r1",
+        ],
+    );
+}
+
+#[test]
+fn parameters_are_bound_in_order() {
+    let source = "function f([a], b = 1, ...c) { return a; }";
+    assert_function(
+        source,
+        &[
+            "GetIterator r4, r0",
+            "IteratorStep r2, r4",
+            "IteratorClose r4",
+            "Jump -> 7",
+            "IteratorAbandon r4",
+            "Throw r7",
+            "JumpIfNotUndefined r1, -> 11",
+            "LoadInt r1, 1",
+            "CreateRest r4, 2",
+            "Move r3, r4",
+            "Return r2",
+            "ReturnUndefined",
+            "handler 1..2 -> 5, r7",
+        ],
+    );
+    let code = compile(source);
+    let function = &code.functions[0];
+    assert_eq!((function.params, function.length), (2, 1));
+    assert!(function.uses_arguments && !function.has_simple_params);
+}
+
+#[test]
+fn arguments_are_only_collected_for_spread() {
+    let code = compile("f(1, 2); f(...a); a.b(...a, 1); new f(...a); [1, , 2]; [1, ...a, , 2]");
+    assert_eq!((count(&code, Op::Call), count(&code, Op::New)), (1, 0));
+    assert_eq!(
+        (count(&code, Op::CallSpread), count(&code, Op::NewSpread)),
+        (2, 1)
+    );
+    assert_eq!(
+        (count(&code, Op::DefineElement), count(&code, Op::ArrayHole)),
+        (3, 1)
+    );
+}

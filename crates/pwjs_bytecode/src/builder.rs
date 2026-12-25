@@ -93,15 +93,20 @@ impl Builder {
     }
 
     /// Makes the next instruction handle exceptions from everything between
-    /// `start` and `end`.
-    pub fn handle(&mut self, start: u32, end: u32, register: Reg) {
-        if start < end {
-            self.handlers.push(Handler {
-                start,
-                end,
-                target: self.position(),
-                register,
-            });
+    /// `start` and `end`, except for the parts in `holes`.
+    pub fn handle(&mut self, start: u32, end: u32, holes: &[(u32, u32)], register: Reg) {
+        let target = self.position();
+        let mut start = start;
+        for &(hole_start, hole_end) in holes.iter().chain(&[(end, end)]) {
+            if start < hole_start {
+                self.handlers.push(Handler {
+                    start,
+                    end: hole_start,
+                    target,
+                    register,
+                });
+            }
+            start = start.max(hole_end);
         }
     }
 

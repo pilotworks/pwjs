@@ -57,6 +57,21 @@ fn property_names_and_structures_are_freed() {
 }
 
 #[test]
+fn symbols_and_iterators_are_freed() {
+    assert_stable("for (i = 0; i < 1e5; i++) { x = {}; x[Symbol('key' + i)] = i }");
+    assert_stable("for (i = 0; i < 1e5; i++) x = [i][Symbol.iterator]()");
+    assert_stable("for (i = 0; i < 5e4; i++) { var [a, ...b] = 'abc'; x = { a, ...b } }");
+}
+
+#[test]
+fn registered_symbols_survive() {
+    let mut runtime = Runtime::new();
+    eval(&mut runtime, "var o = { [Symbol.for('a')]: 1 }");
+    runtime.collect_garbage();
+    assert_eq!(eval(&mut runtime, "o[Symbol.for('a')]"), "1");
+}
+
+#[test]
 fn reachable_objects_survive() {
     let mut runtime = Runtime::new();
     let source = "

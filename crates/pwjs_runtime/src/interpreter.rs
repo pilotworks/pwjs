@@ -6,10 +6,11 @@ use pwjs_bytecode::{Handler, Op};
 use pwjs_gc::Gc;
 use pwjs_syntax::ast::FunctionKind;
 
-use crate::cells::{Accessor, Environment, JsString};
+use crate::cells::{Accessor, Environment, JsString, Symbol};
 use crate::code::Code;
-use crate::convert::to_boolean;
+use crate::convert::{number_to_string, to_boolean};
 use crate::error::{ErrorKind, Pending, Throw};
+use crate::iterators::Iterator;
 use crate::object::{Function, MappedArguments, Object, ObjectKind, accessor};
 use crate::operators::{is_nullish, strict_equals};
 use crate::property::{Attributes, PropertyKey};
@@ -406,6 +407,39 @@ impl Vm {
                     let arguments = unsafe { self.create_arguments(frame, env) };
                     set!(a, Value::from_cell(arguments));
                 }
+                // In a function of their own, to keep the frame of this one small.
+                Op::CreateRest | Op::CopyRest => {
+                    let word = word!();
+                    // SAFETY: `frame` is on the stack, and the instruction is
+                    // verified.
+                    check!(unsafe { self.iteration_op(op, frame, [a, b, c], word) });
+                }
+                Op::ArrayPush
+                | Op::ArrayHole
+                | Op::ArraySpread
+                | Op::CopyProperties
+                | Op::GetIterator
+                | Op::IteratorStep
+                | Op::IteratorRest
+                | Op::IteratorClose
+                | Op::IteratorAbandon => {
+                    // SAFETY: as above.
+                    check!(unsafe { self.iteration_op(op, frame, [a, b, c], 0) });
+                }
+                Op::IteratorNext => {
+                    let target = word!();
+                    set!(b + 2, Value::TRUE);
+                    match check!(self.step(Iterator {
+                        object: get!(b),
+                        next: get!(b + 1),
+                    })) {
+                        Some(value) => {
+                            set!(b + 2, Value::FALSE);
+                            set!(a, value);
+                        }
+                        None => pc = target,
+                    }
+                }
                 Op::ForInStart => set!(a, check!(self.key_iterator(get!(b)))),
                 Op::ForInNext => {
                     let target = word!();
@@ -442,7 +476,16 @@ impl Vm {
                         _ => "",
                     };
                     let mut name: Vec<u16> = prefix.encode_utf16().collect();
-                    check!(self.append_string(get!(b), &mut name));
+                    let key = get!(b);
+                    if let Some(symbol) = key.downcast::<Symbol>() {
+                        if let Some(description) = symbol.description {
+                            name.push(u16::from(b'['));
+                            name.extend_from_slice(description.units());
+                            name.push(u16::from(b']'));
+                        }
+                    } else {
+                        check!(self.append_string(key, &mut name));
+                    }
                     let name = self.new_string(name);
                     let function = object(get!(a));
                     let function = function.as_function().expect("the value is a function");
@@ -555,6 +598,12 @@ impl Vm {
                         pc = target;
                     }
                 }
+                Op::JumpIfNotUndefined => {
+                    let target = word!();
+                    if !get!(a).is_undefined() {
+                        pc = target;
+                    }
+                }
                 Op::Call => {
                     let count = word!();
                     pc += 1;
@@ -572,18 +621,26 @@ impl Vm {
                     let registers = unsafe { frame.slice(c, count + 1) };
                     call!(get!(b), registers[0], &registers[1..]);
                 }
-                Op::New => {
-                    let count = word!();
+                Op::New | Op::NewSpread => {
+                    let count = if op == Op::New { word!() } else { 0 };
                     pc += 1;
                     let callee = get!(b);
-                    // SAFETY: as for `Call`.
-                    let args = unsafe { frame.slice(c, count) };
-                    let object = callee.downcast::<Object>();
-                    match object.as_ref().map(|object| &object.kind) {
+                    let (array, elements);
+                    let args = if op == Op::New {
+                        // SAFETY: as for `Call`.
+                        unsafe { frame.slice(c, count) }
+                    } else {
+                        // As for `CallSpread`.
+                        array = object(get!(c));
+                        elements = array.elements.borrow();
+                        elements.dense_values()
+                    };
+                    let class = callee.downcast::<Object>();
+                    match class.as_ref().map(|class| &class.kind) {
                         Some(ObjectKind::Function(function))
                             if function.code.kind == Some(FunctionKind::Normal) =>
                         {
-                            let class = object.expect("just matched");
+                            let class = class.expect("just matched");
                             let this = check!(self.new_instance(class));
                             enter!(Call {
                                 function: class,
@@ -596,6 +653,14 @@ impl Vm {
                         _ => set!(a, check!(self.construct(callee, args))),
                     }
                 }
+                Op::CallSpread => {
+                    pc += 1;
+                    // Only this register refers to the array, so nothing changes
+                    // it during the call.
+                    let array = object(get!(c + 1));
+                    let args = array.elements.borrow();
+                    call!(get!(b), get!(c), args.dense_values());
+                }
                 Op::Throw => {
                     let value = get!(a);
                     check!(Err(self.throw_value(value)));
@@ -604,6 +669,95 @@ impl Vm {
                 Op::ReturnUndefined => return_!(Value::UNDEFINED),
             }
         }
+    }
+
+    /// Runs one of the instructions for iterators, patterns and spread. `word` is
+    /// the word after the registers, if the instruction has one.
+    ///
+    /// # Safety
+    ///
+    /// `frame` must be on the stack, and the operands must be from an instruction
+    /// of its code.
+    #[inline(never)]
+    unsafe fn iteration_op(
+        &mut self,
+        op: Op,
+        frame: Frame,
+        [a, b, c]: [u32; 3],
+        word: u32,
+    ) -> Result<(), Throw> {
+        // SAFETY: `CodeBlock::verify` checked the registers, including the three
+        // that belong to an iterator.
+        let get = |register| unsafe { frame.get(register) };
+        // SAFETY: as above.
+        let set = |register, value| unsafe { frame.set(register, value) };
+        let iterator = |first| Iterator {
+            object: get(first),
+            next: get(first + 1),
+        };
+        match op {
+            Op::CreateRest => {
+                // SAFETY: `frame` is on the stack.
+                let count = unsafe { frame.argument_count() };
+                let rest = self.new_array(0);
+                for index in word..count {
+                    // SAFETY: `index` is in bounds, and code with a rest parameter
+                    // counts as using `arguments`.
+                    let value = unsafe { frame.argument(index) };
+                    let key = PropertyKey::Index(index - word);
+                    self.define(rest, key, value, Attributes::DEFAULT);
+                }
+                set(a, Value::from_cell(rest));
+            }
+            Op::ArrayPush => self.append_element(object(get(a)), Some(get(b)))?,
+            Op::ArrayHole => self.append_element(object(get(a)), None)?,
+            Op::ArraySpread => {
+                let iterator = self.get_iterator(get(b))?;
+                self.append_all(object(get(a)), iterator)?;
+            }
+            Op::CopyProperties => self.copy_properties(object(get(a)), get(b), &[])?,
+            Op::CopyRest => {
+                // SAFETY: `verify` checked that the registers exist, and getters
+                // cannot change them.
+                let keys = unsafe { frame.slice(c, word) };
+                set(a, self.copy_rest(get(b), keys)?);
+            }
+            Op::GetIterator => {
+                let iterator = self.get_iterator(get(b))?;
+                set(a, iterator.object);
+                set(a + 1, iterator.next);
+                set(a + 2, Value::FALSE);
+            }
+            Op::IteratorStep => {
+                let mut value = None;
+                if get(b + 2) == Value::FALSE {
+                    set(b + 2, Value::TRUE);
+                    value = self.step(iterator(b))?;
+                    set(b + 2, Value::from_bool(value.is_none()));
+                }
+                set(a, value.unwrap_or(Value::UNDEFINED));
+            }
+            Op::IteratorRest => {
+                let rest = self.new_array(0);
+                if get(b + 2) == Value::FALSE {
+                    set(b + 2, Value::TRUE);
+                    self.append_all(rest, iterator(b))?;
+                }
+                set(a, Value::from_cell(rest));
+            }
+            Op::IteratorClose | Op::IteratorAbandon => {
+                if get(a + 2) == Value::FALSE {
+                    set(a + 2, Value::TRUE);
+                    if op == Op::IteratorClose {
+                        self.close_iterator(get(a))?;
+                    } else {
+                        self.abandon_iterator(get(a))?;
+                    }
+                }
+            }
+            _ => unreachable!("{op:?} is not one of these"),
+        }
+        Ok(())
     }
 
     fn type_of(&self, value: Value) -> Value {
@@ -620,6 +774,8 @@ impl Vm {
             names.string
         } else if value.downcast::<Object>().is_some_and(|o| o.is_callable()) {
             names.function
+        } else if value.downcast::<Symbol>().is_some() {
+            names.symbol
         } else {
             names.object
         }
@@ -709,8 +865,10 @@ impl Vm {
         }
         let length = Value::from_f64(f64::from(count));
         self.define(arguments, self.names.length, length, Attributes::HIDDEN);
+        let iterator = self.symbols.iterator;
+        self.define(arguments, iterator, self.array_values, Attributes::HIDDEN);
         let key = self.names.callee;
-        if code.strict {
+        if code.strict || !code.has_simple_params {
             let thrower = self.throw_type_error;
             let (get, set) = (thrower, thrower);
             let accessor = Value::from_cell(self.alloc(Accessor { get, set }));
@@ -820,15 +978,19 @@ impl Vm {
 }
 
 /// Describes a value for an error message, without running any JS.
-fn describe(value: Value) -> String {
+pub(crate) fn describe(value: Value) -> String {
     if let Some(object) = value.downcast::<Object>() {
         match object.function_name() {
             Some(name) if !name.is_empty() => format!("`{name}`"),
             Some(_) => "the function".to_owned(),
             None => "an object".to_owned(),
         }
+    } else if let Some(symbol) = value.downcast::<Symbol>() {
+        String::from_utf16_lossy(&symbol.descriptive_string())
     } else if value.is_cell() {
         "a string".to_owned()
+    } else if let Some(n) = value.as_f64() {
+        number_to_string(n)
     } else {
         format!("{value:?}")
     }

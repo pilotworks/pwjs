@@ -134,7 +134,18 @@ struct Compiler<'a, 't> {
 enum Control<'a> {
     Target(JumpTarget<'a>),
     Finally(Finally),
+    /// The block of a `try` with a `catch`.
+    Catch(Holes),
+    /// A `for...of` loop with the registers of its iterator, and where that comes
+    /// from in the source.
+    Iterator(Reg, u32, Holes),
 }
+
+/// The parts of a protected range that its handler does not cover.
+///
+/// Leaving a loop closes its iterator right there. An exception from that must not
+/// reach the handlers that are being left.
+type Holes = Vec<(u32, u32)>;
 
 /// A `try` with a `finally` block, while its other blocks are being compiled.
 ///
@@ -167,6 +178,24 @@ struct JumpTarget<'a> {
     continue_label: Option<Label>,
     /// Whether a `break` without a label ends here.
     unlabeled_break: bool,
+}
+
+/// What a pattern does with its names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Binds {
+    /// Assigns variables that exist already, including those of a `var`.
+    Existing,
+    /// Gives new variables their first value.
+    New,
+}
+
+impl From<VarKind> for Binds {
+    fn from(kind: VarKind) -> Self {
+        match kind {
+            VarKind::Var => Self::Existing,
+            VarKind::Let | VarKind::Const => Self::New,
+        }
+    }
 }
 
 /// Where an identifier leads.
@@ -252,6 +281,8 @@ impl<'a, 't> Compiler<'a, 't> {
             strict: self.strict,
             source: span.start..span.end,
             params,
+            has_simple_params: true,
+            length: params,
             uses_arguments: false,
             mapped_params: Vec::new(),
             registers: self.builder.registers,
@@ -292,17 +323,18 @@ impl<'a, 't> Compiler<'a, 't> {
 
     // Scopes
 
-    /// Allocates the variables of `scope`. Parameters have registers already.
+    /// Allocates the variables of `scope`, except for those that have a register
+    /// already.
     fn open_scope(&mut self, id: ScopeId) {
         let scope = self.scopes.scope(id);
         // Before anything uses temporaries: a `var` relies on its register still
         // being `undefined`.
         for binding_id in &scope.bindings {
             let binding = self.scopes.binding(*binding_id);
-            if !binding.captured && binding.kind != BindingKind::Param {
+            if !binding.captured && !self.registers.contains_key(binding_id) {
                 let reg = self.builder.alloc();
                 self.registers.insert(*binding_id, reg);
-                if scope.kind == ScopeKind::Switch && is_lexical(binding) {
+                if scope.kind == ScopeKind::Switch && self.starts_uninitialized(binding) {
                     self.builder.emit(Op::LoadEmpty, &[reg]);
                 }
             }
@@ -373,13 +405,32 @@ impl<'a, 't> Compiler<'a, 't> {
             kind: None,
             state: State::Initialized,
         };
-        let Some(id) = self.scopes.resolve(name.span) else {
-            return global;
-        };
+        match self.scopes.resolve(name.span) {
+            Some(id) => self.place_of(id, name),
+            None => global,
+        }
+    }
+
+    /// Whether using the variable before its declaration ran is an error.
+    fn starts_uninitialized(&self, binding: &Binding<'_>) -> bool {
+        match binding.kind {
+            BindingKind::Let | BindingKind::Const => true,
+            BindingKind::Param => self.scopes.scope(binding.scope).has_param_expressions,
+            _ => false,
+        }
+    }
+
+    /// Returns the place of a variable that `name` refers to.
+    fn place_of(&self, id: BindingId, name: Ident<'a>) -> Place<'a> {
         let binding = self.scopes.binding(id);
         let kind = Some(binding.kind);
         if binding.scope == ScopeTree::SCRIPT {
-            return Place { kind, ..global };
+            return Place {
+                name,
+                location: Location::Global,
+                kind,
+                state: State::Initialized,
+            };
         }
         let env = self.envs.iter().find(|(scope, _)| *scope == binding.scope);
         let location = match (binding.captured, env) {
@@ -393,7 +444,7 @@ impl<'a, 't> Compiler<'a, 't> {
                 slot: self.slots[&id],
             },
         };
-        let state = if !is_lexical(binding) {
+        let state = if !self.starts_uninitialized(binding) {
             State::Initialized
         } else if matches!(location, Location::Outer { .. })
             || self.scopes.scope(binding.scope).kind == ScopeKind::Switch
@@ -685,7 +736,7 @@ impl<'a, 't> Compiler<'a, 't> {
         let mut entries = self.control.iter().enumerate().rev();
         let exit = entries.find_map(|(depth, entry)| match entry {
             Control::Target(target) => label(target).map(|label| Exit::Jump { label, depth }),
-            Control::Finally(_) => None,
+            _ => None,
         });
         exit.expect("the parser checked the target")
     }
@@ -697,18 +748,45 @@ impl<'a, 't> Compiler<'a, 't> {
             Exit::Jump { depth, .. } => depth,
             Exit::Return => 0,
         };
-        let inside = self.control[outermost..].iter_mut().rev();
-        let finally = inside.into_iter().find_map(|entry| match entry {
-            Control::Finally(finally) => Some(finally),
-            Control::Target(_) => None,
-        });
-        let Some(finally) = finally else {
-            match (exit, value) {
+        // The protected ranges that this leaves, with where it does.
+        let mut left = Vec::new();
+        let mut finally = None;
+        for index in (outermost..self.control.len()).rev() {
+            match &self.control[index] {
+                Control::Target(_) => {}
+                Control::Catch(_) => left.push((index, self.builder.position())),
+                Control::Iterator(iterator, source, _) => {
+                    let (iterator, source) = (*iterator, *source);
+                    left.push((index, self.builder.position()));
+                    self.builder.emit_at(source, Op::IteratorClose, &[iterator]);
+                }
+                Control::Finally(_) => {
+                    finally = Some(index);
+                    break;
+                }
+            }
+        }
+        match finally {
+            Some(index) => self.enter_finally(index, exit, value),
+            None => match (exit, value) {
                 (Exit::Jump { label, .. }, _) => self.builder.jump(Op::Jump, &[], label),
                 (Exit::Return, Some(value)) => self.builder.emit(Op::Return, &[value]),
                 (Exit::Return, None) => self.builder.emit(Op::ReturnUndefined, &[]),
+            },
+        }
+        let end = self.builder.position();
+        for (index, start) in left {
+            if let Control::Catch(holes) | Control::Iterator(_, _, holes) = &mut self.control[index]
+            {
+                holes.push((start, end));
             }
-            return;
+        }
+    }
+
+    /// Runs the `finally` block at `index` on the way to `exit`.
+    fn enter_finally(&mut self, index: usize, exit: Exit, value: Option<Reg>) {
+        let Control::Finally(finally) = &mut self.control[index] else {
+            unreachable!("the caller checked");
         };
         let known = finally.exits.iter().position(|known| *known == exit);
         let index = known.unwrap_or_else(|| {
@@ -739,25 +817,39 @@ impl<'a, 't> Compiler<'a, 't> {
         });
 
         let start = self.builder.position();
+        if try_.handler.is_some() {
+            self.control.push(Control::Catch(Vec::new()));
+        }
         self.stmt(&try_.block)?;
         if let Some(handler) = &try_.handler {
+            let Some(Control::Catch(holes)) = self.control.pop() else {
+                unreachable!("nested statements remove their entries");
+            };
             let after = self.builder.new_label();
             let end = self.builder.position();
             self.builder.jump(Op::Jump, &[], after);
             let mark = self.builder.mark();
             let exception = self.builder.alloc();
-            self.builder.handle(start, end, exception);
+            self.builder.handle(start, end, &holes, exception);
             // What the first block did so far does not count.
             if let Some(completion) = self.completion {
                 self.builder.emit(Op::LoadUndefined, &[completion]);
             }
             self.in_scope(handler.span, |c| {
-                if let Some(param) = handler.param {
-                    let place = c.place(param);
-                    c.store(place, exception);
+                if let Some(param) = &handler.param {
+                    c.bind(param, exception, Binds::New)?;
                 }
-                c.hoist_functions(handler.body)?;
-                c.stmts(handler.body)
+                // The body only has a scope of its own if the parameter contains
+                // expressions.
+                let param = handler.param.filter(Pattern::has_expressions);
+                let body = |c: &mut Self| {
+                    c.hoist_functions(handler.body)?;
+                    c.stmts(handler.body)
+                };
+                match param {
+                    Some(param) => c.in_scope(param.span(), body),
+                    None => body(c),
+                }
             })?;
             self.builder.release(mark);
             self.builder.bind(after);
@@ -773,7 +865,7 @@ impl<'a, 't> Compiler<'a, 't> {
         self.builder.emit(Op::LoadInt, &[next, 0]);
         self.builder.jump(Op::Jump, &[], label);
         let end = self.builder.position();
-        self.builder.handle(start, end, value);
+        self.builder.handle(start, end, &[], value);
         self.builder.emit(Op::LoadInt, &[next, 1]);
         self.builder.bind(label);
 
@@ -837,23 +929,266 @@ impl<'a, 't> Compiler<'a, 't> {
     }
 
     fn var_decl(&mut self, decl: &VarDecl<'a>) -> Result<()> {
-        for Declarator { name, init } in decl.declarators {
+        for Declarator { target, init } in decl.declarators {
+            let Some(name) = target.as_ident() else {
+                let mark = self.builder.mark();
+                // A copy, as the pattern may assign a variable in the value.
+                let value = self.builder.alloc();
+                let init = init.as_ref().expect("patterns have an initializer");
+                self.expr(init, value)?;
+                self.bind(target, value, Binds::from(decl.kind))?;
+                self.builder.release(mark);
+                continue;
+            };
             if decl.kind == VarKind::Var {
                 if let Some(init) = init {
-                    self.assign(*name, init, true)?;
+                    self.assign(name, init, true)?;
                 }
                 continue;
             }
-            let place = self.place(*name);
-            self.initialize(place, |c, dst| match init {
+            self.initialize_new(name, |c, dst| match init {
                 Some(init) => c.named_expr(init, name.name, dst),
                 None => {
                     c.builder.emit(Op::LoadUndefined, &[dst]);
                     Ok(())
                 }
             })?;
-            if let Some(id) = self.scopes.resolve(name.span) {
-                self.initialized.insert(id);
+        }
+        Ok(())
+    }
+
+    /// Gives a new variable its first value, after which it can be used.
+    fn initialize_new(
+        &mut self,
+        name: Ident<'a>,
+        value: impl FnOnce(&mut Self, Reg) -> Result<()>,
+    ) -> Result<()> {
+        let place = self.place(name);
+        self.initialize(place, value)?;
+        self.initialized.extend(self.scopes.resolve(name.span));
+        Ok(())
+    }
+
+    // Patterns
+
+    /// Takes `value` apart. It must not be in the register of a variable that the
+    /// pattern assigns.
+    fn bind(&mut self, pattern: &Pattern<'a>, value: Reg, binds: Binds) -> Result<()> {
+        let mark = self.builder.mark();
+        match pattern {
+            Pattern::Ident(name) if binds == Binds::New => {
+                self.initialize_new(*name, |c, dst| {
+                    c.copy(dst, value);
+                    Ok(())
+                })?;
+            }
+            Pattern::Ident(name) => {
+                let place = self.place(*name);
+                self.write(place, value);
+            }
+            Pattern::Member(member) => {
+                let reference = self.reference(Target::Member(*member), &[], false)?;
+                self.write_reference(reference, value);
+            }
+            Pattern::Array(pattern) => self.array_pattern(pattern, value, binds)?,
+            Pattern::Object(pattern) => self.object_pattern(pattern, value, binds)?,
+        }
+        self.builder.release(mark);
+        Ok(())
+    }
+
+    /// Binds one part of a pattern. `load` loads its value into a register.
+    fn bind_element(
+        &mut self,
+        element: &PatternElement<'a>,
+        binds: Binds,
+        load: impl FnOnce(&mut Self, Reg),
+    ) -> Result<()> {
+        let PatternElement { target, default } = element;
+        let mark = self.builder.mark();
+        let name = target.as_ident();
+        let load_with_default = |c: &mut Self, dst: Reg| {
+            load(c, dst);
+            c.default(default.as_ref(), name, dst)
+        };
+        match target {
+            Pattern::Ident(name) if binds == Binds::New => {
+                self.initialize_new(*name, load_with_default)?;
+            }
+            // Where to assign is settled before the value is there.
+            Pattern::Member(member) => {
+                let later = default.as_slice();
+                let reference = self.reference(Target::Member(*member), later, false)?;
+                let value = self.builder.alloc();
+                load_with_default(self, value)?;
+                self.write_reference(reference, value);
+            }
+            _ => {
+                let value = self.builder.alloc();
+                load_with_default(self, value)?;
+                self.bind(target, value, binds)?;
+            }
+        }
+        self.builder.release(mark);
+        Ok(())
+    }
+
+    /// Replaces `value` by the default if it is `undefined`.
+    fn default(
+        &mut self,
+        default: Option<&Expr<'a>>,
+        name: Option<Ident<'a>>,
+        value: Reg,
+    ) -> Result<()> {
+        if let Some(default) = default {
+            let end = self.builder.new_label();
+            self.builder.jump(Op::JumpIfNotUndefined, &[value], end);
+            let name = name.map_or("", |name| name.name);
+            self.named_expr(default, name, value)?;
+            self.builder.bind(end);
+        }
+        Ok(())
+    }
+
+    /// Allocates the registers of an iterator over `iterable`.
+    fn get_iterator(&mut self, iterable: Reg, source: u32) -> Reg {
+        let iterator = self.builder.alloc();
+        self.builder.alloc();
+        self.builder.alloc();
+        self.builder
+            .emit_at(source, Op::GetIterator, &[iterator, iterable]);
+        iterator
+    }
+
+    fn array_pattern(
+        &mut self,
+        pattern: &ArrayPattern<'a>,
+        value: Reg,
+        binds: Binds,
+    ) -> Result<()> {
+        let source = pattern.span.start;
+        let iterator = self.get_iterator(value, source);
+        let start = self.builder.position();
+        for element in pattern.elements {
+            match element {
+                Some(element) => self.bind_element(element, binds, |c, dst| {
+                    c.builder
+                        .emit_at(source, Op::IteratorStep, &[dst, iterator]);
+                })?,
+                None => {
+                    let mark = self.builder.mark();
+                    let ignored = self.builder.alloc();
+                    self.builder
+                        .emit_at(source, Op::IteratorStep, &[ignored, iterator]);
+                    self.builder.release(mark);
+                }
+            }
+        }
+        if let Some(target) = pattern.rest {
+            let default = None;
+            let element = PatternElement { target, default };
+            self.bind_element(&element, binds, |c, dst| {
+                c.builder
+                    .emit_at(source, Op::IteratorRest, &[dst, iterator]);
+            })?;
+        }
+        let end = self.builder.position();
+        self.builder.emit_at(source, Op::IteratorClose, &[iterator]);
+        self.abandon_on_exception(iterator, start, end, &[], source);
+        Ok(())
+    }
+
+    /// Makes exceptions between `start` and `end` close the iterator. The code
+    /// before this continues after it.
+    fn abandon_on_exception(
+        &mut self,
+        iterator: Reg,
+        start: u32,
+        end: u32,
+        holes: &[(u32, u32)],
+        source: u32,
+    ) {
+        let after = self.builder.new_label();
+        self.builder.jump(Op::Jump, &[], after);
+        let mark = self.builder.mark();
+        let exception = self.builder.alloc();
+        self.builder.handle(start, end, holes, exception);
+        self.builder
+            .emit_at(source, Op::IteratorAbandon, &[iterator]);
+        self.builder.emit_at(source, Op::Throw, &[exception]);
+        self.builder.release(mark);
+        self.builder.bind(after);
+    }
+
+    fn object_pattern(
+        &mut self,
+        pattern: &ObjectPattern<'a>,
+        object: Reg,
+        binds: Binds,
+    ) -> Result<()> {
+        self.builder
+            .emit_at(pattern.span.start, Op::CheckObject, &[object]);
+        // For the rest, which has all other properties, the keys have to stay.
+        let count = pattern.properties.len() as u32;
+        let first_key = self.builder.mark();
+        if pattern.rest.is_some() {
+            for _ in 0..count {
+                self.builder.alloc();
+            }
+        }
+        for (property, index) in pattern.properties.iter().zip(0..) {
+            let PatternProperty { key, element } = property;
+            let source = element.target.span().start;
+            let mark = self.builder.mark();
+            if pattern.rest.is_none()
+                && let PropertyKey::Name(name) = key
+            {
+                let name = self.builder.name(name);
+                self.bind_element(element, binds, |c, dst| {
+                    c.builder
+                        .emit_at(source, Op::GetNamed, &[dst, object, name]);
+                })?;
+                continue;
+            }
+            let reg = match pattern.rest {
+                Some(_) => first_key + index,
+                None => self.builder.alloc(),
+            };
+            self.property_key(key, reg)?;
+            self.bind_element(element, binds, |c, dst| {
+                c.builder.emit_at(source, Op::GetKeyed, &[dst, object, reg]);
+            })?;
+            self.builder.release(mark);
+        }
+        if let Some(target) = pattern.rest {
+            let default = None;
+            let element = PatternElement { target, default };
+            let first_key = if count == 0 { 0 } else { first_key };
+            self.bind_element(&element, binds, |c, dst| {
+                let operands = [dst, object, first_key, count];
+                c.builder
+                    .emit_at(pattern.span.start, Op::CopyRest, &operands);
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Loads a property key, already converted.
+    fn property_key(&mut self, key: &PropertyKey<'a>, dst: Reg) -> Result<()> {
+        match key {
+            PropertyKey::Name(name) => {
+                let name = self.builder.name(name);
+                self.builder.emit(Op::LoadConst, &[dst, name]);
+            }
+            PropertyKey::String(units) => {
+                let units = self.builder.string(units);
+                self.builder.emit(Op::LoadConst, &[dst, units]);
+            }
+            PropertyKey::Number(value) => self.number(*value, dst),
+            PropertyKey::Computed(expr) => {
+                self.expr(expr, dst)?;
+                self.builder
+                    .emit_at(expr.span.start, Op::ToPropertyKey, &[dst, dst]);
             }
         }
         Ok(())
@@ -925,49 +1260,98 @@ impl<'a, 't> Compiler<'a, 't> {
         })
     }
 
+    /// Returns the environment of a `for` loop, if a closure captures one of its
+    /// variables.
+    fn iteration_env(&self, span: Span) -> Option<Reg> {
+        let scope = self.scopes.scope_at(span);
+        let env = self.envs.last().filter(|(id, _)| Some(*id) == scope);
+        env.map(|(_, env)| *env)
+    }
+
+    /// Starts an iteration of a `for...in` or `for...of` loop with `value`.
+    fn bind_iteration(&mut self, head: &ForInHead<'a>, env: Option<Reg>, value: Reg) -> Result<()> {
+        // The first environment belongs to closures in the object expression, for
+        // which the variables stay uninitialized.
+        if let Some(env) = env {
+            self.builder.emit(Op::CopyEnv, &[env, env]);
+        }
+        match head {
+            ForInHead::Target(target) => self.bind(target, value, Binds::Existing),
+            ForInHead::Var(decl) => {
+                let target = &decl.declarators[0].target;
+                self.bind(target, value, Binds::from(decl.kind))
+            }
+        }
+    }
+
     fn for_in(&mut self, for_: &'a ForIn<'a>, span: Span, labels: &'a [Ident<'a>]) -> Result<()> {
+        if for_.kind == ForInKind::Of {
+            return self.for_of(for_, span, labels);
+        }
         let keys = self.builder.alloc();
         let mark = self.builder.mark();
         let object = self.any(&for_.object)?;
         self.builder
             .emit_at(for_.object.span.start, Op::ForInStart, &[keys, object]);
         self.builder.release(mark);
-
-        // The scope has an environment only if the variable is captured. The
-        // first one belongs to closures in the object expression, for which the
-        // variable stays uninitialized.
-        let scope = self.scopes.scope_at(span);
-        let env = self.envs.last().filter(|(id, _)| Some(*id) == scope);
-        let env = env.map(|(_, env)| *env);
+        let env = self.iteration_env(span);
         self.loop_(labels, |c, start, target| {
             c.builder.bind(start);
             let mark = c.builder.mark();
             let key = c.builder.alloc();
             c.builder
                 .jump(Op::ForInNext, &[key, keys], target.break_label);
-            if let Some(env) = env {
-                c.builder.emit(Op::CopyEnv, &[env, env]);
-            }
-            match &for_.head {
-                ForInHead::Target(assigned) => {
-                    let reference = c.reference(*assigned, &[], false)?;
-                    c.write_reference(reference, key);
-                }
-                ForInHead::Var(decl) => {
-                    let name = decl.declarators[0].name;
-                    let place = c.place(name);
-                    if decl.kind == VarKind::Var {
-                        c.write(place, key);
-                    } else {
-                        c.store(place, key);
-                        let id = c.scopes.resolve(name.span);
-                        c.initialized.insert(id.expect("the name is declared"));
-                    }
-                }
-            }
+            c.bind_iteration(&for_.head, env, key)?;
             c.builder.release(mark);
             c.loop_body(&for_.body, target)
         })
+    }
+
+    fn for_of(&mut self, for_: &'a ForIn<'a>, span: Span, labels: &'a [Ident<'a>]) -> Result<()> {
+        let source = for_.object.span.start;
+        let mark = self.builder.mark();
+        let iterable = self.any(&for_.object)?;
+        // Below the registers of the iterator, which stay for the whole loop.
+        if iterable >= mark {
+            self.builder.release(iterable + 1);
+        }
+        let iterator = self.get_iterator(iterable, source);
+        let env = self.iteration_env(span);
+
+        // A `break` closes the iterator, but reaching the end does not.
+        let start = self.builder.new_label();
+        let broken = self.builder.new_label();
+        let end = self.builder.new_label();
+        let target = JumpTarget {
+            labels,
+            break_label: broken,
+            continue_label: Some(self.builder.new_label()),
+            unlabeled_break: true,
+        };
+        self.control
+            .push(Control::Iterator(iterator, source, Vec::new()));
+        let first = self.builder.position();
+        self.builder.bind(start);
+        let value_mark = self.builder.mark();
+        let value = self.builder.alloc();
+        self.builder
+            .positions
+            .push((self.builder.position(), source));
+        self.builder.jump(Op::IteratorNext, &[value, iterator], end);
+        self.bind_iteration(&for_.head, env, value)?;
+        self.builder.release(value_mark);
+        self.loop_body(&for_.body, target)?;
+        self.builder.jump(Op::Loop, &[], start);
+        let last = self.builder.position();
+        let Some(Control::Iterator(_, _, holes)) = self.control.pop() else {
+            unreachable!("nested statements remove their entries");
+        };
+        self.builder.bind(broken);
+        self.builder.emit_at(source, Op::IteratorClose, &[iterator]);
+        self.abandon_on_exception(iterator, first, last, &holes, source);
+        self.builder.bind(end);
+        self.builder.release(mark);
+        Ok(())
     }
 
     fn switch(
@@ -1065,21 +1449,26 @@ impl<'a, 't> Compiler<'a, 't> {
             ExprKind::New { callee, args } => {
                 let callee_value = self.any(callee)?;
                 let callee_value = self.protect(callee_value, mark, &[args]);
-                let first = self.args(args)?;
-                let operands = [dst, callee_value, first, args.len() as u32];
-                self.builder.emit_at(expr.span.start, Op::New, &operands);
-            }
-            ExprKind::Array(elements) => {
-                self.builder
-                    .emit(Op::NewArray, &[dst, elements.len() as u32]);
-                for (element, index) in elements.iter().zip(0..) {
-                    let Some(element) = element else { continue };
-                    let mark = self.builder.mark();
-                    let value = self.any(element)?;
-                    self.builder.emit(Op::DefineElement, &[dst, value, index]);
-                    self.builder.release(mark);
+                if has_spread(args) {
+                    let array = self.args_array(args)?;
+                    let operands = [dst, callee_value, array];
+                    self.builder
+                        .emit_at(expr.span.start, Op::NewSpread, &operands);
+                } else {
+                    let first = self.args(args)?;
+                    let operands = [dst, callee_value, first, args.len() as u32];
+                    self.builder.emit_at(expr.span.start, Op::New, &operands);
                 }
             }
+            ExprKind::Array(elements) => self.array(elements, dst)?,
+            ExprKind::AssignPattern { pattern, value } => {
+                // A copy, as the pattern may assign a variable in the value.
+                let result = self.builder.alloc();
+                self.expr(value, result)?;
+                self.bind(pattern, result, Binds::Existing)?;
+                self.copy(dst, result);
+            }
+            ExprKind::Spread(_) => unreachable!("only arrays and arguments have these"),
             ExprKind::LogicalAssign { op, target, value } => {
                 let bare = target_start(&target) == Some(expr.span.start);
                 let value = self.logical_assign(op, target, value, bare)?;
@@ -1395,6 +1784,56 @@ impl<'a, 't> Compiler<'a, 't> {
         self.builder.jump(Op::JumpIfNullish, &[value], exit);
     }
 
+    fn array(&mut self, elements: &[Option<Expr<'a>>], dst: Reg) -> Result<()> {
+        // Up to the first `...`, the positions are known.
+        let is_spread = |element: &Option<Expr<'a>>| {
+            element.is_some_and(|element| matches!(element.kind, ExprKind::Spread(_)))
+        };
+        let known = elements.iter().position(is_spread);
+        let (known, rest) = elements.split_at(known.unwrap_or(elements.len()));
+        self.builder.emit(Op::NewArray, &[dst, known.len() as u32]);
+        for (element, index) in known.iter().zip(0..) {
+            let Some(element) = element else { continue };
+            let mark = self.builder.mark();
+            let value = self.any(element)?;
+            self.builder.emit(Op::DefineElement, &[dst, value, index]);
+            self.builder.release(mark);
+        }
+        for element in rest {
+            match element {
+                Some(element) => self.append(element, dst)?,
+                None => self.builder.emit(Op::ArrayHole, &[dst]),
+            }
+        }
+        Ok(())
+    }
+
+    /// Appends an element or argument to an array.
+    fn append(&mut self, element: &Expr<'a>, array: Reg) -> Result<()> {
+        let mark = self.builder.mark();
+        if let ExprKind::Spread(iterable) = element.kind {
+            let value = self.any(iterable)?;
+            self.builder
+                .emit_at(iterable.span.start, Op::ArraySpread, &[array, value]);
+        } else {
+            let value = self.any(element)?;
+            self.builder.emit(Op::ArrayPush, &[array, value]);
+        }
+        self.builder.release(mark);
+        Ok(())
+    }
+
+    /// Evaluates arguments into a new array, for calls where their number is not
+    /// known.
+    fn args_array(&mut self, args: &[Expr<'a>]) -> Result<Reg> {
+        let array = self.builder.alloc();
+        self.builder.emit(Op::NewArray, &[array, 0]);
+        for arg in args {
+            self.append(arg, array)?;
+        }
+        Ok(array)
+    }
+
     // References
 
     /// Evaluates the parts of `target`. `later` is what gets evaluated before
@@ -1492,6 +1931,14 @@ impl<'a, 't> Compiler<'a, 't> {
             PropertyKey::Number(_) | PropertyKey::Computed(_) => None,
         };
         let (op, prefix, prefix_id) = match property.kind {
+            PropertyKind::Spread => {
+                let value = self.any(&property.value)?;
+                self.builder
+                    .emit_at(source, Op::CopyProperties, &[object, value]);
+                self.builder.release(mark);
+                return Ok(());
+            }
+            PropertyKind::Default => unreachable!("the parser rejects these"),
             PropertyKind::Prototype => {
                 let value = self.any(&property.value)?;
                 self.builder.emit(Op::SetPrototype, &[object, value]);
@@ -1683,9 +2130,17 @@ impl<'a, 't> Compiler<'a, 't> {
                     if optional {
                         self.exit_chain(left);
                     }
-                    let first = self.args(args)?;
-                    let operands = [result, left, first, args.len() as u32];
-                    self.builder.emit_at(source, Op::Call, &operands);
+                    if has_spread(args) {
+                        let this = self.builder.alloc();
+                        self.builder.emit(Op::LoadUndefined, &[this]);
+                        self.args_array(args)?;
+                        let operands = [result, left, this];
+                        self.builder.emit_at(source, Op::CallSpread, &operands);
+                    } else {
+                        let first = self.args(args)?;
+                        let operands = [result, left, first, args.len() as u32];
+                        self.builder.emit_at(source, Op::Call, &operands);
+                    }
                 }
                 LinkKind::Member(ref key, optional) => {
                     if optional {
@@ -1721,10 +2176,28 @@ impl<'a, 't> Compiler<'a, 't> {
         if optional {
             self.exit_chain(callee);
         }
-        self.args(args)?;
-        let operands = [dst, callee, this, args.len() as u32];
-        self.builder
-            .emit_at(member.source(), Op::CallMethod, &operands);
+        self.call_with_this(dst, callee, this, args, member.source())?;
+        Ok(())
+    }
+
+    /// Calls `callee`. `this` must be the last register in use.
+    fn call_with_this(
+        &mut self,
+        dst: Reg,
+        callee: Reg,
+        this: Reg,
+        args: &[Expr<'a>],
+        source: u32,
+    ) -> Result<()> {
+        if has_spread(args) {
+            self.args_array(args)?;
+            let operands = [dst, callee, this];
+            self.builder.emit_at(source, Op::CallSpread, &operands);
+        } else {
+            self.args(args)?;
+            let operands = [dst, callee, this, args.len() as u32];
+            self.builder.emit_at(source, Op::CallMethod, &operands);
+        }
         Ok(())
     }
 
@@ -1759,9 +2232,7 @@ impl<'a, 't> Compiler<'a, 't> {
         if optional {
             self.exit_chain(callee);
         }
-        self.args(args)?;
-        let operands = [dst, callee, this, args.len() as u32];
-        self.builder.emit_at(source, Op::CallMethod, &operands);
+        self.call_with_this(dst, callee, this, args, source)?;
         Ok(())
     }
 
@@ -1833,7 +2304,11 @@ impl<'a, 't> Compiler<'a, 't> {
                     }
                     value
                 }
-                ExprKind::Paren(inner) | ExprKind::OptionalChain(inner) => inner,
+                // Not worth a closer look.
+                ExprKind::AssignPattern { .. } => return true,
+                ExprKind::Paren(inner)
+                | ExprKind::OptionalChain(inner)
+                | ExprKind::Spread(inner) => inner,
                 ExprKind::Unary { operand, .. } => operand,
                 ExprKind::Assign {
                     target: t, value, ..
@@ -2030,6 +2505,11 @@ fn chained_member<'e, 'a>(expr: &'e Expr<'a>) -> Option<&'e Member<'a>> {
     }
 }
 
+fn has_spread(args: &[Expr<'_>]) -> bool {
+    let mut args = args.iter();
+    args.any(|arg| matches!(arg.kind, ExprKind::Spread(_)))
+}
+
 /// Returns the jump that skips the right operand.
 fn short_circuit(op: LogicalOp) -> Op {
     match op {
@@ -2070,20 +2550,30 @@ fn compile_function<'a>(
     let scope = scope.expect("every function has a scope");
     let mut c = Compiler::new(scopes, slots, scope, function.strict);
 
-    // Of several parameters with one name, the last one counts.
-    let params: Vec<_> = function
-        .params
-        .iter()
-        .map(|param| {
-            let reg = c.builder.alloc();
-            let id = scopes.resolve(param.span);
-            (id.expect("parameters are declared"), reg)
-        })
-        .collect();
-    c.registers.extend(params.iter().copied());
+    // Arguments arrive in the first registers. A parameter that is just a name
+    // keeps its register. Of several with one name, the last one counts.
+    let params = &function.params;
+    let mut args = Vec::with_capacity(params.items.len());
+    for item in params.items {
+        let reg = c.builder.alloc();
+        let id = item.target.as_ident().map(|name| {
+            let id = scopes.resolve(name.span);
+            id.expect("parameters are declared")
+        });
+        c.registers.extend(id.map(|id| (id, reg)));
+        args.push((id, reg));
+    }
     c.open_scope(scope);
     for id in &scopes.scope(scope).bindings {
-        c.enter_binding(*id);
+        if params.is_simple() || scopes.binding(*id).kind != BindingKind::Param {
+            c.enter_binding(*id);
+        }
+    }
+    if !params.is_simple() {
+        c.bind_params(params, &args)?;
+    }
+    if let Some(body) = scopes.body_scope(scope) {
+        c.open_body(scope, body);
     }
     match &function.body {
         FunctionBody::Block(body) => {
@@ -2098,18 +2588,22 @@ fn compile_function<'a>(
     }
     let name = function.name.map_or(name, |name| name.name).to_owned();
     let kind = CodeKind::Function(function.kind);
-    let code = c.finish(kind, name, params.len() as u32, function.span)?;
+    let code = c.finish(kind, name, args.len() as u32, function.span)?;
     let scope = scopes.scope(scope);
     let mut bindings = scope.bindings.iter();
-    let uses_arguments = bindings.any(|id| scopes.binding(*id).kind == BindingKind::Arguments);
+    let uses_arguments = params.rest.is_some()
+        || bindings.any(|id| scopes.binding(*id).kind == BindingKind::Arguments);
     let mapped_params = if scope.maps_arguments {
-        let is_hidden = |i: usize| params[i + 1..].iter().any(|(id, _)| *id == params[i].0);
-        let slot = |i: usize| (!is_hidden(i)).then(|| slots[&params[i].0]);
-        (0..params.len()).map(slot).collect()
+        let ids: Vec<_> = args.iter().filter_map(|(id, _)| *id).collect();
+        let is_hidden = |i: usize| ids[i + 1..].contains(&ids[i]);
+        let slot = |i: usize| (!is_hidden(i)).then(|| slots[&ids[i]]);
+        (0..ids.len()).map(slot).collect()
     } else {
         Vec::new()
     };
     Ok(CodeBlock {
+        has_simple_params: params.is_simple(),
+        length: params.length() as u32,
         uses_arguments,
         mapped_params,
         ..code
@@ -2117,6 +2611,60 @@ fn compile_function<'a>(
 }
 
 impl<'a> Compiler<'a, '_> {
+    /// Binds parameters that are not just names. `args` has the variable of each, if
+    /// it is a name, and the register of the argument.
+    fn bind_params(
+        &mut self,
+        params: &Params<'a>,
+        args: &[(Option<BindingId>, Reg)],
+    ) -> Result<()> {
+        for (item, (_, arg)) in params.items.iter().zip(args) {
+            let name = item.target.as_ident();
+            self.default(item.default.as_ref(), name, *arg)?;
+            self.bind(&item.target, *arg, Binds::New)?;
+        }
+        if let Some(rest) = &params.rest {
+            let mark = self.builder.mark();
+            let value = self.builder.alloc();
+            self.builder
+                .emit(Op::CreateRest, &[value, params.items.len() as u32]);
+            self.bind(rest, value, Binds::New)?;
+            self.builder.release(mark);
+        }
+        Ok(())
+    }
+
+    /// Opens the separate scope for the body of a function. A `var` with the name
+    /// of a parameter starts with its value.
+    fn open_body(&mut self, function: ScopeId, body: ScopeId) {
+        self.open_scope(body);
+        for id in &self.scopes.scope(body).bindings {
+            let binding = self.scopes.binding(*id);
+            if binding.kind != BindingKind::Var {
+                continue;
+            }
+            // Only the location matters, there are no errors to report.
+            let span = Span { start: 0, end: 0 };
+            let name = Ident {
+                name: binding.name,
+                span,
+            };
+            let param = self.scopes.lookup(function, binding.name).filter(|id| {
+                let kind = self.scopes.binding(*id).kind;
+                matches!(kind, BindingKind::Param | BindingKind::Arguments)
+            });
+            let mark = self.builder.mark();
+            let value = self.builder.alloc();
+            match param {
+                Some(param) => self.read(self.place_of(param, name), value),
+                // Something else may have used the register before.
+                None => self.builder.emit(Op::LoadUndefined, &[value]),
+            }
+            self.store(self.place_of(*id, name), value);
+            self.builder.release(mark);
+        }
+    }
+
     /// Gives a variable of the function scope the value it has on entry.
     fn enter_binding(&mut self, id: BindingId) {
         let binding = self.scopes.binding(id);
@@ -2161,10 +2709,6 @@ impl<'a> Compiler<'a, '_> {
         }
         self.builder.release(mark);
     }
-}
-
-fn is_lexical(binding: &Binding<'_>) -> bool {
-    matches!(binding.kind, BindingKind::Let | BindingKind::Const)
 }
 
 /// Whether [`Compiler::expr`] writes to the destination only once it is done

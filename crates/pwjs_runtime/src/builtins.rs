@@ -4,10 +4,11 @@
 use pwjs_gc::Gc;
 
 use crate::arrays::{ARRAY_METHODS, array_constructor, array_is_array, array_of};
-use crate::cells::{Accessor, JsString};
+use crate::cells::{Accessor, JsString, Symbol};
 use crate::convert::to_boolean;
 use crate::error::{ErrorKind, Throw};
 use crate::errors::to_string_value;
+use crate::iterators::{array_from, object_from_entries};
 use crate::object::{
     BoundFunction, NativeCall, NativeFunction, Object, ObjectKind, accessor, is_callable,
 };
@@ -20,6 +21,26 @@ use crate::vm::Vm;
 pub(crate) type Result<T = Value> = std::result::Result<T, Throw>;
 /// The most arguments that `apply` passes, which is less than the stack holds.
 const MAX_ARGUMENTS: u64 = 1 << 17;
+
+/// <https://tc39.es/ecma262/#sec-array.prototype-%symbol.unscopables%>
+const UNSCOPABLES: [&str; 16] = [
+    "at",
+    "copyWithin",
+    "entries",
+    "fill",
+    "find",
+    "findIndex",
+    "findLast",
+    "findLastIndex",
+    "flat",
+    "flatMap",
+    "includes",
+    "keys",
+    "toReversed",
+    "toSorted",
+    "toSpliced",
+    "values",
+];
 
 pub(crate) type Builtin = fn(&mut Vm, Value, &[Value]) -> Result;
 
@@ -51,13 +72,14 @@ impl Vm {
         ];
         self.define_methods(prototype, &methods);
         let class = self.define_class("Object", 1, Box::new(object_constructor), prototype);
-        let methods: [(&str, u32, Builtin); 20] = [
+        let methods: [(&str, u32, Builtin); 22] = [
             ("assign", 2, object_assign),
             ("create", 2, object_create),
             ("defineProperties", 2, object_define_properties),
             ("defineProperty", 3, object_define_property),
             ("entries", 1, object_entries),
             ("freeze", 1, object_freeze),
+            ("fromEntries", 1, object_from_entries),
             (
                 "getOwnPropertyDescriptor",
                 2,
@@ -69,6 +91,7 @@ impl Vm {
                 object_get_own_property_descriptors,
             ),
             ("getOwnPropertyNames", 1, object_get_own_property_names),
+            ("getOwnPropertySymbols", 1, object_get_own_property_symbols),
             ("getPrototypeOf", 1, object_get_prototype_of),
             ("hasOwn", 2, object_has_own),
             ("is", 2, object_is),
@@ -92,14 +115,32 @@ impl Vm {
         ];
         self.define_methods(prototype, &methods);
         self.define_class("Function", 1, Box::new(function_constructor), prototype);
+        let key = self.symbols.has_instance;
+        let name = "[Symbol.hasInstance]";
+        self.define_method(prototype, key, name, 1, has_instance, Attributes::NONE);
 
         let prototype = self.array_prototype;
         self.define_methods(prototype, &ARRAY_METHODS);
         let class = self.define_class("Array", 1, Box::new(array_constructor), prototype);
         self.array_class = Some(class);
-        let methods: [(&str, u32, Builtin); 2] =
-            [("isArray", 1, array_is_array), ("of", 0, array_of)];
+        let methods: [(&str, u32, Builtin); 3] = [
+            ("from", 1, array_from),
+            ("isArray", 1, array_is_array),
+            ("of", 0, array_of),
+        ];
         self.define_methods(class, &methods);
+        let species = self.symbols.species;
+        let return_this: Builtin = |_, this, _| Ok(this);
+        self.define_getter(class, species, "get [Symbol.species]", return_this);
+        // Names that `with` skips, as scripts used them before arrays had them.
+        let unscopables = self.new_object(None);
+        for name in UNSCOPABLES {
+            let key = self.key_from_str(name);
+            self.define(unscopables, key, Value::TRUE, Attributes::DEFAULT);
+        }
+        let value = Value::from_cell(unscopables);
+        let key = self.symbols.unscopables;
+        self.define(prototype, key, value, Attributes::CONFIGURABLE);
 
         self.install_errors();
 
@@ -148,6 +189,8 @@ impl Vm {
         self.define_methods(prototype, &methods);
         self.define_class("Boolean", 1, Box::new(boolean_constructor), prototype);
 
+        self.install_symbol();
+        self.install_iterators();
         self.install_number_functions();
         self.install_math();
     }
@@ -157,17 +200,52 @@ impl Vm {
         self.alloc(Object::new(structure, ObjectKind::Native(function)))
     }
 
+    /// Defines a method and returns it.
+    pub(crate) fn define_method(
+        &mut self,
+        object: Gc<Object>,
+        key: PropertyKey,
+        name: &str,
+        length: u32,
+        call: Builtin,
+        attributes: Attributes,
+    ) -> Value {
+        let function = self.new_native(NativeFunction {
+            name: name.to_owned(),
+            length,
+            is_constructor: false,
+            call: Box::new(call),
+        });
+        let function = Value::from_cell(function);
+        self.define(object, key, function, attributes);
+        function
+    }
+
     pub(crate) fn define_methods(&mut self, object: Gc<Object>, methods: &[(&str, u32, Builtin)]) {
         for (name, length, call) in methods {
-            let function = self.new_native(NativeFunction {
-                name: (*name).to_owned(),
-                length: *length,
-                is_constructor: false,
-                call: Box::new(*call),
-            });
             let key = self.key_from_str(name);
-            self.define(object, key, Value::from_cell(function), Attributes::HIDDEN);
+            self.define_method(object, key, name, *length, *call, Attributes::HIDDEN);
         }
+    }
+
+    /// `name` starts with `get`.
+    pub(crate) fn define_getter(
+        &mut self,
+        object: Gc<Object>,
+        key: PropertyKey,
+        name: &str,
+        call: Builtin,
+    ) {
+        let get = self.new_native(NativeFunction {
+            name: name.to_owned(),
+            length: 0,
+            is_constructor: false,
+            call: Box::new(call),
+        });
+        let (get, set) = (Value::from_cell(get), Value::UNDEFINED);
+        let accessor = Value::from_cell(self.alloc(Accessor { get, set }));
+        let attributes = Attributes::ACCESSOR | Attributes::CONFIGURABLE;
+        self.define(object, key, accessor, attributes);
     }
 
     /// Defines a global constructor for an existing prototype.
@@ -398,18 +476,28 @@ fn object_assign(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     Ok(target)
 }
 
-/// <https://tc39.es/ecma262/#sec-object.getownpropertynames>
-fn object_get_own_property_names(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+/// <https://tc39.es/ecma262/#sec-getownpropertykeys>
+fn own_property_keys(vm: &mut Vm, args: &[Value], symbols: bool) -> Result {
     let object = vm.to_object(arg(args, 0))?;
-    let names = RootedVec::new(vm);
+    let keys = RootedVec::new(vm);
     for key in vm.own_keys(object) {
-        names.push(vm.key_to_value(key));
+        if key.is_symbol() == symbols {
+            keys.push(vm.key_to_value(key));
+        }
     }
-    Ok(Value::from_cell(vm.array_from(&names)))
+    Ok(Value::from_cell(vm.array_from(&keys)))
+}
+
+fn object_get_own_property_names(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    own_property_keys(vm, args, false)
+}
+
+fn object_get_own_property_symbols(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    own_property_keys(vm, args, true)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Listing {
+pub(crate) enum Listing {
     Keys,
     Values,
     Entries,
@@ -421,7 +509,7 @@ fn list_properties(vm: &mut Vm, args: &[Value], listing: Listing) -> Result {
     let list = RootedVec::new(vm);
     for key in vm.own_keys(object) {
         // A getter may have removed it.
-        if !is_enumerable(vm, object, key) {
+        if key.is_symbol() || !is_enumerable(vm, object, key) {
             continue;
         }
         if listing == Listing::Keys {
@@ -583,22 +671,35 @@ fn object_property_is_enumerable(vm: &mut Vm, this: Value, args: &[Value]) -> Re
     Ok(Value::from_bool(is_enumerable))
 }
 
-/// <https://tc39.es/ecma262/#sec-object.prototype.tostring>, without symbols.
+/// <https://tc39.es/ecma262/#sec-object.prototype.tostring>
 pub(crate) fn object_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
     let tag = if this.is_undefined() {
         "Undefined"
     } else if this.is_null() {
         "Null"
     } else {
-        match vm.to_object(this)?.kind {
+        let object = vm.to_object(this)?;
+        let tag = vm.get(object, vm.symbols.to_string_tag)?;
+        if let Some(tag) = tag.downcast::<JsString>() {
+            let prefix = "[object ".encode_utf16();
+            let mut text: Vec<u16> = prefix.collect();
+            text.extend_from_slice(tag.units());
+            text.push(u16::from(b']'));
+            return Ok(vm.new_string(text));
+        }
+        match object.kind {
             ObjectKind::Function(_) | ObjectKind::Native(_) | ObjectKind::Bound(_) => "Function",
             ObjectKind::Array(_) => "Array",
             ObjectKind::Error(_) => "Error",
             ObjectKind::Arguments(_) => "Arguments",
             ObjectKind::Primitive(value) if value.is_number() => "Number",
             ObjectKind::Primitive(value) if value.as_bool().is_some() => "Boolean",
-            ObjectKind::Primitive(_) => "String",
-            ObjectKind::Ordinary | ObjectKind::Global => "Object",
+            ObjectKind::Primitive(value) if value.downcast::<JsString>().is_some() => "String",
+            ObjectKind::Primitive(_)
+            | ObjectKind::Ordinary
+            | ObjectKind::ArrayIterator(_)
+            | ObjectKind::StringIterator(_)
+            | ObjectKind::Global => "Object",
         }
     };
     Ok(vm.new_string_from(&format!("[object {tag}]")))
@@ -613,6 +714,12 @@ fn object_value_of(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
 
 fn function_constructor(vm: &mut Vm, _: Value, _: &[Value]) -> Result {
     Err(vm.throw(ErrorKind::Unsupported, "creating functions from strings"))
+}
+
+/// <https://tc39.es/ecma262/#sec-function.prototype-%symbol.hasinstance%>
+fn has_instance(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let result = vm.ordinary_has_instance(this, arg(args, 0))?;
+    Ok(Value::from_bool(result))
 }
 
 /// <https://tc39.es/ecma262/#sec-function.prototype.call>
@@ -711,7 +818,11 @@ fn number_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
 
 fn string_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let mut units = Vec::new();
-    if let Some(value) = args.first() {
+    if let Some(symbol) = arg(args, 0).downcast::<Symbol>()
+        && !this.is_empty()
+    {
+        units = symbol.descriptive_string();
+    } else if let Some(value) = args.first() {
         vm.append_string(*value, &mut units)?;
     }
     let string = vm.new_string(units);

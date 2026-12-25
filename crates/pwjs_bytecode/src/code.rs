@@ -19,6 +19,11 @@ pub struct CodeBlock {
     /// The source range of the function, which `toString` returns.
     pub source: Range<u32>,
     pub params: u32,
+    /// Whether the parameters are just names. Otherwise `arguments` is like in
+    /// strict code.
+    pub has_simple_params: bool,
+    /// The `length` of the function.
+    pub length: u32,
     /// Whether the function needs all arguments, not only `params` of them.
     pub uses_arguments: bool,
     /// For a function whose `arguments` object shares its values with the
@@ -183,16 +188,20 @@ impl CodeBlock {
                 }
                 Operand::Slot | Operand::Hops | Operand::Int | Operand::Count => true,
             });
-            let [_, _, first] = instruction.narrow.map(u32::from);
-            // How many registers from the last operand on hold arguments.
-            let used = match instruction.op {
-                Op::Call | Op::New => instruction.words[0],
-                Op::CallMethod => instruction.words[0].saturating_add(1),
-                _ => 0,
+            // Some instructions use more registers after one of their operands.
+            let [a, b, c] = instruction.narrow.map(u32::from);
+            let count = instruction.words[0];
+            let (first, count) = match instruction.op {
+                Op::Call | Op::New | Op::CopyRest => (c, count),
+                Op::CallMethod => (c, count.saturating_add(1)),
+                Op::CallSpread => (c, 2),
+                Op::GetIterator | Op::IteratorClose | Op::IteratorAbandon => (a, 3),
+                Op::IteratorNext | Op::IteratorStep | Op::IteratorRest => (b, 3),
+                _ => (0, 0),
             };
-            let args_in_bounds = used == 0
+            let args_in_bounds = count == 0
                 || first
-                    .checked_add(used)
+                    .checked_add(count)
                     .is_some_and(|end| end <= self.registers);
             if !in_bounds || !args_in_bounds || instruction.op == Op::Wide {
                 return Err(format!(
