@@ -11,6 +11,9 @@ fn describe(tree: &ScopeTree<'_>) -> String {
             ScopeKind::Function(FunctionKind::Normal) => "function",
             ScopeKind::Function(FunctionKind::Arrow) => "arrow",
             ScopeKind::Function(FunctionKind::Method) => "method",
+            ScopeKind::Function(FunctionKind::Constructor) => "constructor",
+            ScopeKind::Function(FunctionKind::DerivedConstructor) => "derived",
+            ScopeKind::Class => "class",
             ScopeKind::Block => "block",
             ScopeKind::Body => "body",
             ScopeKind::For => "for",
@@ -30,6 +33,10 @@ fn describe(tree: &ScopeTree<'_>) -> String {
                 BindingKind::This => "this",
                 BindingKind::CatchParam => "catch",
                 BindingKind::FunctionName => "name",
+                BindingKind::HomeObject => "home",
+                BindingKind::NewTarget => "new",
+                BindingKind::Callee => "callee",
+                BindingKind::ClassInternal => "internal",
             };
             let star = if binding.captured { "*" } else { "" };
             line += &format!(" {}:{kind}{star}", binding.name);
@@ -377,6 +384,36 @@ fn parameters_with_expressions_have_a_scope_of_their_own() {
             "catch a:let",
             "arrow",
             "catch-body b:let*",
+            "arrow",
+        ],
+    );
+}
+
+#[test]
+fn classes() {
+    // The outer name can change, the inner one cannot.
+    assert_scopes(
+        "class A { b() { A } }",
+        &["script A:let", "class A:const*", "method"],
+    );
+    assert_scopes("(class { b() {} })", &["script", "method"]);
+    // Fields share a function, and the key in brackets is evaluated outside of it.
+    assert_scopes(
+        "(class { a = b => this; #c; [d] = e; static f = 1; static { var g } })",
+        &[
+            "script",
+            "class #c:internal* :internal*",
+            "method this:this*",
+            "arrow b:param",
+            "method this:this",
+            "method g:var",
+        ],
+    );
+    assert_scopes(
+        "(class extends a { constructor() { () => super(); super.b } })",
+        &[
+            "script",
+            "derived this:this* function:callee* new.target:new* super:home",
             "arrow",
         ],
     );

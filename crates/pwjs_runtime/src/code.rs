@@ -57,6 +57,8 @@ pub(crate) struct Code {
     /// `None` for scripts.
     pub kind: Option<FunctionKind>,
     pub strict: bool,
+    /// See `CodeBlock::strict_parts`.
+    strict_parts: Box<[(u32, u32)]>,
     pub params: u32,
     pub has_simple_params: bool,
     /// The `length` of the function.
@@ -80,6 +82,20 @@ pub(crate) struct Code {
 }
 
 impl Code {
+    /// Whether the instruction at `pc` is strict code.
+    #[inline(always)]
+    pub fn is_strict_at(&self, pc: u32) -> bool {
+        let covers = |(start, end): &(u32, u32)| (*start..*end).contains(&pc);
+        self.strict || self.strict_parts.iter().any(covers)
+    }
+
+    pub fn is_class_constructor(&self) -> bool {
+        matches!(
+            self.kind,
+            Some(FunctionKind::Constructor | FunctionKind::DerivedConstructor)
+        )
+    }
+
     pub fn source_text(&self) -> &str {
         &self.source.text[self.range.start as usize..self.range.end as usize]
     }
@@ -138,6 +154,7 @@ impl Vm {
             name: block.name,
             kind,
             strict: block.strict,
+            strict_parts: block.strict_parts.into(),
             params: block.params,
             has_simple_params: block.has_simple_params,
             length: block.length,

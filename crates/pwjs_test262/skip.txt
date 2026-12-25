@@ -38,7 +38,6 @@ feature WeakRef: M6
 feature WeakSet: M4
 feature async-functions: M5
 feature async-iteration: M5
-feature class: M4
 feature cross-realm: only one realm per runtime so far
 feature decorators: not scheduled
 feature error-stack-accessor: not part of the standard yet

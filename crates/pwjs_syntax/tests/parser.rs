@@ -867,13 +867,10 @@ fn strict_mode_errors() {
 #[test]
 fn syntax_for_later_milestones_is_reported_as_unsupported() {
     for (source, feature) in [
-        ("new.target", "new.target"),
-        ("({ a() { super.b } })", "super"),
-        ("a.#b", "private members"),
         ("({*a() {}})", "generators"),
         ("({async a() {}})", "async functions"),
-        ("class A {}", "classes"),
-        ("(class {})", "classes"),
+        ("class A { *a() {} }", "generators"),
+        ("class A { async a() {} }", "async functions"),
         ("with (a) b", "with"),
         ("/a/g", "regular expressions"),
         ("a = /=/", "regular expressions"),
@@ -963,12 +960,21 @@ fn deep_nesting_is_an_error() {
         ("new ", "a", ""),
         ("({a:", "a", "})"),
         ("({a(){return ", "a", "}})"),
+        ("class A{a(){", "", "}}"),
+        ("class A{a=", "a", "}"),
+        ("(class extends ", "a", "{})"),
+        ("(class{b=", "a", "})"),
+        ("class A{[", "a", "]=1}"),
+        ("class A{static{", "", "}}"),
+        ("new class{a=", "a", "}"),
     ] {
         let nest = |n: usize| [open.repeat(n), middle.into(), close.repeat(n)].concat();
-        parse(&nest(25));
+        // A class takes more levels than most.
+        let least = if open.contains("class") { 15 } else { 25 };
+        parse(&nest(least));
         assert_eq!(error(&nest(10_000)).0, TooDeep, "{open}");
         // The deepest accepted source must also be printable.
-        let deepest = (25..2_000).take_while(|&n| {
+        let deepest = (least..2_000).take_while(|&n| {
             let arena = Arena::new();
             parse_script(&arena, &nest(n)).is_ok_and(|program| !program.to_string().is_empty())
         });

@@ -4,7 +4,6 @@ use std::cell::RefCell;
 
 use pwjs_bytecode::{Handler, Op};
 use pwjs_gc::Gc;
-use pwjs_syntax::ast::FunctionKind;
 
 use crate::cells::{Accessor, Environment, JsString, Symbol};
 use crate::code::Code;
@@ -13,7 +12,7 @@ use crate::error::{ErrorKind, Pending, Throw};
 use crate::iterators::Iterator;
 use crate::object::{Function, MappedArguments, Object, ObjectKind, accessor};
 use crate::operators::{is_nullish, strict_equals};
-use crate::property::{Attributes, PropertyKey};
+use crate::property::{Attributes, PropertyKey, Slot};
 use crate::stack::{Call, Frame, ReturnTo};
 use crate::value::Value;
 use crate::vm::Vm;
@@ -24,13 +23,14 @@ impl Vm {
     /// Calls between JS functions push a frame and stay in the loop. This is only
     /// for calls that go through native code, such as getters and `valueOf`.
     ///
-    /// `constructs` is for calls by `new`, where `this` is the new object.
+    /// `new_target` is `undefined` except for calls by `new`, where `this` is the new
+    /// object.
     pub(crate) fn execute(
         &mut self,
         function: Gc<Object>,
         this: Value,
         args: &[Value],
-        constructs: bool,
+        new_target: Value,
     ) -> Result<Value, Throw> {
         let (bottom, caller) = (self.stack_top, self.top_frame);
         let code = function.as_function().expect("the caller checked").code;
@@ -39,7 +39,7 @@ impl Vm {
             code,
             this,
             args,
-            constructs,
+            new_target,
         });
         (self.stack_top, self.top_frame) = (bottom, caller);
         result
@@ -219,7 +219,7 @@ impl Vm {
                             code: function.code,
                             this,
                             args,
-                            constructs: false,
+                            new_target: Value::UNDEFINED,
                         }),
                         Some(ObjectKind::Native(native)) => {
                             set!(a, check!((native.call)(self, this, args)));
@@ -274,8 +274,7 @@ impl Vm {
                     let index = word!();
                     let env = optional_env(get!(b));
                     let code = code.functions[index as usize];
-                    let name = Default::default();
-                    let function = ObjectKind::Function(Function { code, env, name });
+                    let function = ObjectKind::Function(Function::new(code, env));
                     let structure = self.root_structure(Some(self.function_prototype));
                     let function = self.alloc(Object::new(structure, function));
                     set!(a, Value::from_cell(function));
@@ -312,7 +311,7 @@ impl Vm {
                     let name = word!();
                     pc += 1;
                     let value = get!(a);
-                    check!(self.write_global(&code, name, value));
+                    check!(self.write_global(&code, name, value, code.is_strict_at(start)));
                 }
                 Op::InitGlobal => {
                     let name = word!();
@@ -335,7 +334,12 @@ impl Vm {
                     let name = word!();
                     pc += 1;
                     let (base, value) = (get!(a), get!(b));
-                    check!(self.set_value(base, key_of(&code, name), value, code.strict));
+                    check!(self.set_value(
+                        base,
+                        key_of(&code, name),
+                        value,
+                        code.is_strict_at(start)
+                    ));
                 }
                 Op::GetKeyed => {
                     pc += 1;
@@ -360,14 +364,14 @@ impl Vm {
                     }
                     check!(self.check_has_properties(base, "set"));
                     let key = check!(self.to_property_key(key));
-                    check!(self.set_value(base, key, value, code.strict));
+                    check!(self.set_value(base, key, value, code.is_strict_at(start)));
                 }
                 Op::DeleteProperty => {
                     let (base, key) = (get!(b), get!(c));
                     let object = check!(self.to_object(base));
                     let key = check!(self.to_property_key(key));
                     let deleted = self.delete(object, key);
-                    if !deleted && code.strict {
+                    if !deleted && code.is_strict_at(start) {
                         let message = format!("cannot delete `{}`", key.to_string_lossy());
                         check!(Err(self.throw(ErrorKind::TypeError, message)));
                     }
@@ -440,6 +444,44 @@ impl Vm {
                         None => pc = target,
                     }
                 }
+                Op::LoadNewTarget
+                | Op::LoadHomeObject
+                | Op::NewClass
+                | Op::SetHomeObject
+                | Op::DefineMethod
+                | Op::DefineField
+                | Op::NewPrivateName
+                | Op::DefinePrivateMethod
+                | Op::AddPrivateMethod
+                | Op::DefinePrivateField
+                | Op::GetPrivate
+                | Op::SetPrivate
+                | Op::SetFieldInitializer
+                | Op::CheckConstructs
+                | Op::GetSuperConstructor
+                | Op::CheckSuperNotCalled
+                | Op::ConstructorResult
+                | Op::LoadSuperBase
+                | Op::GetSuper
+                | Op::SetSuper
+                | Op::ThrowDeleteSuper => {
+                    let has_word = !op.word_operands().is_empty();
+                    let word = if has_word { word!() } else { 0 };
+                    // SAFETY: as above.
+                    check!(unsafe { self.class_op(op, frame, [a, b, c], word) });
+                }
+                Op::InitializeInstance => {
+                    let (this, class) = (get!(b), object(get!(c)));
+                    if let Some(function) = check!(self.start_instance(object(this), class)) {
+                        enter!(Call {
+                            function,
+                            code: function.as_function().expect("it is a function").code,
+                            this,
+                            args: &[],
+                            new_target: Value::UNDEFINED,
+                        });
+                    }
+                }
                 Op::ForInStart => set!(a, check!(self.key_iterator(get!(b)))),
                 Op::ForInNext => {
                     let target = word!();
@@ -460,7 +502,9 @@ impl Vm {
                 }
                 Op::DefineGetter | Op::DefineSetter => {
                     let key = check!(self.to_property_key(get!(b)));
-                    self.define_accessor(object(get!(a)), key, get!(c), op == Op::DefineGetter);
+                    let is_getter = op == Op::DefineGetter;
+                    let enumerable = Attributes::ENUMERABLE;
+                    self.define_accessor(object(get!(a)), key, get!(c), is_getter, enumerable);
                 }
                 Op::SetPrototype => {
                     let prototype = get!(b);
@@ -475,18 +519,7 @@ impl Vm {
                         2 => "set ",
                         _ => "",
                     };
-                    let mut name: Vec<u16> = prefix.encode_utf16().collect();
-                    let key = get!(b);
-                    if let Some(symbol) = key.downcast::<Symbol>() {
-                        if let Some(description) = symbol.description {
-                            name.push(u16::from(b'['));
-                            name.extend_from_slice(description.units());
-                            name.push(u16::from(b']'));
-                        }
-                    } else {
-                        check!(self.append_string(key, &mut name));
-                    }
-                    let name = self.new_string(name);
+                    let name = check!(self.function_name(prefix, get!(b)));
                     let function = object(get!(a));
                     let function = function.as_function().expect("the value is a function");
                     function.name.set(Some(name));
@@ -621,36 +654,42 @@ impl Vm {
                     let registers = unsafe { frame.slice(c, count + 1) };
                     call!(get!(b), registers[0], &registers[1..]);
                 }
-                Op::New | Op::NewSpread => {
-                    let count = if op == Op::New { word!() } else { 0 };
+                Op::New | Op::NewSpread | Op::SuperCall | Op::SuperCallSpread => {
+                    let has_spread = matches!(op, Op::NewSpread | Op::SuperCallSpread);
+                    let count = if has_spread { 0 } else { word!() };
                     pc += 1;
                     let callee = get!(b);
+                    // For `super()`, the arguments come after `new.target`.
+                    let (new_target, first) = match op {
+                        Op::SuperCall | Op::SuperCallSpread => (get!(c), c + 1),
+                        _ => (callee, c),
+                    };
                     let (array, elements);
-                    let args = if op == Op::New {
-                        // SAFETY: as for `Call`.
-                        unsafe { frame.slice(c, count) }
-                    } else {
+                    let args = if has_spread {
                         // As for `CallSpread`.
-                        array = object(get!(c));
+                        array = object(get!(first));
                         elements = array.elements.borrow();
                         elements.dense_values()
+                    } else {
+                        // SAFETY: as for `Call`.
+                        unsafe { frame.slice(first, count) }
                     };
                     let class = callee.downcast::<Object>();
                     match class.as_ref().map(|class| &class.kind) {
                         Some(ObjectKind::Function(function))
-                            if function.code.kind == Some(FunctionKind::Normal) =>
+                            if function.code.kind.is_some_and(|kind| kind.is_constructor()) =>
                         {
                             let class = class.expect("just matched");
-                            let this = check!(self.new_instance(class));
+                            let this = check!(self.new_instance(class, new_target));
                             enter!(Call {
                                 function: class,
                                 code: function.code,
                                 this,
                                 args,
-                                constructs: true,
+                                new_target,
                             });
                         }
-                        _ => set!(a, check!(self.construct(callee, args))),
+                        _ => set!(a, check!(self.construct_with(callee, args, new_target))),
                     }
                 }
                 Op::CallSpread => {
@@ -797,7 +836,13 @@ impl Vm {
     }
 
     /// Assigns the global variable that constant `name` of `code` refers to.
-    fn write_global(&mut self, code: &Code, name: u32, value: Value) -> Result<(), Throw> {
+    fn write_global(
+        &mut self,
+        code: &Code,
+        name: u32,
+        value: Value,
+        strict: bool,
+    ) -> Result<(), Throw> {
         let global = self.globals.get_mut(code.globals[name as usize]);
         if let Some(lexical) = &mut global.lexical {
             if lexical.value.is_empty() {
@@ -819,11 +864,11 @@ impl Vm {
             return Ok(());
         }
         let key = key_of(code, name);
-        if code.strict && self.find_property(self.global_object, key).is_none() {
+        if strict && self.find_property(self.global_object, key).is_none() {
             return Err(self.throw_undefined_global(code, name));
         }
         let global = Value::from_cell(self.global_object);
-        self.set_value(global, key, value, code.strict)
+        self.set_value(global, key, value, strict)
     }
 
     /// <https://tc39.es/ecma262/#sec-arguments-exotic-objects>
@@ -880,25 +925,51 @@ impl Vm {
         arguments
     }
 
-    /// Adds a getter or setter to an object literal, keeping the other one if the
-    /// property has it already.
-    fn define_accessor(
+    /// Adds a getter or setter, keeping the other one if the property has it already.
+    /// `attributes` is `ENUMERABLE` or nothing.
+    pub(crate) fn define_accessor(
         &mut self,
         object: Gc<Object>,
         key: PropertyKey,
         function: Value,
         is_getter: bool,
+        attributes: Attributes,
     ) {
         let old = self.own_property(object, key);
+        let value = self.with_accessor(old, function, is_getter);
+        let attributes = attributes | Attributes::ACCESSOR | Attributes::CONFIGURABLE;
+        self.define(object, key, value, attributes);
+    }
+
+    /// Creates an accessor from a getter or setter and the other one from `old`.
+    pub(crate) fn with_accessor(
+        &mut self,
+        old: Option<Slot>,
+        function: Value,
+        is_getter: bool,
+    ) -> Value {
         let old = old.filter(|slot| slot.attributes.has(Attributes::ACCESSOR));
         let (mut get, mut set) = old.map_or((Value::UNDEFINED, Value::UNDEFINED), |slot| {
             let old = accessor(slot.value);
             (old.get, old.set)
         });
         *(if is_getter { &mut get } else { &mut set }) = function;
-        let value = Value::from_cell(self.alloc(Accessor { get, set }));
-        let attributes = Attributes::ACCESSOR | Attributes::ENUMERABLE | Attributes::CONFIGURABLE;
-        self.define(object, key, value, attributes);
+        Value::from_cell(self.alloc(Accessor { get, set }))
+    }
+
+    /// <https://tc39.es/ecma262/#sec-setfunctionname>
+    pub(crate) fn function_name(&mut self, prefix: &str, key: Value) -> Result<Value, Throw> {
+        let mut name: Vec<u16> = prefix.encode_utf16().collect();
+        if let Some(symbol) = key.downcast::<Symbol>() {
+            if let Some(description) = symbol.description {
+                name.push(u16::from(b'['));
+                name.extend_from_slice(description.units());
+                name.push(u16::from(b']'));
+            }
+        } else {
+            self.append_string(key, &mut name)?;
+        }
+        Ok(self.new_string(name))
     }
 
     // Errors
@@ -946,10 +1017,12 @@ impl Vm {
 
     #[cold]
     fn throw_uninitialized(&mut self, code: &Code, name: u32) -> Throw {
-        let message = format!(
-            "cannot use `{}` before its declaration",
-            name_of(code, name)
-        );
+        let name = name_of(code, name);
+        let message = if name == "this" {
+            "call `super()` before using `this`".to_owned()
+        } else {
+            format!("cannot use `{name}` before its declaration")
+        };
         self.throw(ErrorKind::ReferenceError, message)
     }
 
@@ -1020,7 +1093,7 @@ fn key_of(code: &Code, constant: u32) -> PropertyKey {
 }
 
 /// For registers where the compiler put an object.
-fn object(value: Value) -> Gc<Object> {
+pub(crate) fn object(value: Value) -> Gc<Object> {
     value.downcast().expect("the register holds an object")
 }
 

@@ -65,10 +65,13 @@ test/built-ins/String/fromCharCode/S9.7_A3.2_T1.js: needs all methods of String,
 test/built-ins/Symbol/prototype/description/this-val-non-symbol.js: needs Proxy, M6
 test/harness/assert-samevalue-zeros.js: needs all methods of String, M4
 test/harness/compare-array-symbol.js: needs all methods of String, M4
+test/language/expressions/class/elements/private-getter-is-not-a-own-property.js: needs `__lookupGetter__` and `__lookupSetter__`, M4
+test/language/expressions/class/elements/private-setter-is-not-a-own-property.js: needs `__lookupGetter__` and `__lookupSetter__`, M4
 test/language/expressions/property-accessors/S11.2.1_A3_T2.js: needs all methods of Number, M4
 test/language/expressions/property-accessors/S11.2.1_A3_T3.js: needs all methods of String, M4
 test/language/expressions/property-accessors/S11.2.1_A4_T1.js: needs Date, M4
 test/language/expressions/property-accessors/S11.2.1_A4_T5.js: needs all methods of String, M4
+test/language/expressions/super/prop-poisoned-underscore-proto.js: needs `Object.prototype.__proto__`, M4
 test/language/expressions/typeof/built-in-ordinary-objects-no-call.js: needs Reflect, M6
 test/language/function-code/10.4.3-1-100-s.js: needs all methods of String, M4
 test/language/function-code/10.4.3-1-100gs.js: needs all methods of String, M4
@@ -78,6 +81,12 @@ test/language/function-code/10.4.3-1-102-s.js: needs all methods of String, M4
 test/language/function-code/10.4.3-1-102gs.js: needs all methods of String, M4
 test/language/identifier-resolution/assign-to-global-undefined.js: finds out that the variable does not exist only after evaluating the value
 test/language/source-text/6.1.js: needs all methods of String, M4
+test/language/statements/class/elements/private-getter-is-not-a-own-property.js: needs `__lookupGetter__` and `__lookupSetter__`, M4
+test/language/statements/class/elements/private-setter-is-not-a-own-property.js: needs `__lookupGetter__` and `__lookupSetter__`, M4
+test/language/statements/class/elements/public-class-field-initialization-is-visible-to-proxy.js: needs Proxy, M6
+test/language/statements/class/subclass/builtin-objects/Number/regular-subclassing.js: needs all methods of Number, M4
+test/language/statements/class/subclass/builtin-objects/Proxy/no-prototype-throws.js: needs Proxy, M6
+test/language/statements/class/subclass/builtin-objects/String/regular-subclassing.js: needs all methods of String, M4
 test/language/statements/for-in/S12.6.4_A5.1.js: needs all methods of String, M4
 test/language/statements/for-in/S12.6.4_A5.js: needs all methods of String, M4
 test/language/statements/for-in/S12.6.4_A6.1.js: needs all methods of String, M4

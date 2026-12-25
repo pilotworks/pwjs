@@ -8,6 +8,7 @@
 mod arrays;
 mod builtins;
 mod cells;
+mod classes;
 mod code;
 mod convert;
 mod elements;

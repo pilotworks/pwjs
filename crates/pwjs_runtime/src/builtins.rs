@@ -328,9 +328,15 @@ impl Vm {
 // Object
 
 /// <https://tc39.es/ecma262/#sec-object-value>
-fn object_constructor(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+fn object_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let value = arg(args, 0);
-    let object = if value.is_undefined() || value.is_null() {
+    let default = vm.object_prototype;
+    // The class of an object that extends `Object` ignores the argument.
+    let is_subclass = vm.native_new_target.is_some() && this.is_empty();
+    let prototype = vm.instance_prototype(this, default)?;
+    let object = if is_subclass {
+        vm.new_object(Some(prototype))
+    } else if value.is_undefined() || value.is_null() {
         vm.new_object(Some(vm.object_prototype))
     } else {
         vm.to_object(value)?
@@ -800,23 +806,38 @@ fn function_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
 // Number, String and Boolean
 
 /// Returns the result of converting to a primitive: that itself, or an object for
-/// a call by `new`.
-fn primitive_result(vm: &mut Vm, this: Value, value: Value) -> Result {
-    if this.is_empty() {
-        return vm.to_object(value).map(Value::from_cell);
+/// a call by `new`. `new_target` is from [`Vm::take_new_target`].
+fn primitive_result(
+    vm: &mut Vm,
+    this: Value,
+    new_target: Option<Gc<Object>>,
+    value: Value,
+) -> Result {
+    if !this.is_empty() {
+        return Ok(value);
     }
-    Ok(value)
+    let object = vm.to_object(value)?;
+    if let Some(new_target) = new_target {
+        // Comes after converting the argument, unlike in most constructors.
+        let prototype = vm.get(new_target, vm.names.prototype)?;
+        if let Some(prototype) = prototype.downcast() {
+            vm.set_prototype(object, Some(prototype));
+        }
+    }
+    Ok(Value::from_cell(object))
 }
 
 fn number_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let new_target = vm.take_new_target(this);
     let number = match args.first() {
         Some(value) => vm.to_number(*value)?,
         None => 0.0,
     };
-    primitive_result(vm, this, Value::from_f64(number))
+    primitive_result(vm, this, new_target, Value::from_f64(number))
 }
 
 fn string_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let new_target = vm.take_new_target(this);
     let mut units = Vec::new();
     if let Some(symbol) = arg(args, 0).downcast::<Symbol>()
         && !this.is_empty()
@@ -826,7 +847,7 @@ fn string_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
         vm.append_string(*value, &mut units)?;
     }
     let string = vm.new_string(units);
-    primitive_result(vm, this, string)
+    primitive_result(vm, this, new_target, string)
 }
 
 /// <https://tc39.es/ecma262/#sec-string.fromcharcode>
@@ -837,8 +858,9 @@ fn string_from_char_code(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
 }
 
 fn boolean_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let new_target = vm.take_new_target(this);
     let value = Value::from_bool(to_boolean(arg(args, 0)));
-    primitive_result(vm, this, value)
+    primitive_result(vm, this, new_target, value)
 }
 
 /// Returns the primitive value of `this`, which may be in its object form. Throws

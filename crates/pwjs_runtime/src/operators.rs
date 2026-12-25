@@ -65,6 +65,11 @@ impl Vm {
                     return Err(self.throw(ErrorKind::TypeError, message));
                 };
                 let key = self.to_property_key(a)?;
+                if key.is_private() {
+                    // `#name in object`
+                    let found = self.own_property(object, key).is_some();
+                    return Ok(Value::from_bool(found));
+                }
                 let found = self.find_property(object, key).is_some();
                 return Ok(Value::from_bool(found));
             }

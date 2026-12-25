@@ -88,6 +88,10 @@ ops! {
     /// an object.
     LoadThis [Dst] [],
     LoadGlobalThis [Dst] [],
+    /// Loads what `new` was called with, or `undefined` for other calls.
+    LoadNewTarget [Dst] [],
+    /// Loads the object that the callee is a method of, see `SetHomeObject`.
+    LoadHomeObject [Dst] [],
     /// Loads the environment that the callee was created in.
     LoadOuterEnv [Dst] [],
 
@@ -164,6 +168,53 @@ ops! {
     /// Function, key. Names an anonymous function after a key only known now.
     /// The integer is 1 for getters, 2 for setters and otherwise 0.
     NameFunction [Src Src] [Int],
+
+    // Classes
+    /// Destination, environment, parent class. Creates a constructor, and its
+    /// prototype in the register after the destination. The parent is empty if there
+    /// is none. Before, that second register holds the key to name the class after, or
+    /// is empty if the code has the name.
+    NewClass [Dst Src Src] [Function],
+    /// Function, object. Tells a method where `super` starts.
+    SetHomeObject [Src Src] [],
+    /// Object, key, function. The integer is 1 for getters, 2 for setters and
+    /// otherwise 0, here and in the other instructions for methods.
+    DefineMethod [Src Src Src] [Int],
+    /// Object, key, value.
+    DefineField [Src Src Src] [],
+    /// Creates a private name, which works like a symbol that scripts never see.
+    NewPrivateName [Dst] [Const],
+    /// Object, name, function.
+    DefinePrivateMethod [Src Src Src] [Int],
+    /// Class, name, function. Defines the method for each new instance.
+    AddPrivateMethod [Src Src Src] [Int],
+    /// Object, name, value. Throws if the object has the field already.
+    DefinePrivateField [Src Src Src] [],
+    /// Destination, object, name.
+    GetPrivate [Dst Src Src] [],
+    /// Object, name, value.
+    SetPrivate [Src Src Src] [],
+    /// Class, function. The function creates the fields of a new instance.
+    SetFieldInitializer [Src Src] [],
+    /// Destination, instance, class. Creates the private methods and fields. The
+    /// result has no meaning.
+    InitializeInstance [Dst Src Src] [],
+    /// Throws unless the callee was called by `new`.
+    CheckConstructs [] [],
+    /// Destination, the running constructor. Loads what `super()` calls.
+    GetSuperConstructor [Dst Src] [],
+    /// Throws if the source, which holds `this`, is not empty.
+    CheckSuperNotCalled [Src] [],
+    /// Destination, value to return, `this`. Finds the result of a constructor in a
+    /// class with a parent.
+    ConstructorResult [Dst Src Src] [],
+    /// Destination, home object. Loads the object where `super.name` starts.
+    LoadSuperBase [Dst Src] [],
+    /// Destination, base, key. `this` is in the register after the base.
+    GetSuper [Dst Src Src] [],
+    /// Base, key, value. `this` is in the register after the base.
+    SetSuper [Src Src Src] [],
+    ThrowDeleteSuper [] [],
 
     // Early uses and constant assignments
     /// Throws a ReferenceError naming the variable if the register is empty.
@@ -253,6 +304,11 @@ ops! {
     NewSpread [Dst Src Src] [Ic],
     /// Destination, constructor, first argument.
     New [Dst Src Src] [Count Ic],
+    /// Destination, constructor, `new.target`. The arguments follow that.
+    SuperCall [Dst Src Src] [Count Ic],
+    /// Destination, constructor, `new.target`. The arguments are in an array in the
+    /// register after that.
+    SuperCallSpread [Dst Src Src] [Ic],
     /// Throws a value. Where it goes is in `CodeBlock::handlers`.
     Throw [Src] [],
     Return [Src] [],

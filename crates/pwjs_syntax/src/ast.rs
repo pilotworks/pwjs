@@ -58,6 +58,7 @@ pub enum StmtKind<'a> {
     Expr(Expr<'a>),
     Var(VarDecl<'a>),
     Function(&'a Function<'a>),
+    Class(&'a Class<'a>),
     Block(&'a [Stmt<'a>]),
     If {
         test: Expr<'a>,
@@ -325,15 +326,113 @@ pub struct Function<'a> {
 pub enum FunctionKind {
     Normal,
     Arrow,
-    /// A method, getter or setter of an object literal. Unlike a normal
+    /// A method, getter or setter, or a static block of a class. Unlike a normal
     /// function it is not a constructor.
     Method,
+    /// The constructor of a class without `extends`.
+    Constructor,
+    /// The constructor of a class with `extends`, where `super()` creates `this`.
+    DerivedConstructor,
 }
 
 impl FunctionKind {
     /// Whether the function has a `this` and `arguments` of its own.
     pub fn has_this(self) -> bool {
         self != Self::Arrow
+    }
+
+    /// Whether `new` accepts the function.
+    pub fn is_constructor(self) -> bool {
+        matches!(
+            self,
+            Self::Normal | Self::Constructor | Self::DerivedConstructor
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Class<'a> {
+    pub name: Option<Ident<'a>>,
+    /// What comes after `extends`.
+    pub heritage: Option<Expr<'a>>,
+    pub members: &'a [ClassMember<'a>],
+    /// The part in braces.
+    pub body_span: Span,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClassMember<'a> {
+    pub kind: ClassMemberKind<'a>,
+    pub is_static: bool,
+    /// Includes `static`.
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ClassMemberKind<'a> {
+    /// At most one member is this.
+    Constructor(&'a Function<'a>),
+    Method {
+        kind: MethodKind,
+        key: ClassKey<'a>,
+        function: &'a Function<'a>,
+    },
+    Field {
+        key: ClassKey<'a>,
+        value: Option<Expr<'a>>,
+    },
+    /// The statements are in a function without parameters.
+    StaticBlock(&'a Function<'a>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MethodKind {
+    Method,
+    Getter,
+    Setter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ClassKey<'a> {
+    Public(PropertyKey<'a>),
+    /// The name starts with `#`.
+    Private(Ident<'a>),
+}
+
+impl<'a> Class<'a> {
+    pub fn constructor(&self) -> Option<&'a Function<'a>> {
+        self.members.iter().find_map(|member| match member.kind {
+            ClassMemberKind::Constructor(function) => Some(function),
+            _ => None,
+        })
+    }
+
+    /// Returns the fields and static blocks, which run in order in one function: for
+    /// each new instance, or once for the class itself.
+    pub fn initializers(&self, is_static: bool) -> impl Iterator<Item = &'a ClassMember<'a>> {
+        self.members.iter().filter(move |member| {
+            let is_initializer = matches!(
+                member.kind,
+                ClassMemberKind::Field { .. } | ClassMemberKind::StaticBlock(_)
+            );
+            is_initializer && member.is_static == is_static
+        })
+    }
+
+    /// Whether each new instance gets fields or private methods.
+    pub fn has_instance_elements(&self) -> bool {
+        self.members.iter().any(|member| {
+            let is_element = matches!(
+                member.kind,
+                ClassMemberKind::Field { .. }
+                    | ClassMemberKind::Method {
+                        key: ClassKey::Private(_),
+                        ..
+                    }
+            );
+            is_element && !member.is_static
+        })
     }
 }
 
@@ -397,7 +496,16 @@ pub enum ExprKind<'a> {
     },
     Sequence(&'a [Expr<'a>]),
     Function(&'a Function<'a>),
+    Class(&'a Class<'a>),
     This,
+    /// `super`, only as the object of a member.
+    Super,
+    /// `super(args)`
+    SuperCall(&'a [Expr<'a>]),
+    /// `new.target`
+    NewTarget,
+    /// `#name`, only as the left side of `in`. The name starts with `#`.
+    PrivateName(&'a str),
     Member(Member<'a>),
     New {
         callee: &'a Expr<'a>,
@@ -440,10 +548,13 @@ pub struct Member<'a> {
     pub optional: bool,
 }
 
+/// Only has references, to keep [`Expr`] small.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MemberKey<'a> {
-    Name(Ident<'a>),
+    Name(&'a Ident<'a>),
     Computed(&'a Expr<'a>),
+    /// The name starts with `#`.
+    Private(&'a Ident<'a>),
 }
 
 /// One entry of an object literal.

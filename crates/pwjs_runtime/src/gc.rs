@@ -80,6 +80,7 @@ impl Vm {
             array_iterator_next,
             array_values,
             string_iterator_prototype,
+            native_new_target,
             pending: exception,
             random_state: _,
             top_frame: _,
@@ -108,6 +109,7 @@ impl Vm {
                 symbol.trace(tracer);
             }
             array_class.trace(tracer);
+            native_new_target.trace(tracer);
             joining.trace(tracer);
             for object in [
                 global_object,
@@ -262,6 +264,11 @@ unsafe impl Trace for Object {
                 function.code.trace(tracer);
                 function.env.trace(tracer);
                 function.name.get().trace(tracer);
+                function.home.get().trace(tracer);
+                if let Some(class) = &function.class {
+                    class.initializer.get().trace(tracer);
+                    class.private_methods.borrow().trace(tracer);
+                }
             }
             ObjectKind::Bound(bound) => {
                 bound.target.trace(tracer);

@@ -24,12 +24,19 @@ impl PropertyKey {
         match self {
             Self::Index(index) => index.to_string(),
             Self::String(string) => string.to_string_lossy(),
+            Self::Symbol(symbol) if symbol.is_private => symbol.description().unwrap_or_default(),
             Self::Symbol(symbol) => String::from_utf16_lossy(&symbol.descriptive_string()),
         }
     }
 
     pub(crate) fn is_symbol(self) -> bool {
         matches!(self, Self::Symbol(_))
+    }
+
+    /// Whether scripts must not notice a property with this key, except through its
+    /// private name.
+    pub(crate) fn is_private(self) -> bool {
+        matches!(self, Self::Symbol(symbol) if symbol.is_private)
     }
 }
 

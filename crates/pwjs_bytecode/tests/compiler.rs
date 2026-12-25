@@ -131,6 +131,63 @@ fn short_circuits_do_not_clobber_the_target() {
 }
 
 #[test]
+fn constructors() {
+    // Without fields, the constructor of a base class costs one check.
+    assert_function(
+        "class A { constructor(a) { this.a = a } }",
+        &[
+            "CheckConstructs",
+            "LoadThis r1",
+            "SetNamed r1, r0, \"a\", ic0",
+            "ReturnUndefined",
+        ],
+    );
+    assert_function(
+        "(class { a = 1 })",
+        &[
+            "CheckConstructs",
+            "LoadThis r0",
+            "LoadCallee r1",
+            "InitializeInstance r0, r0, r1",
+            "ReturnUndefined",
+        ],
+    );
+    assert_function(
+        "(class extends a { constructor() { super(1) } })",
+        &[
+            "CheckConstructs",
+            "LoadEmpty r0",
+            "LoadCallee r1",
+            "LoadNewTarget r2",
+            "GetSuperConstructor r5, r1",
+            "Move r6, r2",
+            "LoadInt r7, 1",
+            "SuperCall r4, r5, r6, 1, ic0",
+            "CheckSuperNotCalled r0",
+            "Move r0, r4",
+            "InitializeInstance r6, r4, r1",
+            "Move r3, r4",
+            "LoadUndefined r3",
+            "ConstructorResult r3, r3, r0",
+            "Return r3",
+        ],
+    );
+}
+
+#[test]
+fn classes_in_sloppy_code_are_strict() {
+    let code = compile("a; class A { [b = 1]() {} } c");
+    assert!(!code.strict);
+    let [(start, end)] = code.strict_parts[..] else {
+        panic!("{:?}", code.strict_parts);
+    };
+    let of = |op| code.instructions().find(|i| i.op == op).unwrap().offset;
+    assert!(of(Op::GetGlobal) < start);
+    assert!((start..end).contains(&of(Op::SetGlobal)));
+    assert!(compile("'use strict'; class A {}").strict_parts.is_empty());
+}
+
+#[test]
 fn numbers_and_constants() {
     assert_function(
         "() => { return -1, -0, 1.5, 1.5, 4294967296, 'a', 'a' }",
@@ -502,6 +559,12 @@ fn deep_nesting_and_long_chains() {
         ("({a(){return ", "a", "}})"),
         ("(function(){return a||", "a", "})"),
         ("(()=>{switch(a){case ", "a", ":let b}})"),
+        ("class A{a(){", "", "}}"),
+        ("class A{a=", "a", "}"),
+        ("class A{static{", "", "}}"),
+        ("(class{[", "a", "]=1})"),
+        ("(class extends ", "a", "{})"),
+        ("(class extends a{constructor(){super(", "a", ")}})"),
     ] {
         let mut deepest = 0;
         for n in 1.. {
@@ -513,7 +576,9 @@ fn deep_nesting_and_long_chains() {
             drop(compile(&source).to_string());
             deepest = n;
         }
-        assert!(deepest >= 25, "{open}: {deepest}");
+        // A class takes more levels than most.
+        let least = if open.contains("class") { 10 } else { 25 };
+        assert!(deepest >= least, "{open}: {deepest}");
     }
     let n = 20_000;
     assert_eq!(count(&compile(&format!("a{}", "+a".repeat(n))), Op::Add), n);

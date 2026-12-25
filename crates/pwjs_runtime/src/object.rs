@@ -108,6 +108,31 @@ pub(crate) struct Function {
     pub env: Option<Gc<Environment>>,
     /// Replaces the name in the code, for names only known at run time.
     pub name: Cell<Option<Value>>,
+    /// The object that this is a method of, if the code uses `super`.
+    pub home: Cell<Option<Gc<Object>>>,
+    /// Only for the constructor of a class.
+    pub class: Option<Box<ClassData>>,
+}
+
+/// What the constructor of a class does with each new instance.
+#[derive(Default)]
+pub(crate) struct ClassData {
+    /// The function that creates the fields.
+    pub initializer: Cell<Option<Gc<Object>>>,
+    pub private_methods: RefCell<Vec<(PropertyKey, Slot)>>,
+}
+
+impl Function {
+    pub fn new(code: Gc<Code>, env: Option<Gc<Environment>>) -> Self {
+        let is_class = code.is_class_constructor();
+        Self {
+            code,
+            env,
+            name: Cell::new(None),
+            home: Cell::new(None),
+            class: is_class.then(Box::default),
+        }
+    }
 }
 
 pub(crate) type NativeCall = Box<dyn Fn(&mut Vm, Value, &[Value]) -> Result<Value, Throw>>;
@@ -176,7 +201,9 @@ impl Object {
 
     pub(crate) fn is_constructor(&self) -> bool {
         match &self.kind {
-            ObjectKind::Function(function) => function.code.kind == Some(FunctionKind::Normal),
+            ObjectKind::Function(function) => {
+                function.code.kind.is_some_and(FunctionKind::is_constructor)
+            }
             ObjectKind::Native(native) => native.is_constructor,
             ObjectKind::Bound(bound) => bound.target.is_constructor(),
             _ => false,
@@ -514,6 +541,7 @@ impl Vm {
         } else {
             keys.extend(object.structure.get().keys());
         }
+        keys.retain(|key| !key.is_private());
         // Strings come before symbols.
         keys.sort_by_key(|key| key.is_symbol());
         list.extend(&keys);
@@ -630,7 +658,7 @@ impl Vm {
 
     /// Returns `false` if the property cannot be assigned.
     /// <https://tc39.es/ecma262/#sec-ordinaryset>
-    fn set(
+    pub(crate) fn set(
         &mut self,
         start: Gc<Object>,
         key: PropertyKey,
@@ -665,10 +693,26 @@ impl Vm {
             }
             break;
         }
-        // The walk started at the receiver, so it has no such property itself.
         let Some(object) = object else {
             return Ok(false);
         };
+        // The walk only covers the receiver if it started there, unlike the one for
+        // `super.name = value`.
+        if start != object
+            && let Some(slot) = self.own_property(object, key)
+        {
+            if slot.attributes.has(Attributes::ACCESSOR)
+                || !slot.attributes.has(Attributes::WRITABLE)
+            {
+                return Ok(false);
+            }
+            if object.is_array() && key == self.names.length {
+                let length = self.to_array_length(value)?;
+                return Ok(set_array_length(object, length));
+            }
+            self.define(object, key, value, slot.attributes);
+            return Ok(true);
+        }
         if !can_add(object, key) {
             return Ok(false);
         }
@@ -727,7 +771,7 @@ impl Vm {
             return Err(self.throw_not_callable(callee));
         };
         let result = self.nested(|vm| match &object.kind {
-            ObjectKind::Function(_) => vm.execute(object, this, args, false),
+            ObjectKind::Function(_) => vm.execute(object, this, args, Value::UNDEFINED),
             ObjectKind::Native(native) => (native.call)(vm, this, args),
             ObjectKind::Bound(bound) => {
                 let all = vm.bound_args(bound, args);
@@ -742,20 +786,39 @@ impl Vm {
 
     /// Calls any value as a constructor.
     pub(crate) fn construct(&mut self, callee: Value, args: &[Value]) -> Result<Value, Throw> {
+        self.construct_with(callee, args, callee)
+    }
+
+    /// Like [`Self::construct`], with another constructor as `new.target`. That one
+    /// decides about the prototype of the result.
+    /// <https://tc39.es/ecma262/#sec-construct>
+    pub(crate) fn construct_with(
+        &mut self,
+        callee: Value,
+        args: &[Value],
+        new_target: Value,
+    ) -> Result<Value, Throw> {
         let object = callee.downcast::<Object>();
         let Some(object) = object.filter(|object| object.is_constructor()) else {
             return Err(self.throw_not_constructor(callee));
         };
         let result = self.nested(|vm| match &object.kind {
             ObjectKind::Function(_) => {
-                let this = vm.new_instance(object)?;
-                vm.execute(object, this, args, true)
+                let this = vm.new_instance(object, new_target)?;
+                vm.execute(object, this, args, new_target)
             }
-            // Tells the function that this is not a normal call.
-            ObjectKind::Native(native) => (native.call)(vm, Value::EMPTY, args),
+            ObjectKind::Native(native) => {
+                let is_other = new_target != callee;
+                vm.native_new_target = new_target.downcast().filter(|_| is_other);
+                // Tells the function that this is not a normal call.
+                (native.call)(vm, Value::EMPTY, args)
+            }
             ObjectKind::Bound(bound) => {
                 let all = vm.bound_args(bound, args);
-                vm.construct(Value::from_cell(bound.target), &all.values())
+                let target = Value::from_cell(bound.target);
+                let is_other = new_target != callee;
+                let new_target = if is_other { new_target } else { target };
+                vm.construct_with(target, &all.values(), new_target)
             }
             _ => unreachable!("nothing else is a constructor"),
         });
@@ -770,12 +833,52 @@ impl Vm {
         all
     }
 
-    /// Creates the object that a constructor written in JS initializes.
-    pub(crate) fn new_instance(&mut self, class: Gc<Object>) -> Result<Value, Throw> {
-        let prototype = self.get(class, self.names.prototype)?;
-        let prototype = prototype.downcast::<Object>();
-        let prototype = prototype.unwrap_or(self.object_prototype);
+    /// Creates the `this` for a constructor written in JS. It is empty if `super()` has
+    /// to create the object.
+    pub(crate) fn new_instance(
+        &mut self,
+        class: Gc<Object>,
+        new_target: Value,
+    ) -> Result<Value, Throw> {
+        let kind = class.as_function().and_then(|class| class.code.kind);
+        if kind == Some(FunctionKind::DerivedConstructor) {
+            return Ok(Value::EMPTY);
+        }
+        let prototype = self.prototype_from(new_target, self.object_prototype)?;
         Ok(Value::from_cell(self.new_object(Some(prototype))))
+    }
+
+    /// <https://tc39.es/ecma262/#sec-getprototypefromconstructor>
+    fn prototype_from(
+        &mut self,
+        new_target: Value,
+        default: Gc<Object>,
+    ) -> Result<Gc<Object>, Throw> {
+        let prototype = self.get_value(new_target, self.names.prototype)?;
+        Ok(prototype.downcast().unwrap_or(default))
+    }
+
+    /// Returns the prototype for the object that a native constructor creates. `this`
+    /// is what that function got, and `default` its own prototype.
+    ///
+    /// Must come before anything that can run JS and thereby other constructors.
+    pub(crate) fn instance_prototype(
+        &mut self,
+        this: Value,
+        default: Gc<Object>,
+    ) -> Result<Gc<Object>, Throw> {
+        match self.take_new_target(this) {
+            Some(new_target) => self.prototype_from(Value::from_cell(new_target), default),
+            None => Ok(default),
+        }
+    }
+
+    /// Returns `new.target` for a native constructor if that is another function. The
+    /// `prototype` of a native constructor cannot change, so there is no need to look
+    /// at it otherwise.
+    pub(crate) fn take_new_target(&mut self, this: Value) -> Option<Gc<Object>> {
+        let new_target = self.native_new_target.take();
+        new_target.filter(|_| this.is_empty())
     }
 
     /// Lists the keys for a `for...in` over `value`.

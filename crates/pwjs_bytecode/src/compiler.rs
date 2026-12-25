@@ -16,6 +16,9 @@
 //! from the top, and the declaration is a direct part of it. That leaves run-time
 //! checks for two cases: closures, which can run at any time, and `switch`, whose
 //! cases can skip a declaration.
+//!
+//! In the constructor of a class with a parent, `this` works the same way. There
+//! only `super()` initializes it, so every use needs a check.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -82,8 +85,12 @@ pub fn compile_script<'a>(program: &Program<'a>, scopes: &ScopeTree<'a>) -> Resu
                 | BindingKind::Arguments
                 | BindingKind::CatchParam
                 | BindingKind::This
+                | BindingKind::HomeObject
+                | BindingKind::NewTarget
+                | BindingKind::Callee
+                | BindingKind::ClassInternal
                 | BindingKind::FunctionName => {
-                    unreachable!("only functions have these")
+                    unreachable!("only functions and classes have these")
                 }
             },
         }
@@ -112,6 +119,10 @@ struct Compiler<'a, 't> {
     /// The scope of this function.
     scope: ScopeId,
     strict: bool,
+    /// The classes in sloppy code.
+    strict_parts: Vec<(u32, u32)>,
+    /// Whether this is the constructor of a class with a parent.
+    is_derived: bool,
     builder: Builder,
     functions: Vec<CodeBlock>,
     /// Where the variables of this function that are not captured live.
@@ -251,6 +262,8 @@ impl<'a, 't> Compiler<'a, 't> {
             slots,
             scope,
             strict,
+            strict_parts: Vec::new(),
+            is_derived: false,
             builder: Builder::default(),
             functions: Vec::new(),
             registers: HashMap::new(),
@@ -279,6 +292,7 @@ impl<'a, 't> Compiler<'a, 't> {
             kind,
             name,
             strict: self.strict,
+            strict_parts: self.strict_parts,
             source: span.start..span.end,
             params,
             has_simple_params: true,
@@ -301,14 +315,39 @@ impl<'a, 't> Compiler<'a, 't> {
     /// Compiles `function` and loads a closure of it into `dst`. `name` is for
     /// functions without one of their own.
     fn closure(&mut self, function: &Function<'a>, name: &str, dst: Reg) -> Result<()> {
-        let code = compile_function(function, name, self.scopes, self.slots)?;
-        let index = self.functions.len() as u32;
+        let code = compile_function(function, name, None, self.scopes, self.slots)?;
+        self.closure_of(code, dst);
+        Ok(())
+    }
+
+    fn add_function(&mut self, code: CodeBlock) -> u32 {
         self.functions.push(code);
+        self.functions.len() as u32 - 1
+    }
+
+    fn closure_of(&mut self, code: CodeBlock, dst: Reg) {
+        let index = self.add_function(code);
         let mark = self.builder.mark();
         let env = self.current_env();
         self.builder.emit(Op::NewClosure, &[dst, env, index]);
         self.builder.release(mark);
+    }
+
+    /// Like [`Self::closure`], for a method of the object in `home`.
+    fn method(&mut self, function: &Function<'a>, name: &str, home: Reg, dst: Reg) -> Result<()> {
+        self.closure(function, name, dst)?;
+        self.set_home(function.span, dst, home);
         Ok(())
+    }
+
+    /// Tells the function whose scope is at `span` which object it is a method of, if
+    /// it uses that.
+    fn set_home(&mut self, span: Span, function: Reg, home: Reg) {
+        let scope = self.scopes.scope_at(span);
+        let scope = scope.expect("every function has a scope");
+        if self.scopes.lookup(scope, "super").is_some() {
+            self.builder.emit(Op::SetHomeObject, &[function, home]);
+        }
     }
 
     /// Returns a register with the innermost environment.
@@ -416,6 +455,10 @@ impl<'a, 't> Compiler<'a, 't> {
         match binding.kind {
             BindingKind::Let | BindingKind::Const => true,
             BindingKind::Param => self.scopes.scope(binding.scope).has_param_expressions,
+            BindingKind::This => {
+                let kind = self.scopes.scope(binding.scope).kind;
+                kind == ScopeKind::Function(FunctionKind::DerivedConstructor)
+            }
             _ => false,
         }
     }
@@ -448,6 +491,7 @@ impl<'a, 't> Compiler<'a, 't> {
             State::Initialized
         } else if matches!(location, Location::Outer { .. })
             || self.scopes.scope(binding.scope).kind == ScopeKind::Switch
+            || binding.kind == BindingKind::This
         {
             State::Unknown
         } else if self.initialized.contains(&id) {
@@ -649,6 +693,10 @@ impl<'a, 't> Compiler<'a, 't> {
                 None => self.effect(expr)?,
             },
             StmtKind::Var(decl) => self.var_decl(decl)?,
+            StmtKind::Class(class) => {
+                let name = class.name.expect("declarations have a name");
+                self.initialize_new(name, |c, dst| c.class(class, ClassName::Known(""), dst))?;
+            }
             StmtKind::Block(body) => self.in_scope(stmt.span, |c| {
                 c.hoist_functions(*body)?;
                 c.stmts(body)
@@ -770,8 +818,7 @@ impl<'a, 't> Compiler<'a, 't> {
             Some(index) => self.enter_finally(index, exit, value),
             None => match (exit, value) {
                 (Exit::Jump { label, .. }, _) => self.builder.jump(Op::Jump, &[], label),
-                (Exit::Return, Some(value)) => self.builder.emit(Op::Return, &[value]),
-                (Exit::Return, None) => self.builder.emit(Op::ReturnUndefined, &[]),
+                (Exit::Return, value) => self.return_(value),
             },
         }
         let end = self.builder.position();
@@ -781,6 +828,39 @@ impl<'a, 't> Compiler<'a, 't> {
                 holes.push((start, end));
             }
         }
+    }
+
+    /// Returns from the function. No handler of this function covers this.
+    fn return_(&mut self, value: Option<Reg>) {
+        if !self.is_derived {
+            match value {
+                Some(value) => self.builder.emit(Op::Return, &[value]),
+                None => self.builder.emit(Op::ReturnUndefined, &[]),
+            }
+            return;
+        }
+        let mark = self.builder.mark();
+        let result = self.builder.alloc();
+        let value = value.unwrap_or_else(|| {
+            self.builder.emit(Op::LoadUndefined, &[result]);
+            result
+        });
+        let this = self.scopes.lookup(self.scope, "this");
+        let this = this.expect("such constructors always have it");
+        let span = Span { start: 0, end: 0 };
+        let this = self.read_unchecked(self.place_of(this, Ident { name: "this", span }));
+        // There is no expression to report, so take the last one before this.
+        let source = self.builder.positions.last().map_or(0, |last| last.1);
+        self.builder
+            .emit_at(source, Op::ConstructorResult, &[result, value, this]);
+        self.builder.emit(Op::Return, &[result]);
+        self.builder.release(mark);
+    }
+
+    /// Returns a register with the variable, which may be uninitialized.
+    fn read_unchecked(&mut self, place: Place<'a>) -> Reg {
+        let state = State::Initialized;
+        self.read_any(Place { state, ..place })
     }
 
     /// Runs the `finally` block at `index` on the way to `exit`.
@@ -1194,6 +1274,375 @@ impl<'a, 't> Compiler<'a, 't> {
         Ok(())
     }
 
+    // Classes
+    //
+    // Not inlined, as the functions for expressions need small frames to nest deeply.
+
+    /// Compiles a class and loads it into `dst`. `name` is for one without a name.
+    #[inline(never)]
+    fn class(&mut self, class: &Class<'a>, name: ClassName<'_>, dst: Reg) -> Result<()> {
+        let mark = self.builder.mark();
+        let start = self.builder.position();
+        let outer_strict = std::mem::replace(&mut self.strict, true);
+        self.in_scope(class.span, |c| {
+            let heritage = match &class.heritage {
+                Some(heritage) => c.any(heritage)?,
+                None => {
+                    let none = c.builder.alloc();
+                    c.builder.emit(Op::LoadEmpty, &[none]);
+                    none
+                }
+            };
+            c.in_scope(class.body_span, |c| {
+                c.class_body(class, name, heritage, dst)
+            })
+        })?;
+        self.strict = outer_strict;
+        if !outer_strict {
+            self.strict_parts.push((start, self.builder.position()));
+        }
+        self.builder.release(mark);
+        Ok(())
+    }
+
+    /// <https://tc39.es/ecma262/#sec-runtime-semantics-classdefinitionevaluation>
+    #[inline(never)]
+    fn class_body(
+        &mut self,
+        class: &Class<'a>,
+        name: ClassName<'_>,
+        heritage: Reg,
+        dst: Reg,
+    ) -> Result<()> {
+        if let Some(scope) = self.scopes.scope_at(class.body_span) {
+            for id in &self.scopes.scope(scope).bindings {
+                let name = self.scopes.binding(*id).name;
+                if !name.is_empty() {
+                    let span = class.body_span;
+                    let place = self.place_of(*id, Ident { name, span });
+                    self.initialize(place, |c, dst| {
+                        let name = c.builder.name(name);
+                        c.builder.emit(Op::NewPrivateName, &[dst, name]);
+                        Ok(())
+                    })?;
+                }
+            }
+        }
+
+        let constructor = self.builder.alloc();
+        let prototype = self.builder.alloc();
+        let (known, key) = match (class.name, name) {
+            (Some(name), _) => (name.name, None),
+            (None, ClassName::Known(name)) => (name, None),
+            (None, ClassName::Key(key)) => ("", Some(key)),
+        };
+        match key {
+            Some(key) => self.builder.emit(Op::Move, &[prototype, key]),
+            None => self.builder.emit(Op::LoadEmpty, &[prototype]),
+        }
+        let code = match class.constructor() {
+            Some(function) => {
+                compile_function(function, known, Some(class), self.scopes, self.slots)?
+            }
+            None => default_constructor(class, known, self.scopes, self.slots)?,
+        };
+        let index = self.add_function(code);
+        let mark = self.builder.mark();
+        let env = self.current_env();
+        let source = class.heritage.map_or(class.span, |heritage| heritage.span);
+        let operands = [constructor, env, heritage, index];
+        self.builder.emit_at(source.start, Op::NewClass, &operands);
+        self.builder.release(mark);
+
+        for member in class.members {
+            let object = if member.is_static {
+                constructor
+            } else {
+                prototype
+            };
+            let mark = self.builder.mark();
+            match member.kind {
+                ClassMemberKind::Constructor(_) | ClassMemberKind::StaticBlock(_) => {}
+                ClassMemberKind::Method {
+                    kind,
+                    key: ClassKey::Public(key),
+                    function,
+                } => self.class_method(kind, &key, function, object, member.span.start)?,
+                ClassMemberKind::Method {
+                    kind,
+                    key: ClassKey::Private(name),
+                    function,
+                } => {
+                    let (prefix, kind) = method_prefix(kind);
+                    let method = self.builder.alloc();
+                    let full_name = format!("{prefix}{}", name.name);
+                    self.method(function, &full_name, object, method)?;
+                    let name = self.read_any(self.place(name));
+                    let (op, target) = if member.is_static {
+                        (Op::DefinePrivateMethod, object)
+                    } else {
+                        (Op::AddPrivateMethod, constructor)
+                    };
+                    let operands = [target, name, method, kind];
+                    self.builder.emit_at(member.span.start, op, &operands);
+                }
+                ClassMemberKind::Field { key, .. } => {
+                    if let ClassKey::Public(key @ PropertyKey::Computed(_)) = key {
+                        let value = self.builder.alloc();
+                        self.property_key(&key, value)?;
+                        let place = self.field_key(member);
+                        self.store(place, value);
+                    }
+                }
+            }
+            self.builder.release(mark);
+        }
+
+        if let Some(first) = class.initializers(false).next() {
+            let mark = self.builder.mark();
+            let function = self.builder.alloc();
+            self.initializer(class, first.span, prototype, function)?;
+            self.builder
+                .emit(Op::SetFieldInitializer, &[constructor, function]);
+            self.builder.release(mark);
+        }
+        // From here on, code in the class can use its name.
+        if let Some(name) = class.name {
+            let scope = self.scopes.scope_at(class.span);
+            let scope = scope.expect("classes with a name have a scope");
+            let id = self.scopes.lookup(scope, name.name);
+            let id = id.expect("the scope declares the name");
+            self.initialize(self.place_of(id, name), |c, dst| {
+                c.copy(dst, constructor);
+                Ok(())
+            })?;
+            self.initialized.insert(id);
+        }
+        if let Some(first) = class.initializers(true).next() {
+            let mark = self.builder.mark();
+            let function = self.builder.alloc();
+            self.initializer(class, first.span, constructor, function)?;
+            let this = self.builder.alloc();
+            self.copy(this, constructor);
+            let operands = [function, function, this, 0];
+            self.builder
+                .emit_at(first.span.start, Op::CallMethod, &operands);
+            self.builder.release(mark);
+        }
+        self.copy(dst, constructor);
+        Ok(())
+    }
+
+    /// Defines a method, getter or setter with a public name.
+    #[inline(never)]
+    fn class_method(
+        &mut self,
+        kind: MethodKind,
+        key: &PropertyKey<'a>,
+        function: &Function<'a>,
+        object: Reg,
+        source: u32,
+    ) -> Result<()> {
+        let (prefix, kind) = method_prefix(kind);
+        let key_reg = self.builder.alloc();
+        self.property_key(key, key_reg)?;
+        let method = self.builder.alloc();
+        let name = known_name(key);
+        let full_name = name.as_ref().map(|name| format!("{prefix}{name}"));
+        self.method(function, full_name.as_deref().unwrap_or(""), object, method)?;
+        if name.is_none() {
+            self.builder
+                .emit(Op::NameFunction, &[method, key_reg, kind]);
+        }
+        let operands = [object, key_reg, method, kind];
+        self.builder.emit_at(source, Op::DefineMethod, &operands);
+        Ok(())
+    }
+
+    /// Returns the place for the key of a field, which is only evaluated once.
+    fn field_key(&self, member: &ClassMember<'a>) -> Place<'a> {
+        let (name, span) = ("", member.span);
+        self.place(Ident { name, span })
+    }
+
+    /// Creates the function that runs the fields and static blocks, which starts at
+    /// `span`. `home` is the constructor for the static ones, otherwise the prototype.
+    #[inline(never)]
+    fn initializer(&mut self, class: &Class<'a>, span: Span, home: Reg, dst: Reg) -> Result<()> {
+        let is_static = class.initializers(true).any(|member| member.span == span);
+        let scope = self.scopes.scope_at(span);
+        let scope = scope.expect("initializers have a scope");
+        let mut c = Compiler::new(self.scopes, self.slots, scope, true);
+        c.open_scope(scope);
+        for id in &c.scopes.scope(scope).bindings {
+            c.enter_binding(*id);
+        }
+        let this = c.scopes.lookup(scope, "this");
+        let this = this.expect("initializers always have it");
+        let this = c.place_of(this, Ident { name: "this", span });
+        for member in class.initializers(is_static) {
+            let mark = c.builder.mark();
+            let this = c.read_any(this);
+            c.initialize_member(member, this)?;
+            c.builder.release(mark);
+        }
+        c.builder.emit(Op::ReturnUndefined, &[]);
+        let kind = CodeKind::Function(FunctionKind::Method);
+        let name = if is_static {
+            "<static_initializer>"
+        } else {
+            "<instance_members_initializer>"
+        };
+        let code = c.finish(kind, name.to_owned(), 0, span)?;
+        self.closure_of(code, dst);
+        self.set_home(span, dst, home);
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn initialize_member(&mut self, member: &ClassMember<'a>, this: Reg) -> Result<()> {
+        let source = member.span.start;
+        let (key, value) = match member.kind {
+            ClassMemberKind::Field { key, value } => (key, value),
+            ClassMemberKind::StaticBlock(function) => {
+                let callee = self.builder.alloc();
+                self.method(function, "", this, callee)?;
+                let receiver = self.builder.alloc();
+                self.copy(receiver, this);
+                let operands = [callee, callee, receiver, 0];
+                self.builder.emit_at(source, Op::CallMethod, &operands);
+                return Ok(());
+            }
+            _ => unreachable!("only fields and static blocks are initializers"),
+        };
+        let (key_reg, name, op) = match key {
+            ClassKey::Private(name) => {
+                let key = self.read_any(self.place(name));
+                (key, Some(name.name.to_owned()), Op::DefinePrivateField)
+            }
+            ClassKey::Public(PropertyKey::Computed(_)) => {
+                let key = self.read_any(self.field_key(member));
+                (key, None, Op::DefineField)
+            }
+            ClassKey::Public(key) => {
+                let reg = self.builder.alloc();
+                self.property_key(&key, reg)?;
+                (reg, known_name(&key), Op::DefineField)
+            }
+        };
+        let result = self.builder.alloc();
+        match &value {
+            Some(value) => match name {
+                Some(name) => self.named_expr(value, &name, result)?,
+                None => self.expr_named_by(value, key_reg, 0, result)?,
+            },
+            None => self.builder.emit(Op::LoadUndefined, &[result]),
+        }
+        self.builder.emit_at(source, op, &[this, key_reg, result]);
+        Ok(())
+    }
+
+    /// Like [`Self::named_expr`], where the name is only known at run time. `prefix`
+    /// is the operand of `NameFunction`.
+    #[inline(never)]
+    fn expr_named_by(&mut self, expr: &Expr<'a>, key: Reg, prefix: u32, dst: Reg) -> Result<()> {
+        if !is_anonymous_function(expr) {
+            return self.expr(expr, dst);
+        }
+        // The code in a class can see its name already.
+        if let ExprKind::Class(class) = expr.without_parens().kind {
+            return self.class(class, ClassName::Key(key), dst);
+        }
+        self.expr(expr, dst)?;
+        self.builder.emit(Op::NameFunction, &[dst, key, prefix]);
+        Ok(())
+    }
+
+    /// Returns the place of one of the names that `super` stands for, see
+    /// [`ScopeTree::resolve`].
+    fn super_place(&self, start: u32, offset: u32, name: &'static str) -> Place<'a> {
+        let start = start + offset;
+        let span = Span { start, end: start };
+        // Errors point to the keyword.
+        let mut place = self.place(Ident { name, span });
+        place.name.span.start -= offset;
+        place
+    }
+
+    /// <https://tc39.es/ecma262/#sec-super-keyword-runtime-semantics-evaluation>
+    #[inline(never)]
+    fn super_call(&mut self, args: &[Expr<'a>], source: u32, dst: Reg) -> Result<()> {
+        let result = self.builder.alloc();
+        let constructor = self.builder.alloc();
+        let callee = self.read_any(self.super_place(source, 0, "function"));
+        self.builder
+            .emit(Op::GetSuperConstructor, &[constructor, callee]);
+        let mark = self.builder.mark();
+        let new_target = self.builder.alloc();
+        self.read(self.super_place(source, 1, "new.target"), new_target);
+        if has_spread(args) {
+            self.args_array(args)?;
+            let operands = [result, constructor, new_target];
+            self.builder.emit_at(source, Op::SuperCallSpread, &operands);
+        } else {
+            self.args(args)?;
+            let operands = [result, constructor, new_target, args.len() as u32];
+            self.builder.emit_at(source, Op::SuperCall, &operands);
+        }
+        self.builder.release(mark);
+
+        let place = self.super_place(source, 2, "this");
+        let this = self.read_unchecked(place);
+        self.builder
+            .emit_at(source, Op::CheckSuperNotCalled, &[this]);
+        self.store(place, result);
+        let ignored = self.builder.alloc();
+        self.builder
+            .emit_at(source, Op::InitializeInstance, &[ignored, result, callee]);
+        self.copy(dst, result);
+        Ok(())
+    }
+
+    /// Evaluates `super.name` or `super[key]`, where `super` is at `source`.
+    #[inline(never)]
+    fn super_reference(
+        &mut self,
+        source: u32,
+        key: &MemberKey<'a>,
+        twice: bool,
+    ) -> Result<Reference<'a>> {
+        let base = self.builder.alloc();
+        let this = self.builder.alloc();
+        self.read(self.super_place(source, 1, "this"), this);
+        let key_reg = self.builder.alloc();
+        let source_of_key = match key {
+            MemberKey::Name(name) => {
+                let constant = self.builder.name(name.name);
+                self.builder.emit(Op::LoadConst, &[key_reg, constant]);
+                name.span.start
+            }
+            MemberKey::Computed(expr) => {
+                self.expr(expr, key_reg)?;
+                expr.span.start
+            }
+            MemberKey::Private(_) => unreachable!("the parser rejects this"),
+        };
+        let mark = self.builder.mark();
+        let home = self.read_any(self.super_place(source, 0, "super"));
+        self.builder.emit(Op::LoadSuperBase, &[base, home]);
+        self.builder.release(mark);
+        if twice && matches!(key, MemberKey::Computed(_)) {
+            let operands = [key_reg, key_reg];
+            self.builder
+                .emit_at(source_of_key, Op::ToPropertyKey, &operands);
+        }
+        Ok(Reference::Super {
+            base,
+            key: key_reg,
+            source: source_of_key,
+        })
+    }
+
     /// Compiles a loop. `body` binds the start label and compiles everything up
     /// to the jump back.
     fn loop_(
@@ -1442,6 +1891,21 @@ impl<'a, 't> Compiler<'a, 't> {
                 };
                 self.copy(dst, value);
             }
+            ExprKind::Member(Member { object, key, .. }) if object.kind == ExprKind::Super => {
+                let reference = self.super_reference(object.span.start, &key, false)?;
+                self.read_member(reference, dst);
+            }
+            ExprKind::Super => unreachable!("only members have this"),
+            ExprKind::SuperCall(args) => self.super_call(args, expr.span.start, dst)?,
+            ExprKind::NewTarget => {
+                let (name, span) = ("new.target", expr.span);
+                self.read(self.place(Ident { name, span }), dst);
+            }
+            ExprKind::PrivateName(name) => {
+                let span = expr.span;
+                self.read(self.place(Ident { name, span }), dst);
+            }
+            ExprKind::Class(class) => self.class(class, ClassName::Known(name), dst)?,
             ExprKind::Binary { .. }
             | ExprKind::Logical { .. }
             | ExprKind::Call { .. }
@@ -1645,6 +2109,7 @@ impl<'a, 't> Compiler<'a, 't> {
                 (key, name.span.start)
             }
             MemberKey::Computed(expr) => (self.any(expr)?, expr.span.start),
+            MemberKey::Private(_) => unreachable!("the parser rejects this"),
         };
         self.builder
             .emit_at(source, Op::DeleteProperty, &[dst, object, key]);
@@ -1665,7 +2130,13 @@ impl<'a, 't> Compiler<'a, 't> {
                         (object, key)
                     }
                     Reference::Keyed { object, key, .. } => (object, key),
-                    Reference::Variable(_) => unreachable!("the target is a member"),
+                    Reference::Super { source, .. } => {
+                        self.builder.emit_at(source, Op::ThrowDeleteSuper, &[]);
+                        return Ok(());
+                    }
+                    Reference::Variable(_) | Reference::Private { .. } => {
+                        unreachable!("the parser rejects this")
+                    }
                 };
                 let operands = [dst, object, key];
                 self.builder
@@ -1849,11 +2320,15 @@ impl<'a, 't> Compiler<'a, 't> {
             Target::Ident(name) => return Ok(Reference::Variable(self.place(name))),
             Target::Member(member) => member,
         };
+        if object.kind == ExprKind::Super {
+            return self.super_reference(object.span.start, &key, twice);
+        }
         let mark = self.builder.mark();
         let object = self.any(object)?;
         let object = self.protect(object, mark, &[key_operand(&key), later]);
         Ok(match key {
-            MemberKey::Name(name) => Reference::Named { object, name },
+            MemberKey::Name(&name) => Reference::Named { object, name },
+            MemberKey::Private(&name) => self.private_reference(object, name),
             MemberKey::Computed(expr) => {
                 let source = expr.span.start;
                 let mark = self.builder.mark();
@@ -1874,6 +2349,14 @@ impl<'a, 't> Compiler<'a, 't> {
                 }
             }
         })
+    }
+
+    fn private_reference(&mut self, object: Reg, name: Ident<'a>) -> Reference<'a> {
+        Reference::Private {
+            object,
+            name: self.read_any(self.place(name)),
+            source: name.span.start,
+        }
     }
 
     /// Returns a register with the current value.
@@ -1899,6 +2382,14 @@ impl<'a, 't> Compiler<'a, 't> {
                 let operands = [dst, object, key];
                 self.builder.emit_at(source, Op::GetKeyed, &operands);
             }
+            Reference::Private { object, name, .. } => {
+                let operands = [dst, object, name];
+                self.builder.emit_at(source, Op::GetPrivate, &operands);
+            }
+            Reference::Super { base, key, .. } => {
+                let operands = [dst, base, key];
+                self.builder.emit_at(source, Op::GetSuper, &operands);
+            }
         }
     }
 
@@ -1915,6 +2406,14 @@ impl<'a, 't> Compiler<'a, 't> {
                 let operands = [object, key, value];
                 self.builder.emit_at(source, Op::SetKeyed, &operands);
             }
+            Reference::Private { object, name, .. } => {
+                let operands = [object, name, value];
+                self.builder.emit_at(source, Op::SetPrivate, &operands);
+            }
+            Reference::Super { base, key, .. } => {
+                let operands = [base, key, value];
+                self.builder.emit_at(source, Op::SetSuper, &operands);
+            }
         }
     }
 
@@ -1925,11 +2424,7 @@ impl<'a, 't> Compiler<'a, 't> {
         let mark = self.builder.mark();
         let source = property.value.span.start;
         // The name to give to an anonymous function, if known already.
-        let name = match property.key {
-            PropertyKey::Name(name) => Some(name.to_owned()),
-            PropertyKey::String(units) => Some(String::from_utf16_lossy(units)),
-            PropertyKey::Number(_) | PropertyKey::Computed(_) => None,
-        };
+        let name = known_name(&property.key);
         let (op, prefix, prefix_id) = match property.kind {
             PropertyKind::Spread => {
                 let value = self.any(&property.value)?;
@@ -1973,11 +2468,14 @@ impl<'a, 't> Compiler<'a, 't> {
 
         let value = if is_anonymous_function(&property.value) {
             let value = self.builder.alloc();
-            let known = name.map(|name| format!("{prefix}{name}"));
-            self.named_expr(&property.value, known.as_deref().unwrap_or(""), value)?;
-            if known.is_none() {
-                self.builder
-                    .emit(Op::NameFunction, &[value, key, prefix_id]);
+            match name.map(|name| format!("{prefix}{name}")) {
+                Some(name) => self.named_expr(&property.value, &name, value)?,
+                None => self.expr_named_by(&property.value, key, prefix_id, value)?,
+            }
+            if let ExprKind::Function(function) = property.value.kind
+                && function.kind == FunctionKind::Method
+            {
+                self.set_home(function.span, value, object);
             }
             value
         } else {
@@ -2005,7 +2503,7 @@ impl<'a, 't> Compiler<'a, 't> {
             return Ok(reg);
         }
         let value = match value.without_parens().kind {
-            ExprKind::Function(_) => {
+            ExprKind::Function(_) | ExprKind::Class(_) => {
                 let temp = self.builder.alloc();
                 self.named_expr(value, name, temp)?;
                 temp
@@ -2088,6 +2586,17 @@ impl<'a, 't> Compiler<'a, 't> {
             self.chained_method_call(member, args, *optional, span.start, result)?;
             self.builder.release(mark);
             result
+        } else if let Some(Link {
+            kind: LinkKind::Call(args, optional),
+            ..
+        }) = links.first()
+            && let ExprKind::Member(Member { object, key, .. }) = &innermost.kind
+        {
+            // Only a member of `super` is not a link itself.
+            rest.next();
+            let result = if rest.peek().is_none() { dst } else { temp };
+            self.super_method_call(object.span.start, key, args, *optional, result)?;
+            result
         } else {
             let left = self.any(&innermost)?;
             self.protect(left, mark, &[links[0].operands()])
@@ -2154,6 +2663,34 @@ impl<'a, 't> Compiler<'a, 't> {
             left = result;
         }
         self.builder.release(mark);
+        Ok(())
+    }
+
+    /// Compiles `super[key](args)`, where `super` is at `source`.
+    #[inline(never)]
+    fn super_method_call(
+        &mut self,
+        source: u32,
+        key: &MemberKey<'a>,
+        args: &'a [Expr<'a>],
+        optional: bool,
+        dst: Reg,
+    ) -> Result<()> {
+        let outer = self.builder.mark();
+        let callee = self.builder.alloc();
+        let this = self.builder.alloc();
+        let mark = self.builder.mark();
+        let reference = self.super_reference(source, key, false)?;
+        self.read_member(reference, callee);
+        if let Reference::Super { base, .. } = reference {
+            self.copy(this, base + 1);
+        }
+        self.builder.release(mark);
+        if optional {
+            self.exit_chain(callee);
+        }
+        self.call_with_this(dst, callee, this, args, reference.source())?;
+        self.builder.release(outer);
         Ok(())
     }
 
@@ -2239,7 +2776,8 @@ impl<'a, 't> Compiler<'a, 't> {
     /// Evaluates the key of a member that is used only once.
     fn member(&mut self, object: Reg, key: &MemberKey<'a>) -> Result<Reference<'a>> {
         Ok(match *key {
-            MemberKey::Name(name) => Reference::Named { object, name },
+            MemberKey::Name(&name) => Reference::Named { object, name },
+            MemberKey::Private(&name) => self.private_reference(object, name),
             MemberKey::Computed(expr) => Reference::Keyed {
                 object,
                 key: self.any(expr)?,
@@ -2280,7 +2818,11 @@ impl<'a, 't> Compiler<'a, 't> {
                 | ExprKind::String(_)
                 | ExprKind::Ident(_)
                 | ExprKind::This
+                | ExprKind::Super
+                | ExprKind::NewTarget
+                | ExprKind::PrivateName(_)
                 | ExprKind::Function(_) => return false,
+                ExprKind::SuperCall(args) => return any(args),
                 ExprKind::Update { target: t, .. } => return target(t),
                 ExprKind::Sequence(exprs) => return any(exprs),
                 ExprKind::Object(properties) => {
@@ -2305,7 +2847,7 @@ impl<'a, 't> Compiler<'a, 't> {
                     value
                 }
                 // Not worth a closer look.
-                ExprKind::AssignPattern { .. } => return true,
+                ExprKind::AssignPattern { .. } | ExprKind::Class(_) => return true,
                 ExprKind::Paren(inner)
                 | ExprKind::OptionalChain(inner)
                 | ExprKind::Spread(inner) => inner,
@@ -2410,8 +2952,34 @@ impl JumpTarget<'_> {
 #[derive(Clone, Copy)]
 enum Reference<'a> {
     Variable(Place<'a>),
-    Named { object: Reg, name: Ident<'a> },
-    Keyed { object: Reg, key: Reg, source: u32 },
+    Named {
+        object: Reg,
+        name: Ident<'a>,
+    },
+    Keyed {
+        object: Reg,
+        key: Reg,
+        source: u32,
+    },
+    Private {
+        object: Reg,
+        name: Reg,
+        source: u32,
+    },
+    /// `this` is in the register after `base`.
+    Super {
+        base: Reg,
+        key: Reg,
+        source: u32,
+    },
+}
+
+/// The name for a class that does not have one of its own.
+#[derive(Clone, Copy)]
+enum ClassName<'n> {
+    Known(&'n str),
+    /// The register with the key to name it after.
+    Key(Reg),
 }
 
 impl Reference<'_> {
@@ -2420,7 +2988,9 @@ impl Reference<'_> {
         match self {
             Self::Variable(place) => place.name.span.start,
             Self::Named { name, .. } => name.span.start,
-            Self::Keyed { source, .. } => *source,
+            Self::Keyed { source, .. }
+            | Self::Private { source, .. }
+            | Self::Super { source, .. } => *source,
         }
     }
 
@@ -2470,7 +3040,7 @@ impl<'a> Link<'a> {
                 object,
                 key,
                 optional,
-            }) => (LinkKind::Member(key, optional), object),
+            }) if object.kind != ExprKind::Super => (LinkKind::Member(key, optional), object),
             _ => return None,
         };
         let span = expr.span;
@@ -2530,25 +3100,100 @@ fn target_start(target: &Target<'_>) -> Option<u32> {
 /// Returns the expression that has to be evaluated for `key`, if any.
 fn key_operand<'k, 'a>(key: &'k MemberKey<'a>) -> &'k [Expr<'a>] {
     match key {
-        MemberKey::Name(_) => &[],
+        MemberKey::Name(_) | MemberKey::Private(_) => &[],
         MemberKey::Computed(expr) => std::slice::from_ref(expr),
     }
 }
 
 /// <https://tc39.es/ecma262/#sec-isanonymousfunctiondefinition>
 fn is_anonymous_function(expr: &Expr<'_>) -> bool {
-    matches!(expr.without_parens().kind, ExprKind::Function(function) if function.name.is_none())
+    match expr.without_parens().kind {
+        ExprKind::Function(function) => function.name.is_none(),
+        ExprKind::Class(class) => class.name.is_none(),
+        _ => false,
+    }
 }
 
+/// Returns the name for a function with this key, unless it is only known at run
+/// time.
+fn known_name(key: &PropertyKey<'_>) -> Option<String> {
+    match key {
+        PropertyKey::Name(name) => Some((*name).to_owned()),
+        PropertyKey::String(units) => Some(String::from_utf16_lossy(units)),
+        PropertyKey::Number(_) | PropertyKey::Computed(_) => None,
+    }
+}
+
+/// Returns what goes before the name of the function, and the operand that stands for
+/// the kind.
+fn method_prefix(kind: MethodKind) -> (&'static str, u32) {
+    match kind {
+        MethodKind::Method => ("", 0),
+        MethodKind::Getter => ("get ", 1),
+        MethodKind::Setter => ("set ", 2),
+    }
+}
+
+/// Compiles the constructor of a class that does not define one.
+/// <https://tc39.es/ecma262/#sec-runtime-semantics-classdefinitionevaluation>
+fn default_constructor<'a>(
+    class: &Class<'a>,
+    name: &str,
+    scopes: &ScopeTree<'a>,
+    slots: &HashMap<BindingId, u32>,
+) -> Result<CodeBlock> {
+    // It uses no variables, so the scope does not matter.
+    let mut c = Compiler::new(scopes, slots, ScopeTree::SCRIPT, true);
+    let source = class.span.start;
+    c.builder.emit_at(source, Op::CheckConstructs, &[]);
+    let is_derived = class.heritage.is_some();
+    if is_derived {
+        let [callee, constructor, result, new_target, args] = [(); 5].map(|()| c.builder.alloc());
+        c.builder.emit(Op::LoadCallee, &[callee]);
+        c.builder
+            .emit(Op::GetSuperConstructor, &[constructor, callee]);
+        c.builder.emit(Op::LoadNewTarget, &[new_target]);
+        c.builder.emit(Op::CreateRest, &[args, 0]);
+        let operands = [result, constructor, new_target];
+        c.builder.emit_at(source, Op::SuperCallSpread, &operands);
+        let operands = [args, result, callee];
+        c.builder.emit_at(source, Op::InitializeInstance, &operands);
+        c.builder.emit(Op::Return, &[result]);
+    } else {
+        if class.has_instance_elements() {
+            c.initialize_instance(source);
+        }
+        c.builder.emit(Op::ReturnUndefined, &[]);
+    }
+    let kind = if is_derived {
+        FunctionKind::DerivedConstructor
+    } else {
+        FunctionKind::Constructor
+    };
+    let name = class.name.map_or(name, |name| name.name).to_owned();
+    let code = c.finish(CodeKind::Function(kind), name, 0, class.span)?;
+    Ok(CodeBlock {
+        uses_arguments: is_derived,
+        ..code
+    })
+}
+
+/// Compiles a function. `class` is set for its constructor.
 fn compile_function<'a>(
     function: &Function<'a>,
     name: &str,
+    class: Option<&Class<'a>>,
     scopes: &ScopeTree<'a>,
     slots: &HashMap<BindingId, u32>,
 ) -> Result<CodeBlock> {
     let scope = scopes.scope_at(function.span);
     let scope = scope.expect("every function has a scope");
     let mut c = Compiler::new(scopes, slots, scope, function.strict);
+    c.is_derived = function.kind == FunctionKind::DerivedConstructor;
+    let span = class.map_or(function.span, |class| class.span);
+    if class.is_some() {
+        c.builder.emit_at(span.start, Op::CheckConstructs, &[]);
+    }
 
     // Arguments arrive in the first registers. A parameter that is just a name
     // keeps its register. Of several with one name, the last one counts.
@@ -2569,6 +3214,9 @@ fn compile_function<'a>(
             c.enter_binding(*id);
         }
     }
+    if !c.is_derived && class.is_some_and(Class::has_instance_elements) {
+        c.initialize_instance(span.start);
+    }
     if !params.is_simple() {
         c.bind_params(params, &args)?;
     }
@@ -2579,7 +3227,7 @@ fn compile_function<'a>(
         FunctionBody::Block(body) => {
             c.hoist_functions(*body)?;
             c.stmts(body)?;
-            c.builder.emit(Op::ReturnUndefined, &[]);
+            c.return_(None);
         }
         FunctionBody::Expr(expr) => {
             let value = c.any(expr)?;
@@ -2588,7 +3236,7 @@ fn compile_function<'a>(
     }
     let name = function.name.map_or(name, |name| name.name).to_owned();
     let kind = CodeKind::Function(function.kind);
-    let code = c.finish(kind, name, args.len() as u32, function.span)?;
+    let code = c.finish(kind, name, args.len() as u32, span)?;
     let scope = scopes.scope(scope);
     let mut bindings = scope.bindings.iter();
     let uses_arguments = params.rest.is_some()
@@ -2632,6 +3280,18 @@ impl<'a> Compiler<'a, '_> {
             self.builder.release(mark);
         }
         Ok(())
+    }
+
+    /// Creates the fields and private methods of `this`, for the constructor of a class
+    /// without a parent.
+    fn initialize_instance(&mut self, source: u32) {
+        let mark = self.builder.mark();
+        let (this, callee) = (self.builder.alloc(), self.builder.alloc());
+        self.builder.emit(Op::LoadThis, &[this]);
+        self.builder.emit(Op::LoadCallee, &[callee]);
+        self.builder
+            .emit_at(source, Op::InitializeInstance, &[this, this, callee]);
+        self.builder.release(mark);
     }
 
     /// Opens the separate scope for the body of a function. A `var` with the name
@@ -2690,7 +3350,11 @@ impl<'a> Compiler<'a, '_> {
                 }
             }
             BindingKind::FunctionName => self.builder.emit(Op::LoadCallee, &[reg]),
+            BindingKind::This if self.is_derived => self.builder.emit(Op::LoadEmpty, &[reg]),
             BindingKind::This => self.builder.emit(Op::LoadThis, &[reg]),
+            BindingKind::HomeObject => self.builder.emit(Op::LoadHomeObject, &[reg]),
+            BindingKind::NewTarget => self.builder.emit(Op::LoadNewTarget, &[reg]),
+            BindingKind::Callee => self.builder.emit(Op::LoadCallee, &[reg]),
             BindingKind::Arguments => {
                 let env = env.unwrap_or(reg);
                 self.builder.emit(Op::CreateArguments, &[reg, env]);
@@ -2699,7 +3363,8 @@ impl<'a> Compiler<'a, '_> {
             BindingKind::CatchParam
             | BindingKind::Function
             | BindingKind::Let
-            | BindingKind::Const => {
+            | BindingKind::Const
+            | BindingKind::ClassInternal => {
                 self.builder.release(mark);
                 return;
             }

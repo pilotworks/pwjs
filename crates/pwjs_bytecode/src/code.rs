@@ -16,6 +16,9 @@ pub struct CodeBlock {
     /// The `name` of the function. Empty for scripts and anonymous functions.
     pub name: String,
     pub strict: bool,
+    /// The parts of sloppy code that are strict: from the first offset up to, but not
+    /// including, the second one. Classes are always strict.
+    pub strict_parts: Vec<(u32, u32)>,
     /// The source range of the function, which `toString` returns.
     pub source: Range<u32>,
     pub params: u32,
@@ -193,8 +196,10 @@ impl CodeBlock {
             let count = instruction.words[0];
             let (first, count) = match instruction.op {
                 Op::Call | Op::New | Op::CopyRest => (c, count),
-                Op::CallMethod => (c, count.saturating_add(1)),
-                Op::CallSpread => (c, 2),
+                Op::CallMethod | Op::SuperCall => (c, count.saturating_add(1)),
+                Op::CallSpread | Op::SuperCallSpread => (c, 2),
+                Op::NewClass | Op::SetSuper => (a, 2),
+                Op::GetSuper => (b, 2),
                 Op::GetIterator | Op::IteratorClose | Op::IteratorAbandon => (a, 3),
                 Op::IteratorNext | Op::IteratorStep | Op::IteratorRest => (b, 3),
                 _ => (0, 0),
@@ -237,6 +242,8 @@ impl CodeBlock {
                     FunctionKind::Normal => "function",
                     FunctionKind::Arrow => "arrow",
                     FunctionKind::Method => "method",
+                    FunctionKind::Constructor => "constructor",
+                    FunctionKind::DerivedConstructor => "derived constructor",
                 })?;
                 write!(f, " #{path}")?;
                 if !self.name.is_empty() {

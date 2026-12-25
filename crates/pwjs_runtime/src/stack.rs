@@ -7,6 +7,7 @@
 //! extra arguments, only for code that uses `arguments`
 //! register 0..n    <- the frame points here
 //! argument count (low half), flags (high half)
+//! new.target, `undefined` unless this is a call by `new`
 //! this
 //! callee
 //! code
@@ -25,21 +26,20 @@ use crate::value::Value;
 
 /// Room for about 45,000 calls of a small function.
 const STACK_WORDS: usize = 1 << 19;
-const HEADER_WORDS: usize = 7;
+const HEADER_WORDS: usize = 8;
 
 const ARGUMENT_COUNT: usize = 1;
-const THIS: usize = 2;
-const CALLEE: usize = 3;
-const CODE: usize = 4;
-const RETURN: usize = 5;
-const CALLER: usize = 6;
-const SAVED_PC: usize = 7;
+const NEW_TARGET: usize = 2;
+const THIS: usize = 3;
+const CALLEE: usize = 4;
+const CODE: usize = 5;
+const RETURN: usize = 6;
+const CALLER: usize = 7;
+const SAVED_PC: usize = 8;
 
-/// Set in a frame that `new` created.
-const CONSTRUCTS: u64 = 1 << 32;
 /// Set in a frame that native code created. Returning from it leaves the
 /// interpreter loop.
-const FROM_NATIVE: u64 = 1 << 33;
+const FROM_NATIVE: u64 = 1 << 32;
 
 pub(crate) struct Stack {
     /// Keeps the element type, so that it cannot differ from what was allocated.
@@ -57,9 +57,9 @@ pub(crate) struct Call<'a> {
     pub code: Gc<Code>,
     pub this: Value,
     pub args: &'a [Value],
-    /// Whether this is a call by `new`, which returns `this` unless the function
-    /// returns another object.
-    pub constructs: bool,
+    /// What `new` was called with, or `undefined` for other calls. If it is there, the
+    /// result is `this` unless the function returns another object.
+    pub new_target: Value,
 }
 
 /// Where a frame continues in its caller.
@@ -119,11 +119,9 @@ impl Stack {
         // SAFETY: the header and all registers are in bounds. `args` may be on
         // the stack too, but in an earlier frame, so nothing overlaps.
         unsafe {
-            let mut flags = if call.constructs { CONSTRUCTS } else { 0 };
-            if return_to.is_none() {
-                flags |= FROM_NATIVE;
-            }
+            let flags = if return_to.is_none() { FROM_NATIVE } else { 0 };
             frame.set_header(ARGUMENT_COUNT, args.len() as u64 | flags);
+            frame.set_value(NEW_TARGET, call.new_target);
             frame.set_value(THIS, call.this);
             frame.set_value(CALLEE, Value::from_cell(call.function));
             frame.set_value(CODE, Value::from_cell(code));
@@ -239,10 +237,19 @@ impl Frame {
     /// # Safety
     ///
     /// The frame must be on the stack.
+    pub unsafe fn new_target(self) -> Value {
+        // SAFETY: `push` stored the value there.
+        unsafe { self.value(NEW_TARGET) }
+    }
+
+    /// Whether this is a call by `new`.
+    ///
+    /// # Safety
+    ///
+    /// The frame must be on the stack.
     pub unsafe fn constructs(self) -> bool {
-        // SAFETY: `push` filled in the header.
-        let word = unsafe { self.0.sub(ARGUMENT_COUNT).read() };
-        word & CONSTRUCTS != 0
+        // SAFETY: as the caller promises.
+        unsafe { !self.new_target().is_undefined() }
     }
 
     /// # Safety

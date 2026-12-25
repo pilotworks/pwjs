@@ -68,6 +68,9 @@ pub struct Vm {
     /// The frame of the innermost JS function that is running.
     pub(crate) top_frame: Option<Frame>,
     pub(crate) random_state: u64,
+    /// What `new.target` is for the native constructor that is about to run, if that
+    /// is not the constructor itself. See [`Self::instance_prototype`].
+    pub(crate) native_new_target: Option<Gc<Object>>,
     /// Set while a [`Throw`] is on its way.
     pub(crate) pending: Option<Pending>,
 }
@@ -133,6 +136,7 @@ impl Vm {
             let symbol = Symbol {
                 description,
                 is_registered,
+                is_private: false,
             };
             alloc(&mut heap, symbol)
         });
@@ -207,6 +211,7 @@ impl Vm {
             string_iterator_prototype,
             error_prototypes,
             top_frame: None,
+            native_new_target: None,
             pending: None,
             // The standard library seeds its hash maps with random numbers.
             random_state: RandomState::new().hash_one(0) | 1,
@@ -301,15 +306,12 @@ impl Vm {
 
     fn run_verified(&mut self, code: CodeBlock, source: Source) -> Result<Value, Throw> {
         self.declare_globals(&code)?;
-        let function = Function {
-            // Constants and nested functions are in vectors until this is done.
-            code: self.without_gc(|vm| vm.load(code, &Rc::new(source))),
-            env: None,
-            name: Default::default(),
-        };
+        // Constants and nested functions are in vectors until this is done.
+        let code = self.without_gc(|vm| vm.load(code, &Rc::new(source)));
+        let function = Function::new(code, None);
         let structure = self.null_structure;
         let function = self.alloc(Object::new(structure, ObjectKind::Function(function)));
-        self.execute(function, Value::UNDEFINED, &[], false)
+        self.execute(function, Value::UNDEFINED, &[], Value::UNDEFINED)
     }
 
     /// <https://tc39.es/ecma262/#sec-globaldeclarationinstantiation>

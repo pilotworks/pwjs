@@ -71,6 +71,14 @@ A **Structure** records the shape of an object: property key → offset and attr
 
 **Strings** are Latin-1, UTF-16, ropes (deferred concatenation) or slices. Property keys are interned, so comparing them is a pointer comparison. A JS string is a UTF-16 sequence that may contain lone surrogates, so Rust's `str` is not used as the internal representation.
 
+### Private members
+
+A private name such as `#x` is a symbol that scripts never see. Each evaluation of a class creates its names and keeps them in hidden variables of the class scope. A private member is then a property with such a key, so it uses structures, and later inline caches, like any other property.
+
+- Everything that lists the keys of an object leaves these out. Freezing an object therefore does not affect them.
+- Private methods become read-only properties of each instance. That costs a slot for each method and instance, in return for having only one mechanism.
+
+
 ## Bytecode
 
 A register machine whose instructions are sequences of 32-bit words:
@@ -102,7 +110,10 @@ What the compiler and the interpreter agree on:
 - A function whose parameters contain expressions has a second scope for its body, so that closures in the parameters do not see the variables of the body. The same goes for `catch`.
 - An iterator takes three registers: the object, its `next` method, and whether it is done. Closing one that is done does nothing. It counts as done while `next` runs, so an exception from there does not close it.
 - `return`, `break` and `continue` close the iterators of the loops they leave on the spot. The exception table leaves out that code, so that an exception from it does not reach handlers that were already left.
-- Uses of an uninitialized `let` or `const` within one function are decided at compile time. Only closures and `switch` need checks at run time.
+- Uses of an uninitialized `let` or `const` within one function are decided at compile time. Only closures, `switch` and `this` in the constructor of a derived class need checks at run time.
+- `super`, `new.target` and the running function are hidden variables of the enclosing function, like `this`. That is how arrow functions get at them.
+- The fields and static blocks of a class are compiled into two functions, one for each new instance and one for the class itself.
+- Classes are strict code even inside a sloppy function. The bytecode lists those parts, which only matters once an assignment or deletion fails.
 
 ## VM stack and call frames
 
@@ -113,6 +124,7 @@ The VM stack is a contiguous region, separate from the native stack:
 │ registers 0..n     │
 ├────────────────────┤
 │ arg count, flags   │
+│ new.target         │
 │ this               │
 │ callee             │
 │ CodeBlock          │
@@ -122,7 +134,7 @@ The VM stack is a contiguous region, separate from the native stack:
 └────────────────────┘
 ```
 
-- A JS-to-JS call, including one by `new`, only pushes a new frame. It does not recurse in Rust. A flag in the frame tells `new` calls apart, which return `this` unless the function returns another object.
+- A JS-to-JS call, including one by `new` or `super()`, only pushes a new frame, and so does running the fields of a class. It does not recurse in Rust. `new.target` tells calls by `new` apart, which return `this` unless the function returns another object. In a derived class, `this` starts out empty and `super()` fills it in.
 - A builtin that calls back into JS (the callback of `Array.prototype.map`) does re-enter the interpreter and uses native stack, and so do getters, setters, conversions such as `valueOf`, and the methods of iterators written in JS. For arrays with the original `next` method, the interpreter gets the values directly. Both limits need checking. Overflow becomes a `RangeError`.
 - On `yield`, a generator copies the registers of its own frame to the heap, and `next()` copies them back. `async/await` uses the same mechanism plus the microtask queue.
 

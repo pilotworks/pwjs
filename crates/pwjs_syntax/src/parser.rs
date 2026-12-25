@@ -58,6 +58,17 @@ pub enum ParseErrorKind {
     BreakOutsideLoopOrSwitch,
     ContinueOutsideLoop,
     FunctionInStatementPosition,
+    ClassInStatementPosition,
+    SuperNotAllowed,
+    NewTargetOutsideFunction,
+    ArgumentsInInitializer,
+    AwaitInStaticBlock,
+    DuplicateConstructor,
+    InvalidConstructor,
+    InvalidMemberName,
+    DeletePrivateMember,
+    /// Reported by scope analysis.
+    UndeclaredPrivateName,
     /// Reported by scope analysis.
     Redeclaration,
 }
@@ -115,6 +126,20 @@ impl fmt::Display for ParseError {
             BreakOutsideLoopOrSwitch => "`break` outside a loop or switch",
             ContinueOutsideLoop => "`continue` outside a loop",
             FunctionInStatementPosition => "function declaration not allowed here",
+            ClassInStatementPosition => "class declaration not allowed here",
+            SuperNotAllowed => "`super` is not allowed here",
+            NewTargetOutsideFunction => "`new.target` outside a function",
+            ArgumentsInInitializer => {
+                "`arguments` is not allowed in a field or static block of a class"
+            }
+            AwaitInStaticBlock => "`await` is not allowed in a static block",
+            DuplicateConstructor => "a class can only have one constructor",
+            InvalidConstructor => {
+                "the constructor of a class cannot be a field, getter, setter or generator"
+            }
+            InvalidMemberName => "a class member cannot have this name",
+            DeletePrivateMember => "cannot delete a private member",
+            UndeclaredPrivateName => "private name is not declared in a class around this",
             Redeclaration => "name is already declared",
         })
     }
@@ -188,6 +213,30 @@ struct Context<'a> {
     complex_params: bool,
     /// Set in the head of a `for`, where `in` is not an operator.
     no_in: bool,
+    rules: Rules,
+}
+
+/// What depends on the innermost function that is not an arrow function.
+#[derive(Default, Clone, Copy)]
+struct Rules {
+    new_target: bool,
+    super_property: bool,
+    super_call: bool,
+    /// Set in the fields and static blocks of a class.
+    no_arguments: bool,
+    /// Set in static blocks, but not in the functions there.
+    no_await: bool,
+}
+
+impl Rules {
+    fn of_function(kind: FunctionKind) -> Self {
+        Self {
+            new_target: true,
+            super_property: kind != FunctionKind::Normal,
+            super_call: kind == FunctionKind::DerivedConstructor,
+            ..Self::default()
+        }
+    }
 }
 
 struct Label<'a> {
@@ -324,7 +373,18 @@ impl<'a> Parser<'a> {
         if self.context.strict {
             check_not_strict_reserved(ident)?;
         }
+        if self.context.rules.no_await && ident.name == "await" {
+            return Err(error_at(ident.span, ParseErrorKind::AwaitInStaticBlock));
+        }
         Ok(ident)
+    }
+
+    /// Checks a name that refers to a variable.
+    fn check_reference(&self, ident: Ident<'a>) -> Result<()> {
+        if self.context.rules.no_arguments && ident.name == "arguments" {
+            return Err(error_at(ident.span, ParseErrorKind::ArgumentsInInitializer));
+        }
+        Ok(())
     }
 
     /// Reads the name of a new variable, parameter or function.
@@ -637,7 +697,7 @@ impl<'a> Parser<'a> {
                 self.advance()?;
                 self.parse_lexical_declaration(VarKind::Let)?
             }
-            T::Class => return Err(self.unsupported("classes")),
+            T::Class => StmtKind::Class(self.nested(|p| p.parse_class(true))?),
             _ => return self.parse_statement(),
         };
         Ok(Stmt {
@@ -776,6 +836,7 @@ impl<'a> Parser<'a> {
             }
             // Callers that allow a declaration have handled it already.
             T::Function => Err(self.error(ParseErrorKind::FunctionInStatementPosition)),
+            T::Class => Err(self.error(ParseErrorKind::ClassInStatementPosition)),
             T::Throw => {
                 self.advance()?;
                 // No semicolon is inserted here, as `throw` needs a value.
@@ -840,6 +901,15 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expression_or_labeled_statement(&mut self) -> Result<StmtKind<'a>> {
+        // Elsewhere, the label is read as an expression first. That would reject
+        // `arguments`, which is a valid label.
+        if self.context.rules.no_arguments
+            && self.at(T::Identifier)
+            && self.peek()?.kind == T::Colon
+        {
+            let label = self.parse_identifier()?;
+            return self.parse_labeled(label);
+        }
         let expr = self.parse_expression()?;
         if let ExprKind::Ident(name) = expr.kind
             && self.at(T::Colon)
@@ -1113,11 +1183,15 @@ impl<'a> Parser<'a> {
         if self.at(T::Star) {
             return Err(self.unsupported("generators"));
         }
+        let rules = self.context.rules;
+        // The name of an expression belongs to the function itself.
+        self.context.rules.no_await &= is_declaration;
         let name = if is_declaration || self.at(T::Identifier) {
             Some(self.parse_binding()?)
         } else {
             None
         };
+        self.context.rules = rules;
 
         self.parse_function_rest(start, FunctionKind::Normal, name)
     }
@@ -1129,6 +1203,8 @@ impl<'a> Parser<'a> {
         kind: FunctionKind,
         name: Option<Ident<'a>>,
     ) -> Result<&'a Function<'a>> {
+        // These hold for the parameters too.
+        let rules = std::mem::replace(&mut self.context.rules, Rules::of_function(kind));
         self.expect(T::LParen, "`(`")?;
         let mut items = Vec::new();
         let mut rest = None;
@@ -1150,6 +1226,7 @@ impl<'a> Parser<'a> {
         let params = Params { items, rest };
 
         let (body, strict) = self.parse_function_block(&params)?;
+        self.context.rules = rules;
         if strict && let Some(name) = name {
             // The body may have turned strict mode on after this was read.
             check_strict_binding(name)?;
@@ -1182,12 +1259,231 @@ impl<'a> Parser<'a> {
         let context = Context {
             strict: self.context.strict,
             in_function: true,
+            rules: Rules {
+                no_await: false,
+                ..self.context.rules
+            },
             ..Context::default()
         };
         let outer = std::mem::replace(&mut self.context, context);
         let result = parse(self);
         self.context = outer;
         result
+    }
+
+    // Classes
+
+    /// Parses a class. All of it is strict code.
+    fn parse_class(&mut self, is_declaration: bool) -> Result<&'a Class<'a>> {
+        let start = self.advance()?.span.start;
+        let strict = std::mem::replace(&mut self.context.strict, true);
+        let name = if is_declaration || self.at(T::Identifier) {
+            Some(self.parse_binding()?)
+        } else {
+            None
+        };
+        let heritage = if self.eat(T::Extends)? {
+            let outer = self.pattern_only.take();
+            let heritage = self.with_in(Self::parse_call)?;
+            self.reject_pattern_only()?;
+            self.pattern_only = outer;
+            Some(heritage)
+        } else {
+            None
+        };
+
+        let body_start = self.current.span.start;
+        self.expect(T::LBrace, "`{`")?;
+        let mut members: Vec<ClassMember<'a>> = Vec::new();
+        while !self.at(T::RBrace) {
+            if self.eat(T::Semicolon)? {
+                continue;
+            }
+            let member_start = self.current.span;
+            // Counts as another level, as compiling a class needs a lot of stack.
+            let is_derived = heritage.is_some();
+            let member = self.with_in(|p| p.nested(|p| p.parse_class_member(is_derived)))?;
+            let is_constructor =
+                |member: &ClassMember<'_>| matches!(member.kind, ClassMemberKind::Constructor(_));
+            if is_constructor(&member) && members.iter().any(is_constructor) {
+                return Err(error_at(member_start, ParseErrorKind::DuplicateConstructor));
+            }
+            members.push(member);
+        }
+        // What follows the class is not part of its strict code.
+        self.context.strict = strict;
+        self.advance()?;
+        Ok(self.arena.alloc(Class {
+            name,
+            heritage,
+            members: self.arena.alloc_slice(&members),
+            body_span: self.span_from(body_start),
+            span: self.span_from(start),
+        }))
+    }
+
+    fn parse_class_member(&mut self, is_derived: bool) -> Result<ClassMember<'a>> {
+        let start = self.current.span.start;
+        let is_static = self.at_modifier("static")?;
+        if is_static {
+            self.advance()?;
+        }
+        let kind = if is_static && self.at(T::LBrace) {
+            ClassMemberKind::StaticBlock(self.parse_static_block()?)
+        } else {
+            self.parse_class_element(is_static, is_derived)?
+        };
+        Ok(ClassMember {
+            kind,
+            is_static,
+            span: self.span_from(start),
+        })
+    }
+
+    /// Whether the current token is this word and belongs to the member after it,
+    /// rather than being the name of a member itself.
+    fn at_modifier(&self, word: &str) -> Result<bool> {
+        Ok(self.at_word(word)
+            && !matches!(
+                self.peek()?.kind,
+                T::LParen | T::Eq | T::Semicolon | T::RBrace
+            ))
+    }
+
+    fn parse_static_block(&mut self) -> Result<&'a Function<'a>> {
+        let start = self.advance()?.span.start;
+        let rules = Rules {
+            no_arguments: true,
+            no_await: true,
+            ..Rules::of_function(FunctionKind::Method)
+        };
+        let mut body = Vec::new();
+        self.in_class_context(rules, |p| {
+            p.parse_statements_until(&mut body, |kind| kind == T::RBrace)
+        })?;
+        self.advance()?;
+        let params = Params {
+            items: &[],
+            rest: None,
+        };
+        Ok(self.arena.alloc(Function {
+            kind: FunctionKind::Method,
+            name: None,
+            params,
+            body: FunctionBody::Block(self.arena.alloc_slice(&body)),
+            strict: true,
+            span: self.span_from(start),
+        }))
+    }
+
+    /// Like [`Self::in_function_context`], where `return` is not allowed.
+    fn in_class_context<R>(
+        &mut self,
+        rules: Rules,
+        parse: impl FnOnce(&mut Self) -> Result<R>,
+    ) -> Result<R> {
+        let context = Context {
+            strict: true,
+            rules,
+            ..Context::default()
+        };
+        let outer = std::mem::replace(&mut self.context, context);
+        let result = parse(self);
+        self.context = outer;
+        result
+    }
+
+    /// Parses a method, getter, setter or field.
+    fn parse_class_element(
+        &mut self,
+        is_static: bool,
+        is_derived: bool,
+    ) -> Result<ClassMemberKind<'a>> {
+        let start = self.current.span;
+        let mut kind = MethodKind::Method;
+        for (word, accessor) in [("get", MethodKind::Getter), ("set", MethodKind::Setter)] {
+            // A generator after `get` and a newline makes `get` a field.
+            if self.at_modifier(word)? && self.peek()?.kind != T::Star {
+                self.advance()?;
+                kind = accessor;
+                break;
+            }
+        }
+        if kind == MethodKind::Method {
+            if self.at_modifier("async")? && !self.peek()?.newline_before {
+                return Err(self.unsupported("async functions"));
+            }
+            if self.at(T::Star) {
+                return Err(self.unsupported("generators"));
+            }
+        }
+
+        let key_span = self.current.span;
+        let key = if self.at(T::PrivateIdentifier) {
+            let name = self.parse_private_name()?;
+            if name.name == "#constructor" {
+                return Err(error_at(name.span, ParseErrorKind::InvalidMemberName));
+            }
+            ClassKey::Private(name)
+        } else {
+            ClassKey::Public(self.parse_property_key()?)
+        };
+        let is_named = |text: &str| match key {
+            ClassKey::Public(PropertyKey::Name(name)) => name == text,
+            ClassKey::Public(PropertyKey::String(name)) => {
+                name.iter().copied().eq(text.encode_utf16())
+            }
+            _ => false,
+        };
+        let is_method = self.at(T::LParen);
+        if is_static && is_named("prototype") {
+            return Err(error_at(key_span, ParseErrorKind::InvalidMemberName));
+        }
+        if is_named("constructor") && !(is_static && is_method) {
+            if !is_method || kind != MethodKind::Method {
+                return Err(error_at(key_span, ParseErrorKind::InvalidConstructor));
+            }
+            let kind = if is_derived {
+                FunctionKind::DerivedConstructor
+            } else {
+                FunctionKind::Constructor
+            };
+            let function = self.parse_function_rest(start.start, kind, None)?;
+            return Ok(ClassMemberKind::Constructor(function));
+        }
+
+        if is_method || kind != MethodKind::Method {
+            let function = self.parse_function_rest(start.start, FunctionKind::Method, None)?;
+            check_accessor(kind, function)?;
+            return Ok(ClassMemberKind::Method {
+                kind,
+                key,
+                function,
+            });
+        }
+        let value = if self.eat(T::Eq)? {
+            let rules = Rules {
+                no_arguments: true,
+                ..Rules::of_function(FunctionKind::Method)
+            };
+            Some(self.in_class_context(rules, Self::parse_assignment)?)
+        } else {
+            None
+        };
+        self.expect_semicolon()?;
+        Ok(ClassMemberKind::Field { key, value })
+    }
+
+    /// Reads a private name. The result includes the `#`.
+    fn parse_private_name(&mut self) -> Result<Ident<'a>> {
+        let token = self.advance()?;
+        let TokenValue::Name { name, .. } = token.value else {
+            unreachable!("private identifiers carry a name");
+        };
+        Ok(Ident {
+            name: self.arena.alloc_str(&format!("#{name}")),
+            span: token.span,
+        })
     }
 
     /// Parses from the `=>`. `head` is what was read as an expression before it.
@@ -1397,7 +1693,7 @@ impl<'a> Parser<'a> {
     /// level would take ten native frames for each level of nesting.
     fn parse_binary(&mut self) -> Result<Expr<'a>> {
         let mut pending: Vec<(Expr<'a>, Infix, u8)> = Vec::new();
-        let mut operand = self.parse_unary()?;
+        let mut operand = self.parse_operand(0)?;
         loop {
             let next = infix_operator(self.current.kind, self.context.no_in);
             let precedence = next.map_or(0, |(_, precedence)| precedence);
@@ -1409,8 +1705,29 @@ impl<'a> Parser<'a> {
             };
             self.advance()?;
             pending.push((operand, op, precedence));
-            operand = self.parse_unary()?;
+            operand = self.parse_operand(precedence)?;
         }
+    }
+
+    /// Parses an operand after an operator with this precedence.
+    fn parse_operand(&mut self, precedence: u8) -> Result<Expr<'a>> {
+        if self.at(T::PrivateIdentifier) {
+            self.parse_private_operand(precedence)
+        } else {
+            self.parse_unary()
+        }
+    }
+
+    /// Parses the private name in `#name in object`.
+    fn parse_private_operand(&mut self, precedence: u8) -> Result<Expr<'a>> {
+        let in_precedence = infix_operator(T::In, self.context.no_in).map(|(_, p)| p);
+        let is_allowed = in_precedence.is_some_and(|p| precedence < p);
+        if !is_allowed || self.peek()?.kind != T::In {
+            return Err(self.unexpected(None));
+        }
+        let Ident { name, span } = self.parse_private_name()?;
+        let kind = ExprKind::PrivateName(name);
+        Ok(Expr { kind, span })
     }
 
     fn infix_expr(&self, op: Infix, left: Expr<'a>, right: Expr<'a>) -> Result<Expr<'a>> {
@@ -1478,6 +1795,9 @@ impl<'a> Parser<'a> {
         if op == UnaryOp::Delete && self.context.strict && is_variable {
             let kind = ParseErrorKind::DeleteIdentifierInStrictMode;
             return Err(error_at(operand.span, kind));
+        }
+        if op == UnaryOp::Delete {
+            check_deletable(&operand)?;
         }
         let operand = self.arena.alloc(operand);
         Ok(self.expr(start, ExprKind::Unary { op, operand }))
@@ -1567,7 +1887,16 @@ impl<'a> Parser<'a> {
 
     /// Parses the name after `.` or `?.`.
     fn parse_named_member(&mut self, object: Expr<'a>, optional: bool) -> Result<ExprKind<'a>> {
-        let key = MemberKey::Name(self.parse_property_name()?);
+        let key = if self.at(T::PrivateIdentifier) {
+            if object.kind == ExprKind::Super {
+                return Err(self.unexpected(None));
+            }
+            let name = self.parse_private_name()?;
+            MemberKey::Private(self.arena.alloc(name))
+        } else {
+            let name = self.parse_property_name()?;
+            MemberKey::Name(self.arena.alloc(name))
+        };
         Ok(ExprKind::Member(Member {
             object: self.arena.alloc(object),
             key,
@@ -1580,7 +1909,17 @@ impl<'a> Parser<'a> {
     fn parse_new(&mut self) -> Result<Expr<'a>> {
         let start = self.advance()?.span.start;
         if self.at(T::Dot) {
-            return Err(self.unsupported("new.target"));
+            self.advance()?;
+            if !self.at_word("target") {
+                return Err(self.unexpected(Some("`target`")));
+            }
+            let end = self.advance()?.span.end;
+            let span = Span { start, end };
+            if !self.context.rules.new_target {
+                return Err(error_at(span, ParseErrorKind::NewTargetOutsideFunction));
+            }
+            let kind = ExprKind::NewTarget;
+            return Ok(Expr { kind, span });
         }
         let callee_start = self.current.span.start;
         let callee = match self.current.kind {
@@ -1588,6 +1927,9 @@ impl<'a> Parser<'a> {
             T::Import => return Err(self.unexpected(Some("an expression"))),
             _ => self.parse_primary()?,
         };
+        if let ExprKind::SuperCall(_) = callee.kind {
+            return Err(error_at(callee.span, ParseErrorKind::SuperNotAllowed));
+        }
         let callee = self.parse_suffixes(callee_start, callee, false)?;
         let args = if self.at(T::LParen) {
             self.with_in(Self::parse_arguments)?
@@ -1600,9 +1942,6 @@ impl<'a> Parser<'a> {
 
     /// Reads the name after a dot, where reserved words are allowed.
     fn parse_property_name(&mut self) -> Result<Ident<'a>> {
-        if self.at(T::PrivateIdentifier) {
-            return Err(self.unsupported("private members"));
-        }
         let Some(name) = self.current_name() else {
             return Err(self.unexpected(Some("a property name")));
         };
@@ -1723,10 +2062,13 @@ impl<'a> Parser<'a> {
             self.advance()?;
             let key = self.parse_property_key()?;
             let function = self.parse_function_rest(start, FunctionKind::Method, None)?;
-            let expected = usize::from(kind == PropertyKind::Setter);
-            if function.params.items.len() != expected || function.params.rest.is_some() {
-                return Err(error_at(function.span, ParseErrorKind::AccessorParameters));
-            }
+            check_accessor(
+                match kind {
+                    PropertyKind::Setter => MethodKind::Setter,
+                    _ => MethodKind::Getter,
+                },
+                function,
+            )?;
             let value = self.expr(start, ExprKind::Function(function));
             return Ok(Property { kind, key, value });
         }
@@ -1787,6 +2129,10 @@ impl<'a> Parser<'a> {
                 let span = key_span;
                 if self.context.strict {
                     check_not_strict_reserved(Ident { name, span })?;
+                }
+                self.check_reference(Ident { name, span })?;
+                if self.context.rules.no_await && name == "await" {
+                    return Err(error_at(span, ParseErrorKind::AwaitInStaticBlock));
                 }
                 let kind = ExprKind::Ident(name);
                 Expr { kind, span }
@@ -1859,7 +2205,8 @@ impl<'a> Parser<'a> {
         let start = self.current.span.start;
         self.check_legacy_literal()?;
         let kind = match self.current.kind {
-            T::Identifier => ExprKind::Ident(self.parse_identifier()?.name),
+            // These are in a function of their own to keep the frame of this one small.
+            T::Identifier | T::Function | T::Class | T::Super => self.parse_named_primary()?,
             T::Number | T::String | T::Null | T::True | T::False => {
                 let token = self.advance()?;
                 match token.value {
@@ -1872,7 +2219,6 @@ impl<'a> Parser<'a> {
                 }
             }
             T::LParen => return self.with_in(Self::parse_paren),
-            T::Function => ExprKind::Function(self.parse_function(false)?),
             T::Slash | T::SlashEq => {
                 // Read it again so that a malformed one is a syntax error.
                 self.lexer.relex_regexp(&self.current)?;
@@ -1888,12 +2234,37 @@ impl<'a> Parser<'a> {
                 self.advance()?;
                 ExprKind::This
             }
-            T::Class => return Err(self.unsupported("classes")),
             T::Import => return Err(self.unsupported("import")),
-            T::Super => return Err(self.unsupported("super")),
             _ => return Err(self.unexpected(Some("an expression"))),
         };
         Ok(self.expr(start, kind))
+    }
+
+    /// Parses an expression that starts with one of these words or a name.
+    fn parse_named_primary(&mut self) -> Result<ExprKind<'a>> {
+        match self.current.kind {
+            T::Function => self.parse_function(false).map(ExprKind::Function),
+            T::Class => self.nested(|p| p.parse_class(false)).map(ExprKind::Class),
+            T::Super => self.parse_super(),
+            _ => {
+                let ident = self.parse_identifier()?;
+                self.check_reference(ident)?;
+                Ok(ExprKind::Ident(ident.name))
+            }
+        }
+    }
+
+    /// Parses `super` with its arguments, or only `super` if a property follows.
+    fn parse_super(&mut self) -> Result<ExprKind<'a>> {
+        let keyword = self.advance()?.span;
+        let rules = self.context.rules;
+        match self.current.kind {
+            T::LParen if rules.super_call => {
+                Ok(ExprKind::SuperCall(self.with_in(Self::parse_arguments)?))
+            }
+            T::Dot | T::LBracket if rules.super_property => Ok(ExprKind::Super),
+            _ => Err(error_at(keyword, ParseErrorKind::SuperNotAllowed)),
+        }
     }
 
     /// Parses a parenthesized expression or arrow function parameters.
@@ -1981,6 +2352,34 @@ fn check_params(params: &Params<'_>, strict: bool, must_be_unique: bool) -> Resu
         if let Some(name) = names.iter().find(|name| !seen.insert(name.name)) {
             return Err(error_at(name.span, ParseErrorKind::DuplicateParameter));
         }
+    }
+    Ok(())
+}
+
+/// Private members cannot be deleted.
+fn check_deletable(operand: &Expr<'_>) -> Result<()> {
+    let mut target = operand.without_parens();
+    if let ExprKind::OptionalChain(chain) = target.kind {
+        target = chain;
+    }
+    match target.kind {
+        ExprKind::Member(Member {
+            key: MemberKey::Private(name),
+            ..
+        }) => Err(error_at(name.span, ParseErrorKind::DeletePrivateMember)),
+        _ => Ok(()),
+    }
+}
+
+/// Checks the parameters of a getter or setter.
+fn check_accessor(kind: MethodKind, function: &Function<'_>) -> Result<()> {
+    let expected = match kind {
+        MethodKind::Method => return Ok(()),
+        MethodKind::Getter => 0,
+        MethodKind::Setter => 1,
+    };
+    if function.params.items.len() != expected || function.params.rest.is_some() {
+        return Err(error_at(function.span, ParseErrorKind::AccessorParameters));
     }
     Ok(())
 }

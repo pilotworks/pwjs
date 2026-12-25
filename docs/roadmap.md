@@ -62,7 +62,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 - Destructuring, spread, default parameters, template literals, full classes, `Symbol`, the iterator protocol.
 - Complete `Object`, `Array`, `String`, `Number`, `Math`, `JSON`, `Date`, `Map`, `Set`, `WeakMap`, `WeakSet` and `BigInt`.
 
-Done so far: destructuring, spread, default and rest parameters, `Symbol`, the iterator protocol and `for...of`.
+Done so far: destructuring, spread, default and rest parameters, `Symbol`, the iterator protocol, `for...of`, and classes with `super`, `new.target`, private members and static blocks.
 
 **Done when:** the matching test262 directories have no failure without a recorded reason.
 

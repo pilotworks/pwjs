@@ -160,7 +160,7 @@ impl Vm {
     }
 
     /// <https://tc39.es/ecma262/#sec-createdatapropertyorthrow>
-    fn create_property(
+    pub(crate) fn create_property(
         &mut self,
         object: Gc<Object>,
         key: PropertyKey,
@@ -248,14 +248,20 @@ impl Vm {
 // Array itself
 
 /// <https://tc39.es/ecma262/#sec-array>
-pub(crate) fn array_constructor(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+pub(crate) fn array_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let prototype = vm.instance_prototype(this, vm.array_prototype)?;
     let array = match args {
         [length] if length.is_number() => {
             let length = vm.to_array_length(*length)?;
             vm.new_array(length)
         }
-        _ => return Ok(array_with(vm, args)),
+        _ => {
+            let list = RootedVec::new(vm);
+            list.extend(args);
+            vm.array_from(&list)
+        }
     };
+    vm.set_prototype(array, Some(prototype));
     Ok(Value::from_cell(array))
 }
 

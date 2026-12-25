@@ -93,18 +93,21 @@ impl Vm {
             .and_then(|frame| unsafe { frame.code().position(frame.saved_pc()) })
     }
 
+    /// Returns the prototype for errors of this kind.
+    fn error_prototype(&self, kind: ErrorKind) -> Gc<Object> {
+        let index = ErrorKind::CLASSES.iter().position(|class| *class == kind);
+        self.error_prototypes[index.expect("the kind has a class")]
+    }
+
     /// Creates an error object. A message that is `undefined` is left out.
-    fn new_error(&mut self, kind: ErrorKind, message: Value) -> Gc<Object> {
+    fn new_error(&mut self, kind: ErrorKind, prototype: Gc<Object>, message: Value) -> Gc<Object> {
         let mut header = kind.name().to_owned();
         if let Some(message) = message.downcast::<crate::cells::JsString>()
             && !message.units().is_empty()
         {
             header = format!("{header}: {}", message.to_string_lossy());
         }
-        let classes = ErrorKind::CLASSES.iter();
-        let index = classes.zip(0..).find(|(class, _)| **class == kind);
-        let (_, index) = index.expect("the kind has a class");
-        let structure = self.root_structure(Some(self.error_prototypes[index]));
+        let structure = self.root_structure(Some(prototype));
         let trace = RefCell::new(self.trace());
         let data = ErrorData {
             kind,
@@ -132,7 +135,7 @@ impl Vm {
             return Throw;
         }
         let message = self.new_string_from(&message);
-        let error = self.new_error(kind, message);
+        let error = self.new_error(kind, self.error_prototype(kind), message);
         self.throw_value(Value::from_cell(error))
     }
 
@@ -209,7 +212,8 @@ impl Vm {
         self.define_methods(self.error_prototypes[0], &methods);
         let mut base = None;
         for (kind, prototype) in ErrorKind::CLASSES.into_iter().zip(self.error_prototypes) {
-            let call = move |vm: &mut Self, _: Value, args: &[Value]| construct(vm, kind, args);
+            let call =
+                move |vm: &mut Self, this: Value, args: &[Value]| construct(vm, this, kind, args);
             let class = self.define_class(kind.name(), 1, Box::new(call), prototype);
             for (key, text) in [(self.names.name, kind.name()), (self.names.message, "")] {
                 let value = self.new_string_from(text);
@@ -232,12 +236,13 @@ impl Vm {
 }
 
 /// <https://tc39.es/ecma262/#sec-error-message>
-fn construct(vm: &mut Vm, kind: ErrorKind, args: &[Value]) -> Result {
+fn construct(vm: &mut Vm, this: Value, kind: ErrorKind, args: &[Value]) -> Result {
+    let prototype = vm.instance_prototype(this, vm.error_prototype(kind))?;
     let mut message = arg(args, 0);
     if !message.is_undefined() {
         message = to_string_value(vm, message)?;
     }
-    let error = vm.new_error(kind, message);
+    let error = vm.new_error(kind, prototype, message);
     if let Some(options) = arg(args, 1).downcast::<Object>() {
         let key = vm.names.cause;
         if let Some(slot) = vm.find_property(options, key) {

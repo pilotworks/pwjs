@@ -117,13 +117,21 @@ fn every_kind_of_object_survives() {
         var sparse = []; sparse[1e6] = { v: 5 };
         var proto = Object.create({ inherited: { v: 6 } });
         var named = { ['computed' + 1]: () => 1 };
-        let lexical = { v: 7 };";
+        let lexical = { v: 7 };
+        class Base { m() { return { v: 8 } } }
+        class Class extends Base {
+            ['f' + 1] = { v: 9 };
+            #p = { v: 0 };
+            #q() { return this.#p.v }
+            get r() { return this.#q() + super.m().v }
+        }";
     eval(&mut runtime, source);
     runtime.collect_garbage();
     let check = "
         '' + args[0].v + args[1].v + bound({ v: 3 }) + getter.x + wrapped + frozen[0].v
-           + sparse[1e6].v + proto.inherited.v + named.computed1.name + lexical.v + typeof host";
-    assert_eq!(eval(&mut runtime, check), "1263text456computed17function");
+           + sparse[1e6].v + proto.inherited.v + named.computed1.name + lexical.v + typeof host
+           + new Class().f1.v + new Class().r";
+    assert_eq!(eval(&mut runtime, check), "1263text456computed17function98");
 }
 
 #[test]

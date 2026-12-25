@@ -94,6 +94,7 @@ fn constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let symbol = vm.alloc(Symbol {
         description,
         is_registered: false,
+        is_private: false,
     });
     Ok(Value::from_cell(symbol))
 }
@@ -116,6 +117,7 @@ fn symbol_for(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     let symbol = vm.alloc(Symbol {
         description: Some(key),
         is_registered: true,
+        is_private: false,
     });
     vm.symbol_registry.insert(key.units().into(), symbol);
     Ok(Value::from_cell(symbol))

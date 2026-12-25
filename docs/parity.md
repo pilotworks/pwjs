@@ -25,13 +25,13 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | Automatic semicolon insertion | M1 | ✅ | |
 | Strict mode and sloppy mode | M1 | 🟡 | test262 passes, apart from tests that need later features |
 | Object literals, getters/setters | M2 | 🟡 | test262 passes, apart from tests that need later features |
-| `this`, `new`, prototypes | M2 | 🟡 | no `new.target` yet; test262 passes, apart from tests that need later features |
+| `this`, `new`, `new.target`, prototypes | M2 | 🟡 | test262 passes, apart from tests that need later features |
 | Optional chaining, `??`, logical assignment | M2 | 🟡 | test262 passes, apart from tests that need later features |
 | `for...in` | M2 | 🟡 | test262 passes, apart from tests that need later features |
 | `throw`, `try`/`catch`/`finally` | M3 | 🟡 | test262 passes, apart from tests that need later features |
 | Destructuring, spread, default and rest parameters | M4 | 🟡 | test262 passes, apart from tests that need later features |
 | Template literals, tagged templates | M4 | ⬜ | |
-| Classes, private members, static blocks | M4 | ⬜ | |
+| Classes, `super`, private members, static blocks | M4 | 🟡 | test262 passes, apart from tests that need later features. Private members cannot be added to a non-extensible object, which is still a [proposal](https://github.com/tc39/proposal-nonextensible-applies-to-private) but in test262 |
 | `for...of`, the iterator protocol | M4 | 🟡 | test262 passes, apart from tests that need later features |
 | BigInt | M4 | ⬜ | |
 | `with`, direct `eval` | M4 | ⬜ | forces scopes onto the heap |
@@ -88,6 +88,9 @@ Standardization status and V8/JSC support change quickly for this group. Check t
 | Assigning to a pattern with members as targets, from `null` | evaluates the targets first | not checked | throws first, as in the spec |
 | `...rest` in an array pattern after the iterator is done | calls `next` again | not checked | does not, as in the spec |
 | `var arguments` with a default parameter | starts as `undefined` | not checked | starts as the `arguments` object, as in the spec |
+| `extends` something that is not a constructor | throws after evaluating the keys of the class | throws first | throws first, as in the spec |
+| `super(...iterable)` if the parent has no constructor of its own, or is `null` | does not iterate | iterates | iterates, as in the spec |
+| `a?.b.#c = 1` | accepted | syntax error | syntax error, as in the spec |
 | Order of global functions and `var`s in `for...in` | as in the source | not checked | functions first, as in the spec |
 
 In strict mode, `missing = value` looks up the variable only after evaluating the value. The spec wants it before, which makes a difference if the value creates the variable. This is the only known failure in test262 that is not about a missing feature.
@@ -126,5 +129,6 @@ Each update adds a row, including the commit of the test262 suite because the nu
 |---|---|---|---|---|---|---|---|
 | 2026-12-25 | end of M3 | `3bdf15a6` | 103,970 | 20,892 (20.1%) | 197 | 11,447 | 71,434 |
 | 2026-12-25 | M4: destructuring, spread, symbols, iterators | `3bdf15a6` | 103,970 | 26,274 (25.3%) | 161 | 7,800 | 69,735 |
+| 2026-12-25 | M4: classes | `3bdf15a6` | 103,970 | 33,930 (32.6%) | 179 | 5,235 | 64,626 |
 
 Report the pass rate over all tests, skipped ones included, so that skipping tests does not improve the number.

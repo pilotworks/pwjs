@@ -48,6 +48,7 @@ impl Display for Stmt<'_> {
             StmtKind::Expr(expr) => expr.fmt(f),
             StmtKind::Var(decl) => decl.fmt(f),
             StmtKind::Function(function) => function.fmt(f),
+            StmtKind::Class(class) => class.fmt(f),
             StmtKind::Block(body) => {
                 f.write_str("(block")?;
                 spaced(f, body)?;
@@ -162,6 +163,9 @@ impl Display for Function<'_> {
             FunctionKind::Normal => write!(f, "(function {} (", Optional(self.name))?,
             FunctionKind::Arrow => f.write_str("(=> (")?,
             FunctionKind::Method => f.write_str("(method (")?,
+            FunctionKind::Constructor | FunctionKind::DerivedConstructor => {
+                f.write_str("(constructor (")?;
+            }
         }
         let items = self.params.items.iter().map(ToString::to_string);
         let rest = self.params.rest.map(|rest| format!("(... {rest})"));
@@ -175,6 +179,56 @@ impl Display for Function<'_> {
                 f.write_str(" })")
             }
             FunctionBody::Expr(expr) => write!(f, " {expr})"),
+        }
+    }
+}
+
+impl Display for Class<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "(class {}", Optional(self.name))?;
+        if let Some(heritage) = self.heritage {
+            write!(f, " (extends {heritage})")?;
+        }
+        spaced(f, self.members)?;
+        f.write_char(')')
+    }
+}
+
+impl Display for ClassMember<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if let ClassMemberKind::Constructor(function) = self.kind {
+            return function.fmt(f);
+        }
+        f.write_str(if self.is_static { "(static " } else { "(" })?;
+        match self.kind {
+            ClassMemberKind::Constructor(_) => unreachable!("handled above"),
+            ClassMemberKind::Method {
+                kind,
+                key,
+                function,
+            } => {
+                f.write_str(match kind {
+                    MethodKind::Method => "",
+                    MethodKind::Getter => "get ",
+                    MethodKind::Setter => "set ",
+                })?;
+                write!(f, "{key} {function}")?;
+            }
+            ClassMemberKind::Field { key, value } => {
+                write!(f, "field {key}")?;
+                spaced(f, value)?;
+            }
+            ClassMemberKind::StaticBlock(function) => function.fmt(f)?,
+        }
+        f.write_char(')')
+    }
+}
+
+impl Display for ClassKey<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Public(key) => key.fmt(f),
+            Self::Private(name) => name.fmt(f),
         }
     }
 }
@@ -210,9 +264,9 @@ impl Display for Expr<'_> {
                         f.write_str("(?")?;
                     }
                     f.write_str(match key {
-                        MemberKey::Name(_) if optional => ". ",
+                        MemberKey::Name(_) | MemberKey::Private(_) if optional => ". ",
                         MemberKey::Computed(_) if optional => "[] ",
-                        MemberKey::Name(_) => "(. ",
+                        MemberKey::Name(_) | MemberKey::Private(_) => "(. ",
                         MemberKey::Computed(_) => "([] ",
                     })?;
                     object
@@ -230,7 +284,7 @@ impl Display for Expr<'_> {
                 }
                 ExprKind::Call { args, .. } => spaced(f, args)?,
                 ExprKind::Member(Member { key, .. }) => match key {
-                    MemberKey::Name(name) => write!(f, " {name}")?,
+                    MemberKey::Name(name) | MemberKey::Private(name) => write!(f, " {name}")?,
                     MemberKey::Computed(key) => write!(f, " {key}")?,
                 },
                 _ => unreachable!("only chain links are pushed"),
@@ -282,7 +336,16 @@ fn fmt_unchained(expr: &Expr<'_>, f: &mut Formatter<'_>) -> fmt::Result {
             f.write_char(')')
         }
         ExprKind::Function(function) => function.fmt(f),
+        ExprKind::Class(class) => class.fmt(f),
         ExprKind::This => f.write_str("this"),
+        ExprKind::Super => f.write_str("super"),
+        ExprKind::SuperCall(args) => {
+            f.write_str("(call super")?;
+            spaced(f, args)?;
+            f.write_char(')')
+        }
+        ExprKind::NewTarget => f.write_str("new.target"),
+        ExprKind::PrivateName(name) => f.write_str(name),
         ExprKind::New { callee, args } => {
             write!(f, "(new {callee}")?;
             spaced(f, args)?;
@@ -314,7 +377,9 @@ impl Display for Target<'_> {
         match self {
             Self::Ident(name) => name.fmt(f),
             Self::Member(Member { object, key, .. }) => match key {
-                MemberKey::Name(name) => write!(f, "(. {object} {name})"),
+                MemberKey::Name(name) | MemberKey::Private(name) => {
+                    write!(f, "(. {object} {name})")
+                }
                 MemberKey::Computed(key) => write!(f, "([] {object} {key})"),
             },
         }

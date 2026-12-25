@@ -43,6 +43,9 @@ pub struct Symbol {
     pub(crate) description: Option<Gc<JsString>>,
     /// Whether it comes from `Symbol.for`, with the description as its key.
     pub(crate) is_registered: bool,
+    /// Whether this is not a JS symbol but a private name such as `#name`, which is
+    /// the description. A property with such a key is a private member of the object.
+    pub(crate) is_private: bool,
 }
 
 impl Symbol {

@@ -25,6 +25,9 @@ pub enum ScopeKind {
     /// those do not see the variables of the body.
     Body,
     Block,
+    /// The name of a class as seen from inside, or the private names in its body and
+    /// the keys of its fields.
+    Class,
     /// The head of a `for` or `for...in` that declares with `let` or `const`. Each iteration
     /// needs its own copy of the captured bindings.
     For,
@@ -66,6 +69,16 @@ pub enum BindingKind {
     /// The value of `this` in a function, if anything uses it. Its name is
     /// `this`, which no other binding can have.
     This,
+    /// The object with the method that is running, where `super.name` starts. Its
+    /// name is `super`.
+    HomeObject,
+    /// Named `new.target`.
+    NewTarget,
+    /// The function that is running, for `super()`. Its name is `function`.
+    Callee,
+    /// A private name, which includes the `#`, or the key of a field in brackets,
+    /// which has no name.
+    ClassInternal,
     /// The name of a function expression, visible inside it. Assigning to it
     /// does nothing in sloppy mode and throws in strict mode.
     FunctionName,
@@ -133,7 +146,12 @@ impl<'a> ScopeTree<'a> {
     /// Returns what the identifier at `span` refers to, or `None` for a global
     /// that this script does not declare. A `this` works like an identifier, with
     /// `None` for the one at the top level. Declared names resolve too, except
-    /// the name of a function expression.
+    /// the name of a function or class expression.
+    ///
+    /// `super` stands for up to three names, which resolve at the positions after
+    /// each other: `super` and `this` for a property, and `function`, `new.target`
+    /// and `this` for a call. A field of a class whose key is in brackets resolves to
+    /// that key.
     pub fn resolve(&self, span: Span) -> Option<BindingId> {
         self.resolved.get(&span.start).copied()
     }
@@ -159,7 +177,7 @@ pub fn analyze_scopes<'a>(program: &Program<'a>) -> Result<ScopeTree<'a>, ParseE
     analyzer.push_scope(ScopeKind::Script, None);
     analyzer.hoist(program.body)?;
     analyzer.visit_stmts(program.body)?;
-    analyzer.resolve_references();
+    analyzer.resolve_references()?;
     analyzer.map_arguments();
     Ok(analyzer.tree)
 }
@@ -244,6 +262,10 @@ impl<'a> Analyzer<'a> {
                     let name = function.name.expect("declarations have a name");
                     self.declare_function(name)?;
                 }
+                StmtKind::Class(class) => {
+                    let name = class.name.expect("declarations have a name");
+                    self.declare_lexical(name, BindingKind::Let)?;
+                }
                 _ => {}
             }
         }
@@ -258,14 +280,16 @@ impl<'a> Analyzer<'a> {
             VarKind::Const => BindingKind::Const,
         };
         for Declarator { target, .. } in decl.declarators {
-            self.declare_names(target, |a, name| {
-                if a.declared(a.current, name.name).is_some() || a.is_param_of_body(name.name) {
-                    return Err(redeclaration(name));
-                }
-                a.add_binding(a.current, name.name, kind);
-                Ok(())
-            })?;
+            self.declare_names(target, |a, name| a.declare_lexical(name, kind))?;
         }
+        Ok(())
+    }
+
+    fn declare_lexical(&mut self, name: Ident<'a>, kind: BindingKind) -> Result<()> {
+        if self.declared(self.current, name.name).is_some() || self.is_param_of_body(name.name) {
+            return Err(redeclaration(name));
+        }
+        self.add_binding(self.current, name.name, kind);
         Ok(())
     }
 
@@ -378,15 +402,20 @@ impl<'a> Analyzer<'a> {
         self.references.push((self.current, name));
     }
 
-    fn resolve_references(&mut self) {
+    /// Fails if a private name is not declared.
+    fn resolve_references(&mut self) -> Result<()> {
         for (scope, name) in std::mem::take(&mut self.references) {
             if let Some((id, captured)) = self.find(scope, name.name) {
                 self.tree.resolved.insert(name.span.start, id);
                 if captured {
                     self.capture(id);
                 }
+            } else if name.name.starts_with('#') {
+                let (kind, span) = (ParseErrorKind::UndeclaredPrivateName, name.span);
+                return Err(ParseError { kind, span });
             }
         }
+        Ok(())
     }
 
     fn capture(&mut self, id: BindingId) {
@@ -421,6 +450,9 @@ impl<'a> Analyzer<'a> {
             let implicit = match name {
                 "arguments" => Some(BindingKind::Arguments),
                 "this" => Some(BindingKind::This),
+                "super" => Some(BindingKind::HomeObject),
+                "new.target" => Some(BindingKind::NewTarget),
+                "function" => Some(BindingKind::Callee),
                 _ => None,
             };
             if let Some(kind) = implicit
@@ -455,6 +487,10 @@ impl<'a> Analyzer<'a> {
             StmtKind::Function(function) => {
                 self.refer(function.name.expect("declarations have a name"));
                 self.visit_function(function)
+            }
+            StmtKind::Class(class) => {
+                self.refer(class.name.expect("declarations have a name"));
+                self.visit_class(class)
             }
             StmtKind::Block(body) => {
                 if !declares_lexically(body) {
@@ -612,6 +648,10 @@ impl<'a> Analyzer<'a> {
                     a.add_binding(a.current, name.name, BindingKind::Param);
                 }
             });
+            if function.kind == FunctionKind::DerivedConstructor {
+                // `super()` sets it, and the end of the function reads it.
+                a.add_binding(a.current, "this", BindingKind::This);
+            }
             for item in params.items {
                 a.visit_element(item)?;
             }
@@ -652,6 +692,133 @@ impl<'a> Analyzer<'a> {
         Ok(())
     }
 
+    fn visit_class(&mut self, class: &Class<'a>) -> Result<()> {
+        let outer_strict = std::mem::replace(&mut self.strict, true);
+        match class.name {
+            Some(name) => self.in_scope(ScopeKind::Class, class.span, |a| {
+                a.add_binding(a.current, name.name, BindingKind::Const);
+                a.visit_class_parts(class)
+            })?,
+            None => self.visit_class_parts(class)?,
+        }
+        self.strict = outer_strict;
+        Ok(())
+    }
+
+    fn visit_class_parts(&mut self, class: &Class<'a>) -> Result<()> {
+        // Private names in here belong to a class further out.
+        if let Some(heritage) = &class.heritage {
+            self.visit_expr(heritage)?;
+        }
+        let needs_scope = class.members.iter().any(|member| match member.kind {
+            ClassMemberKind::Method { key, .. } => matches!(key, ClassKey::Private(_)),
+            ClassMemberKind::Field { key, .. } => matches!(
+                key,
+                ClassKey::Private(_) | ClassKey::Public(PropertyKey::Computed(_))
+            ),
+            _ => false,
+        });
+        if !needs_scope {
+            return self.visit_class_members(class);
+        }
+        self.in_scope(ScopeKind::Class, class.body_span, |a| {
+            a.declare_private_names(class)?;
+            a.visit_class_members(class)
+        })
+    }
+
+    fn declare_private_names(&mut self, class: &Class<'a>) -> Result<()> {
+        // What each name has so far, and whether that is static.
+        let mut seen: HashMap<&str, (Option<MethodKind>, bool)> = HashMap::new();
+        for member in class.members {
+            let (key, kind) = match member.kind {
+                ClassMemberKind::Method { kind, key, .. } => (key, Some(kind)),
+                ClassMemberKind::Field { key, .. } => (key, None),
+                _ => continue,
+            };
+            let ClassKey::Private(name) = key else {
+                continue;
+            };
+            let Some(previous) = seen.get_mut(name.name) else {
+                seen.insert(name.name, (kind, member.is_static));
+                self.add_binding(self.current, name.name, BindingKind::ClassInternal);
+                continue;
+            };
+            // Only one getter and one setter can share a name.
+            let completes = match kind {
+                Some(MethodKind::Getter) => Some(MethodKind::Setter),
+                Some(MethodKind::Setter) => Some(MethodKind::Getter),
+                _ => return Err(redeclaration(name)),
+            };
+            if *previous != (completes, member.is_static) {
+                return Err(redeclaration(name));
+            }
+            previous.0 = None;
+        }
+        Ok(())
+    }
+
+    fn visit_class_members(&mut self, class: &Class<'a>) -> Result<()> {
+        for member in class.members {
+            match member.kind {
+                ClassMemberKind::Constructor(function) => self.visit_function(function)?,
+                ClassMemberKind::Method { key, function, .. } => {
+                    match key {
+                        ClassKey::Private(name) => self.refer(name),
+                        ClassKey::Public(PropertyKey::Computed(key)) => self.visit_expr(key)?,
+                        ClassKey::Public(_) => {}
+                    }
+                    self.visit_function(function)?;
+                }
+                ClassMemberKind::Field { key, .. } => {
+                    if let ClassKey::Public(PropertyKey::Computed(key)) = key {
+                        // Evaluated here, but used by the function for the fields.
+                        self.visit_expr(key)?;
+                        let id = self.add_binding(self.current, "", BindingKind::ClassInternal);
+                        self.tree.resolved.insert(member.span.start, id);
+                        self.capture(id);
+                    }
+                }
+                ClassMemberKind::StaticBlock(_) => {}
+            }
+        }
+        for is_static in [false, true] {
+            let Some(first) = class.initializers(is_static).next() else {
+                continue;
+            };
+            let kind = ScopeKind::Function(FunctionKind::Method);
+            self.in_scope(kind, first.span, |a| {
+                a.add_binding(a.current, "this", BindingKind::This);
+                class
+                    .initializers(is_static)
+                    .try_for_each(|member| a.visit_initializer(member))
+            })?;
+        }
+        Ok(())
+    }
+
+    fn visit_initializer(&mut self, member: &ClassMember<'a>) -> Result<()> {
+        match member.kind {
+            ClassMemberKind::Field { key, value } => {
+                if let ClassKey::Private(name) = key {
+                    self.refer(name);
+                }
+                value.map_or(Ok(()), |value| self.visit_expr(&value))
+            }
+            ClassMemberKind::StaticBlock(function) => self.visit_function(function),
+            _ => unreachable!("only fields and static blocks are initializers"),
+        }
+    }
+
+    /// Refers to names that `super` stands for, see [`ScopeTree::resolve`].
+    fn refer_implicit(&mut self, names: &[&'static str], span: Span) {
+        for (name, start) in names.iter().zip(span.start..) {
+            let end = span.end;
+            let span = Span { start, end };
+            self.refer(Ident { name, span });
+        }
+    }
+
     fn visit_expr(&mut self, expr: &Expr<'a>) -> Result<()> {
         // Loops on the left operand and the callee, where chains nest without
         // limit.
@@ -671,6 +838,24 @@ impl<'a> Analyzer<'a> {
                     self.refer(Ident { name, span });
                     return Ok(());
                 }
+                ExprKind::NewTarget => {
+                    self.refer_implicit(&["new.target"], expr.span);
+                    return Ok(());
+                }
+                ExprKind::Super => {
+                    self.refer_implicit(&["super", "this"], expr.span);
+                    return Ok(());
+                }
+                ExprKind::SuperCall(args) => {
+                    self.refer_implicit(&["function", "new.target", "this"], expr.span);
+                    return self.visit_exprs(args);
+                }
+                ExprKind::PrivateName(name) => {
+                    let span = expr.span;
+                    self.refer(Ident { name, span });
+                    return Ok(());
+                }
+                ExprKind::Class(class) => return self.visit_class(class),
                 ExprKind::Update { target, .. } => return self.visit_target(&target),
                 ExprKind::Paren(inner)
                 | ExprKind::OptionalChain(inner)
@@ -707,9 +892,7 @@ impl<'a> Analyzer<'a> {
                     callee
                 }
                 ExprKind::Member(Member { object, key, .. }) => {
-                    if let MemberKey::Computed(key) = key {
-                        self.visit_expr(key)?;
-                    }
+                    self.visit_member_key(&key)?;
                     object
                 }
                 ExprKind::Object(properties) => {
@@ -781,10 +964,18 @@ impl<'a> Analyzer<'a> {
             }
             Target::Member(Member { object, key, .. }) => {
                 self.visit_expr(object)?;
-                match key {
-                    MemberKey::Name(_) => Ok(()),
-                    MemberKey::Computed(key) => self.visit_expr(key),
-                }
+                self.visit_member_key(key)
+            }
+        }
+    }
+
+    fn visit_member_key(&mut self, key: &MemberKey<'a>) -> Result<()> {
+        match key {
+            MemberKey::Name(_) => Ok(()),
+            MemberKey::Computed(key) => self.visit_expr(key),
+            MemberKey::Private(name) => {
+                self.refer(**name);
+                Ok(())
             }
         }
     }
@@ -797,7 +988,7 @@ impl<'a> Analyzer<'a> {
 fn declares_lexically(stmts: &[Stmt<'_>]) -> bool {
     stmts.iter().any(|stmt| match stmt.kind {
         StmtKind::Var(decl) => decl.kind != VarKind::Var,
-        StmtKind::Function(_) => true,
+        StmtKind::Function(_) | StmtKind::Class(_) => true,
         _ => false,
     })
 }
