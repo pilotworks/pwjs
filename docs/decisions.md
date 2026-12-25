@@ -1,0 +1,64 @@
+# Design decisions
+
+Each entry records the choice, the reason, the cost and when to revisit it. When a decision changes, mark the old entry "Replaced by D-xx" instead of deleting it.
+
+| ID | Decision | Status |
+|---|---|---|
+| D-01 | Write it in Rust | Accepted |
+| D-02 | Register bytecode | Proposed |
+| D-03 | JSC-style NaN-boxing | Proposed |
+| D-04 | Non-moving GC with conservative native stack scanning | Proposed |
+| D-05 | `loop`/`match` dispatch on stable | Proposed |
+| D-06 | Three execution tiers | Proposed |
+| D-07 | Code generation library for the JIT | Open |
+| D-08 | RegExp engine | Open |
+| D-09 | `Intl` | Deferred |
+
+## D-01: Write it in Rust
+
+**Why:** most of an engine (parser, compiler, builtins) can be safe code, and Rust's tooling is good.
+**Cost:** the GC, object model and JIT still need `unsafe`, see [memory.md](memory.md). The approach of V8 and JSC cannot be copied directly.
+
+## D-02: Register bytecode
+
+**Why:** fewer instructions than a stack machine, so less dispatch, and registers map directly onto the baseline JIT's frame.
+**Cost:** the compiler has to manage temporary registers.
+
+## D-03: JSC-style NaN-boxing
+
+**Why:** doubles need no allocation, and heap pointers keep their raw form, which suits D-04.
+**Cost:** every value takes 8 bytes, and addresses are assumed to fit in 48 bits.
+**Revisit when:** a target platform uses addresses wider than 48 bits, or memory becomes the bottleneck.
+
+## D-04: Non-moving GC with conservative native stack scanning
+
+**Why:** builtins read naturally, and object addresses are stable for the JIT.
+**Alternative:** handles and scopes, which are precise and fit Rust better, but every native function would have to carry a scope.
+**Cost:** fragmentation, some garbage kept alive, and reliance on behavior outside the guarantees of Rust's memory model.
+**Revisit when:** GC stress shows that scanning is unreliable in release builds. This should be settled before M3 ends, because every builtin after that depends on it.
+
+## D-05: `loop`/`match` dispatch on stable
+
+**Why:** users do not need nightly.
+**Cost:** it may be slower than threaded dispatch, depending on the code LLVM generates.
+**Revisit when:** explicit tail calls are stable in Rust, or a profile shows that dispatch is the bottleneck.
+
+## D-06: Three execution tiers
+
+**Why:** V8 and JSC have four tiers to smooth out the performance curve, but every extra tier is another backend to maintain.
+**Revisit when:** benchmarks show too large a gap between baseline and optimizing.
+
+## D-07: Code generation library for the JIT (open)
+
+- **Baseline:** leaning towards `dynasm-rs`, for exact control over the generated code and fast compilation.
+- **Optimizing:** weighing Cranelift as the backend behind a custom IR against writing a backend.
+
+Choosing for the optimizing tier needs a prototype first, to check that deopt metadata and code patching can be expressed. Deadline: the start of M8 for baseline, the start of M10 for optimizing.
+
+## D-08: RegExp engine (open)
+
+JS RegExp has lookaround and backreferences and works on UTF-16, so the `regex` crate does not fit. The two options are the `regress` crate or a custom backtracking VM. Leaning towards `regress` first, and a custom engine if RegExp needs a JIT. Deadline: the start of M6.
+
+## D-09: `Intl` (deferred)
+
+`Intl` (ECMA-402) is a separate spec and brings in a lot of locale data. When it is done, ICU4X is the main candidate, and it has to sit behind a feature flag.

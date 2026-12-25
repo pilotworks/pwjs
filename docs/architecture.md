@@ -1,0 +1,169 @@
+# Architecture
+
+This document describes the target design. See the [roadmap](roadmap.md) for what exists, and [decisions](decisions.md) for the reasons behind the choices.
+
+## Crates
+
+```text
+crates/
+  pwjs_syntax     lexer, parser, AST, scope analysis
+  pwjs_bytecode   opcode definitions, AST → bytecode compiler, disassembler
+  pwjs_gc         heap, allocation, mark-sweep, Gc<T>
+  pwjs_runtime    Value, objects, Structures, ICs, interpreter, builtins
+  pwjs_jit        baseline JIT, later the optimizing JIT
+  pwjs            public embedding API
+  pwjs_cli        run files, REPL, dump AST/bytecode
+  pwjs_test262    test262 runner
+```
+
+Dependency direction:
+
+```text
+pwjs_syntax ← pwjs_bytecode ← pwjs_runtime ← pwjs_jit ← pwjs ← cli, test262
+                    pwjs_gc ←──────┘
+```
+
+`pwjs_runtime` does not depend on `pwjs_jit`. The `pwjs` crate registers the JIT with the runtime through a function table, so turning the JIT off with a feature flag still leaves a complete engine.
+
+## Frontend
+
+- **The lexer** runs on demand from the parser, because `/` is a division or a RegExp depending on context.
+- **The parser** is recursive descent, with precedence climbing for expressions. A depth limit turns excessively nested input into an error instead of a stack overflow.
+- **Cover grammar**: `(a, b)` can be an expression or arrow function parameters. It is parsed as an expression and converted when `=>` appears.
+- **The AST** lives in an arena and is dropped once bytecode is generated.
+- **Scope analysis** decides whether each variable lives in a register or in an environment on the heap. Only variables captured by a closure go to the heap; direct `eval` and `with` force the whole scope there.
+- **Lazy parsing**: nested functions only get a syntax check, and their bytecode is generated on the first call. This is an M7 optimization.
+
+## Value
+
+Every `Value` is 64 bits, NaN-boxed the way JSC does it:
+
+| Kind | Encoding (upper 16 bits) |
+|---|---|
+| Heap pointer | `0x0000`, with the address in the lower 48 bits |
+| Double | `0x0002`–`0xFFFC`, the bits of the double plus `2^49` |
+| Int32 | `0xFFFE`, with the number in the lower 32 bits |
+
+`undefined`, `null`, `true`, `false` and `empty` (an absent slot, never exposed to JS) use small values that cannot be valid addresses.
+
+- NaN must be canonicalized before encoding. Otherwise a NaN from a `Float64Array` could pass for a pointer.
+- `-0` must be a double, not an int32.
+- Heap pointers keep their raw form, which lets the GC recognize them while scanning the stack.
+
+## Objects and Structures
+
+```text
+Object
+  ├─ structure    → Structure (hidden class)
+  ├─ inline slots   the first few properties
+  ├─ overflow     → storage for the remaining properties
+  └─ elements     → storage for indexed elements
+```
+
+A **Structure** records the shape of an object: property key → offset and attributes, the prototype, and the object kind. Adding a property follows a transition, so objects built in the same order share a Structure. After many deletions or too many transitions, an object switches to dictionary mode and stops sharing.
+
+**Elements** come in the kinds `Int32`, `Double`, `Value` and `Sparse`. They only ever move to a more general kind. A hole in an array has to be looked up on the prototype chain.
+
+**Strings** are Latin-1, UTF-16, ropes (deferred concatenation) or slices. Property keys are interned, so comparing them is a pointer comparison. A JS string is a UTF-16 sequence that may contain lone surrogates, so Rust's `str` is not used as the internal representation.
+
+## Bytecode
+
+A register machine whose instructions are sequences of 32-bit words:
+
+```text
+[ op:8 | a:8 | b:8 | c:8 ]  [extra word: IC index, constant or jump offset]
+```
+
+A `Wide` prefix extends the operands when a function needs more than 256 registers.
+
+For example, `return a.x + 1`:
+
+```text
+GetProp   r2, r0, #name(x)   ; ic0
+LoadInt   r3, 1
+Add       r2, r2, r3         ; ic1
+Return    r2
+```
+
+A `CodeBlock` holds the bytecode, constant table, exception handler table, source map, IC array and hotness counter.
+
+## VM stack and call frames
+
+The VM stack is a contiguous region, separate from the native stack:
+
+```text
+┌────────────────────┐
+│ registers 0..n     │
+├────────────────────┤
+│ argument count     │
+│ this               │
+│ callee             │
+│ CodeBlock          │
+│ return pc          │
+│ caller frame       │
+└────────────────────┘
+```
+
+- A JS-to-JS call only pushes a new frame. It does not recurse in Rust.
+- A builtin that calls back into JS (the callback of `Array.prototype.map`) does re-enter the interpreter and uses native stack, so both limits need checking. Overflow becomes a `RangeError`.
+- On `yield`, a generator copies the registers of its own frame to the heap, and `next()` copies them back. `async/await` uses the same mechanism plus the microtask queue.
+
+## Interpreter
+
+A `loop { match opcode }` on stable Rust. Explicit tail calls (`become`) suit dispatch better but are not stable yet, so each opcode body is kept separate from the dispatch loop to allow a later switch.
+
+Fast paths such as int + int or an IC hit are inside the handler. Slow paths are separate `#[cold]` functions.
+
+## Inline caches
+
+Every property access, call and arithmetic site has an IC slot:
+
+```text
+Uninitialized → Monomorphic → Polymorphic (up to 4) → Megamorphic
+```
+
+For properties the IC stores `(Structure, offset)`: compare the Structure, then load directly. A property found on a prototype also needs the condition that the prototype chain has not changed. ICs for operators record the types seen.
+
+ICs refer to Structures weakly so that they do not keep dead ones alive.
+
+## Exceptions
+
+JS errors propagate as `Result<T, Throw>`. `Throw` is an empty type and the actual error value lives in the VM, which keeps the `Result` small. The interpreter looks up the handler table by pc; if there is no handler, it drops the frame and continues in the caller.
+
+`finally` compiles to ordinary bytecode, with a register that records how the block was left (normally, throw, return or break).
+
+## JIT
+
+### Tier 2: baseline
+
+Translates each bytecode straight to machine code, with no IR and no register allocation. JS registers stay on the VM stack in the same layout, so entering the JIT in the middle of a loop (OSR) only takes a jump to the address that matches the pc.
+
+### Tier 3: optimizing
+
+1. Build SSA from bytecode and feedback.
+2. Insert guards for the types seen, and inline hot functions.
+3. Fold constants, eliminate common subexpressions, drop redundant guards, and hoist invariants out of loops.
+4. Emit machine code.
+
+Each guard has metadata that maps live values back to bytecode registers. When a guard fails, the frame is rebuilt and execution continues in a lower tier. A function that deopts repeatedly is no longer optimized under the old assumptions.
+
+### Platform constraints
+
+- macOS on ARM64: executable memory needs `MAP_JIT`, per-thread switching between write and execute, and an instruction cache flush after writing.
+- Ordinary iOS apps cannot JIT, so the interpreter must always be good enough on its own.
+- A Rust panic must not unwind through JIT code. Helper functions use `extern "C"`, where a panic aborts.
+
+## Embedding API
+
+```rust
+// A sketch, not final.
+let mut rt = pwjs::Runtime::new();
+let mut cx = rt.new_context();
+let value = cx.eval("1 + 2")?;
+cx.run_microtasks()?;
+```
+
+- A `Runtime` owns the heap; a `Context` is a realm. A runtime runs on a single thread.
+- The host holds JS values through `Root<T>` and never sees a `Gc<T>`.
+- The host provides the module loader and decides when to run microtasks.
+- A heap limit and an interrupt flag can stop scripts that run too long.

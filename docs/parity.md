@@ -1,0 +1,120 @@
+# Parity
+
+Feature coverage of pwjs against ECMAScript, V8 and JSC.
+
+**Currently no feature is implemented.** The milestones in the tables come from the [roadmap](roadmap.md).
+
+## Legend
+
+| Symbol | Meaning |
+|---|---|
+| ⬜ | not started |
+| 🟡 | partial, with the missing part in the notes column |
+| ✅ | done: the related test262 directories pass, except for known failures with a reason |
+| ⛔ | deliberately not planned |
+
+V8 and JSC both support nearly all of ES2024, so the tables mention them only where they differ.
+
+## Syntax and semantics
+
+| Feature | Milestone | pwjs | Notes |
+|---|---|---|---|
+| Variables, operators, control flow | M1 | ⬜ | |
+| Functions, arrow functions, closures | M1 | ⬜ | |
+| `let`/`const` and TDZ | M1 | ⬜ | |
+| Automatic semicolon insertion | M1 | ⬜ | |
+| Strict mode and sloppy mode | M1 | ⬜ | |
+| Object literals, getters/setters | M2 | ⬜ | |
+| `this`, `new`, prototypes | M2 | ⬜ | |
+| Optional chaining, `??`, logical assignment | M2 | ⬜ | |
+| `try`/`catch`/`finally` | M3 | ⬜ | |
+| Destructuring, spread, rest | M4 | ⬜ | |
+| Template literals, tagged templates | M4 | ⬜ | |
+| Classes, private members, static blocks | M4 | ⬜ | |
+| `for...of`, the iterator protocol | M4 | ⬜ | |
+| BigInt | M4 | ⬜ | |
+| `with`, direct `eval` | M4 | ⬜ | forces scopes onto the heap |
+| Annex B | M4 | ⬜ | needed for old web code |
+| Generators | M5 | ⬜ | |
+| `async`/`await`, async generators | M5 | ⬜ | |
+| ES modules, `import()`, top-level `await` | M6 | ⬜ | |
+| Import attributes, JSON modules | M6 | ⬜ | |
+
+## Builtins
+
+| Group | Milestone | pwjs | Notes |
+|---|---|---|---|
+| `Object`, `Function` | M2–M4 | ⬜ | |
+| `Array` | M2–M4 | ⬜ | including `toSorted`, `with`, `findLast` |
+| `Error`, `AggregateError`, `cause` | M3 | ⬜ | |
+| `String`, `Symbol` | M4 | ⬜ | `normalize` needs Unicode data |
+| `Number`, `Math` | M4 | ⬜ | print doubles in their shortest form |
+| `JSON` | M4 | ⬜ | |
+| `Date` | M4 | ⬜ | needs the operating system's time zone data |
+| `Map`, `Set`, `WeakMap`, `WeakSet` | M4 | ⬜ | iterate correctly while being modified |
+| `Object.groupBy`, `Map.groupBy` | M4 | ⬜ | |
+| Iterator helpers | M4 | ⬜ | ES2025 |
+| `Set` operations | M4 | ⬜ | ES2025 |
+| `Promise` | M5 | ⬜ | including `withResolvers`, `try` |
+| `RegExp` | M6 | ⬜ | `v` flag, named groups, lookbehind |
+| `RegExp.escape`, pattern modifiers | M6 | ⬜ | ES2025 |
+| `Proxy`, `Reflect` | M6 | ⬜ | |
+| `ArrayBuffer`, `TypedArray`, `DataView` | M6 | ⬜ | including resizable buffers and `Float16Array` |
+| `SharedArrayBuffer`, `Atomics` | M6 | ⬜ | real sharing between threads needs an agent model |
+| `WeakRef`, `FinalizationRegistry` | M6 | ⬜ | |
+
+## Newer features
+
+Standardization status and V8/JSC support change quickly for this group. Check the [TC39 proposal list](https://github.com/tc39/proposals) before starting on one.
+
+| Feature | Milestone | pwjs |
+|---|---|---|
+| `Array.fromAsync` | after M6 | ⬜ |
+| `Error.isError`, `Math.sumPrecise` | after M6 | ⬜ |
+| `Uint8Array` to and from base64 and hex | after M6 | ⬜ |
+| `using`, `await using` | after M6 | ⬜ |
+| `Temporal` | after M6 | ⬜ |
+| Decorators | unscheduled | ⬜ |
+
+## Differences between V8 and JSC
+
+| Topic | V8 | JSC | pwjs plan |
+|---|---|---|---|
+| Proper tail calls in strict mode | no | yes | follow the spec, revisit if it hinders debugging |
+| `error.stack` format | V8 style | JSC style | V8 style, because many tools parse it |
+| `Error.captureStackTrace` | yes | yes | yes |
+
+`error.stack` is not fully standardized, so test262 is not used to judge it.
+
+## Architecture and performance
+
+| Item | V8 | JSC | pwjs | Milestone | Status |
+|---|---|---|---|---|---|
+| Bytecode | register + accumulator | register | register | M1 | ⬜ |
+| Value | pointer tagging | NaN-boxing | NaN-boxing | M1 | ⬜ |
+| Hidden class | Map | Structure | Structure | M2 | ⬜ |
+| Inline cache | yes | yes | yes | M7 | ⬜ |
+| Baseline JIT | Sparkplug | Baseline | yes | M8 | ⬜ |
+| Mid-tier JIT | Maglev | DFG | no | | ⛔ |
+| Optimizing JIT | TurboFan | FTL | yes | M10 | ⬜ |
+| Generational GC | yes, moving | yes, non-moving | yes, non-moving | M9 | ⬜ |
+| Concurrent GC | yes | yes | unscheduled | | ⬜ |
+| Background-thread JIT | yes | yes | unscheduled | | ⬜ |
+
+## Out of scope
+
+| Item | Reason |
+|---|---|
+| Web APIs, Node APIs | the host's responsibility |
+| WebAssembly ⛔ | needs its own pipeline; the host can use Wasmtime |
+| `Intl` (ECMA-402) | deferred, see [D-09](decisions.md) |
+| Inspector protocol | to be considered after M6 |
+
+## test262 results
+
+Not measured yet. From M3 on, each update adds a row, including the commit of the test262 suite because the number of tests changes over time.
+
+| Date | pwjs commit | test262 commit | Mode | Pass | Fail | Skip |
+|---|---|---|---|---|---|---|
+
+Report the pass rate over all tests, skipped ones included, so that skipping tests does not improve the number.
