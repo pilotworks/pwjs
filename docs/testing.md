@@ -7,7 +7,6 @@ The testing strategy. Not all tools described here exist yet; the "From" column 
 | Unit tests | logic within each crate | M0 |
 | AST and bytecode snapshots | unintended frontend changes | M1 |
 | Parser fuzzing | crashes, hangs, stack overflows | M1 |
-| test262, parse only | syntax wrongly accepted or rejected | M1 |
 | Full test262 | spec violations | M3 |
 | GC stress | missing roots, missing `Trace` | M3 |
 | ASan | memory errors | M1 |
@@ -16,16 +15,42 @@ The testing strategy. Not all tools described here exist yet; the "From" column 
 
 ## test262
 
-- Pin a specific commit and update it in a separate change.
-- Each test runs in a fresh context with a timeout. Run in a child process so that one crash does not ruin the whole run.
-- Tests without a restricting flag must run in both sloppy and strict mode.
-- Read `features` in the metadata to skip features that are not implemented.
+The tests are not part of this repo. Get the version that the lists are for with:
 
-The known-failure list lives in the repo, with a reason on every line. CI fails in two cases:
-- a test outside the list fails;
-- a test on the list passes, which forces the list to be cleaned up.
+```bash
+git clone --depth 1 https://github.com/tc39/test262.git
+```
 
-Parse-only mode is usable from M1, because negative syntax tests do not need the JS harness.
+If upstream has moved on since, fetch the commit in `crates/pwjs_test262/revision.txt` instead, as the CI workflow does. Then run all tests, or only those whose path contains one of the arguments:
+
+```bash
+cargo run --release -p pwjs_test262
+```
+
+```bash
+cargo run --release -p pwjs_test262 -- language/statements/for-in
+```
+
+- Each test runs in a new runtime, inside a child process with a timeout. A crash only fails one test.
+- Tests without a restricting flag run in both sloppy and strict mode.
+- `--failures` prints why tests fail, `--unsupported` counts which features they need.
+
+A test ends up in one of four groups:
+
+| Group | Meaning |
+|---|---|
+| passed | |
+| failed | has to be in `known-failures.txt`, with a reason |
+| unsupported | the engine reported that it does not support something yet |
+| skipped | not run, because of its path, a flag or a feature. The reasons are in `skip.txt` |
+
+The run fails in two cases, and so does CI:
+- a test outside the list of known failures fails;
+- a test on the list does not fail anymore, which forces the list to be cleaned up.
+
+`--update` rewrites the list. New entries get the reason `unclassified`, to be replaced by hand.
+
+When a feature is added, remove it from `skip.txt` and from `MISSING_GLOBALS` in `worker.rs`. When updating to a newer test262, change `revision.txt` in the same commit as the lists, and nothing else.
 
 ## GC stress
 

@@ -19,16 +19,16 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 
 | Feature | Milestone | pwjs | Notes |
 |---|---|---|---|
-| Variables, operators, control flow | M1 | 🟡 | not checked with test262 yet |
-| Functions, arrow functions, closures | M1 | 🟡 | not checked with test262 yet |
-| `let`/`const` and TDZ | M1 | 🟡 | not checked with test262 yet |
-| Automatic semicolon insertion | M1 | 🟡 | not checked with test262 yet |
-| Strict mode and sloppy mode | M1 | 🟡 | not checked with test262 yet |
-| Object literals, getters/setters | M2 | 🟡 | not checked with test262 yet |
-| `this`, `new`, prototypes | M2 | 🟡 | no `new.target` yet; not checked with test262 yet |
-| Optional chaining, `??`, logical assignment | M2 | 🟡 | not checked with test262 yet |
-| `for...in` | M2 | 🟡 | not checked with test262 yet |
-| `throw`, `try`/`catch`/`finally` | M3 | 🟡 | not checked with test262 yet |
+| Variables, operators, control flow | M1 | 🟡 | test262 passes, apart from tests that need later features |
+| Functions, arrow functions, closures | M1 | 🟡 | test262 passes, apart from tests that need later features |
+| `let`/`const` and TDZ | M1 | 🟡 | test262 passes, apart from tests that need later features |
+| Automatic semicolon insertion | M1 | ✅ | |
+| Strict mode and sloppy mode | M1 | 🟡 | test262 passes, apart from tests that need later features |
+| Object literals, getters/setters | M2 | 🟡 | test262 passes, apart from tests that need later features |
+| `this`, `new`, prototypes | M2 | 🟡 | no `new.target` yet; test262 passes, apart from tests that need later features |
+| Optional chaining, `??`, logical assignment | M2 | 🟡 | test262 passes, apart from tests that need later features |
+| `for...in` | M2 | 🟡 | test262 passes, apart from tests that need later features |
+| `throw`, `try`/`catch`/`finally` | M3 | 🟡 | test262 passes, apart from tests that need later features |
 | Destructuring, spread, rest | M4 | ⬜ | |
 | Template literals, tagged templates | M4 | ⬜ | |
 | Classes, private members, static blocks | M4 | ⬜ | |
@@ -48,8 +48,8 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | `Object`, `Function` | M2–M4 | 🟡 | missing `Object.fromEntries`, `Object.groupBy`, `Symbol`-related parts and creating functions from strings |
 | `Array` | M2–M4 | 🟡 | missing iterators, `from`, `flat`, `flatMap`, `copyWithin`, `toSorted`, `toReversed`, `toSpliced`, `with` and `Symbol.species` |
 | `Error` and its subclasses, `cause` | M3 | 🟡 | `AggregateError` needs iterators, so it comes with M4 |
-| `String`, `Symbol` | M4 | ⬜ | `normalize` needs Unicode data |
-| `Number`, `Math` | M4 | ⬜ | print doubles in their shortest form |
+| `String`, `Symbol` | M4 | 🟡 | only conversion with `String` and `fromCharCode`. `normalize` needs Unicode data |
+| `Number`, `Math` | M4 | 🟡 | `Math` is complete. `Number` misses `toFixed`, `toPrecision`, `toExponential`, `toLocaleString` and `toString` with a radix |
 | `JSON` | M4 | ⬜ | |
 | `Date` | M4 | ⬜ | needs the operating system's time zone data |
 | `Map`, `Set`, `WeakMap`, `WeakSet` | M4 | ⬜ | iterate correctly while being modified |
@@ -86,6 +86,8 @@ Standardization status and V8/JSC support change quickly for this group. Check t
 | `Error.captureStackTrace` | yes | yes | yes |
 | Order of global functions and `var`s in `for...in` | as in the source | not checked | functions first, as in the spec |
 
+In strict mode, `missing = value` looks up the variable only after evaluating the value. The spec wants it before, which makes a difference if the value creates the variable. This is the only known failure in test262 that is not about a missing feature.
+
 `error.stack` is not fully standardized, so test262 is not used to judge it.
 
 ## Architecture and performance
@@ -114,9 +116,10 @@ Standardization status and V8/JSC support change quickly for this group. Check t
 
 ## test262 results
 
-Not measured yet. From M3 on, each update adds a row, including the commit of the test262 suite because the number of tests changes over time.
+Each update adds a row, including the commit of the test262 suite because the number of tests changes over time. Every test counts once for each mode it runs in. `docs/testing.md` explains the groups.
 
-| Date | pwjs commit | test262 commit | Mode | Pass | Fail | Skip |
-|---|---|---|---|---|---|---|
+| Date | pwjs | test262 | Total | Passed | Failed | Unsupported | Skipped |
+|---|---|---|---|---|---|---|---|
+| 2026-12-25 | end of M3 | `3bdf15a6` | 103,970 | 20,892 (20.1%) | 197 | 11,447 | 71,434 |
 
 Report the pass rate over all tests, skipped ones included, so that skipping tests does not improve the number.

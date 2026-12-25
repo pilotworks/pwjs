@@ -127,6 +127,8 @@ ops! {
     SetKeyed [Src Src Src] [Ic],
     /// Destination, object, key.
     DeleteProperty [Dst Src Src] [],
+    /// Throws if the value is `undefined` or `null`, which have no properties.
+    CheckObject [Src] [],
     /// Converts a key ahead of time, so that using it twice converts it once.
     ToPropertyKey [Dst Src] [],
     NewObject [Dst] [],

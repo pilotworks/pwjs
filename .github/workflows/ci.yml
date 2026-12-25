@@ -35,3 +35,18 @@ jobs:
           cargo test -p pwjs --locked --release
         env:
           PWJS_GC_STRESS: 1
+
+  test262:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Get test262
+        run: |
+          git init -q test262
+          git -C test262 fetch -q --depth 1 https://github.com/tc39/test262.git "$(cat crates/pwjs_test262/revision.txt)"
+          git -C test262 checkout -q FETCH_HEAD
+      - run: cargo run --release --locked -p pwjs_test262

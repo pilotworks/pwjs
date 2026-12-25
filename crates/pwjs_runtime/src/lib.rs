@@ -16,6 +16,8 @@ mod errors;
 mod gc;
 mod globals;
 mod interpreter;
+mod math;
+mod numbers;
 mod object;
 mod operators;
 mod property;

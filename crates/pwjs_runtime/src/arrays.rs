@@ -11,7 +11,7 @@ use crate::elements::Elements;
 use crate::error::ErrorKind;
 use crate::object::{Object, ObjectKind, is_callable};
 use crate::operators::{is_nullish, same_value, strict_equals};
-use crate::property::{Attributes, PropertyKey};
+use crate::property::{Attributes, Descriptor, PropertyKey};
 use crate::rooted::RootedVec;
 use crate::value::Value;
 use crate::vm::Vm;
@@ -91,7 +91,7 @@ impl Vm {
     }
 
     /// <https://tc39.es/ecma262/#sec-tointegerorinfinity>
-    fn to_integer(&mut self, value: Value) -> Result<f64> {
+    pub(crate) fn to_integer(&mut self, value: Value) -> Result<f64> {
         let n = self.to_number(value)?;
         // Adding zero turns -0 into 0.
         Ok(if n.is_nan() { 0.0 } else { n.trunc() + 0.0 })
@@ -154,6 +154,33 @@ impl Vm {
         self.set_value(Value::from_cell(object), key, number(length), true)
     }
 
+    /// Returns `Array`.
+    fn array_constructor(&mut self) -> Gc<Object> {
+        self.array_class
+            .expect("set when the builtins were installed")
+    }
+
+    /// <https://tc39.es/ecma262/#sec-createdatapropertyorthrow>
+    fn create_property(
+        &mut self,
+        object: Gc<Object>,
+        key: PropertyKey,
+        value: Value,
+    ) -> Result<()> {
+        let descriptor = Descriptor {
+            value: Some(value),
+            writable: Some(true),
+            enumerable: Some(true),
+            configurable: Some(true),
+            ..Descriptor::default()
+        };
+        if self.define_own_property(object, key, descriptor) {
+            return Ok(());
+        }
+        let message = format!("cannot define `{}`", key.to_string_lossy());
+        Err(self.throw(ErrorKind::TypeError, message))
+    }
+
     fn check_callable(&mut self, value: Value) -> Result {
         if is_callable(value) {
             Ok(value)
@@ -192,7 +219,7 @@ pub(crate) fn array_constructor(vm: &mut Vm, _: Value, args: &[Value]) -> Result
             let length = vm.to_array_length(*length)?;
             vm.new_array(length)
         }
-        _ => return array_of(vm, Value::UNDEFINED, args),
+        _ => return Ok(array_with(vm, args)),
     };
     Ok(Value::from_cell(array))
 }
@@ -202,10 +229,29 @@ pub(crate) fn array_is_array(_: &mut Vm, _: Value, args: &[Value]) -> Result {
     Ok(Value::from_bool(object.is_some_and(|o| o.is_array())))
 }
 
-pub(crate) fn array_of(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
-    let values = RootedVec::new(vm);
-    values.extend(args);
-    Ok(Value::from_cell(vm.array_from(&values)))
+/// <https://tc39.es/ecma262/#sec-array.of>
+pub(crate) fn array_of(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let class = this
+        .downcast::<Object>()
+        .filter(|class| class.is_constructor());
+    if class.is_none() || class == Some(vm.array_constructor()) {
+        return Ok(array_with(vm, args));
+    }
+    let length = number(args.len() as u64);
+    let array = vm.construct(this, &[length])?;
+    let object = vm.to_object(array)?;
+    for (value, index) in args.iter().zip(0..) {
+        let key = key_at(vm, index);
+        vm.create_property(object, key, *value)?;
+    }
+    vm.put_length(object, args.len() as u64)?;
+    Ok(array)
+}
+
+fn array_with(vm: &mut Vm, values: &[Value]) -> Value {
+    let list = RootedVec::new(vm);
+    list.extend(values);
+    Value::from_cell(vm.array_from(&list))
 }
 
 // Access from the ends
@@ -411,6 +457,9 @@ fn sort(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     }
     let object = vm.to_object(this)?;
     let length = vm.length_of(object)?;
+    if length < 2 {
+        return Ok(Value::from_cell(object));
+    }
     // `undefined` sorts after everything else, and holes after that.
     let values = RootedVec::new(vm);
     let mut undefined = 0;
@@ -492,6 +541,9 @@ fn sorted_order(vm: &mut Vm, values: &RootedVec, compare: Value) -> Result<Vec<u
 fn index_of(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let object = vm.to_object(this)?;
     let length = vm.length_of(object)?;
+    if length == 0 {
+        return Ok(Value::from_i32(-1));
+    }
     let start = vm.to_position(arg(args, 1), length, 0)?;
     for index in start..length {
         if let Some(value) = vm.get_present(object, index)?
@@ -506,6 +558,9 @@ fn index_of(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
 fn last_index_of(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let object = vm.to_object(this)?;
     let length = vm.length_of(object)?;
+    if length == 0 {
+        return Ok(Value::from_i32(-1));
+    }
     // Unlike elsewhere, passing `undefined` is not the same as passing nothing.
     let end = match args.get(1) {
         Some(from) => {
@@ -532,6 +587,9 @@ fn last_index_of(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
 fn includes(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let object = vm.to_object(this)?;
     let length = vm.length_of(object)?;
+    if length == 0 {
+        return Ok(Value::FALSE);
+    }
     let start = vm.to_position(arg(args, 1), length, 0)?;
     let wanted = arg(args, 0);
     for index in start..length {

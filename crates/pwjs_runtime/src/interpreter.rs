@@ -372,6 +372,10 @@ impl Vm {
                     }
                     set!(a, Value::from_bool(deleted));
                 }
+                Op::CheckObject => {
+                    let value = get!(a);
+                    check!(self.check_has_properties(value, "read"));
+                }
                 Op::ToPropertyKey => {
                     let value = get!(b);
                     // An int32 is as good as its key.
@@ -681,7 +685,7 @@ impl Vm {
                 code.mapped_params
                     .iter()
                     .take(count as usize)
-                    .copied()
+                    .map(|slot| slot.map(|slot| (slot, Attributes::DEFAULT)))
                     .collect(),
             ),
         };

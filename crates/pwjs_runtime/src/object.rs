@@ -64,20 +64,26 @@ pub(crate) struct ArrayLength {
 #[derive(Default)]
 pub(crate) struct MappedArguments {
     pub env: Option<Gc<Environment>>,
-    /// The environment slot for each index that is still mapped. Those have no
-    /// entry in `elements`.
-    pub slots: RefCell<Vec<Option<u32>>>,
+    /// The environment slot for each index that is still mapped, with its
+    /// attributes. Those have no entry in `elements`.
+    pub slots: RefCell<Vec<Option<(u32, Attributes)>>>,
 }
 
 impl MappedArguments {
-    fn get(&self, index: u32) -> Option<(Gc<Environment>, usize)> {
-        let slot = self.slots.borrow().get(index as usize).copied()??;
-        Some((self.env?, slot as usize))
+    fn get(&self, index: u32) -> Option<(Gc<Environment>, usize, Attributes)> {
+        let (slot, attributes) = self.slots.borrow().get(index as usize).copied()??;
+        Some((self.env?, slot as usize, attributes))
     }
 
     fn unmap(&self, index: u32) {
         if let Some(slot) = self.slots.borrow_mut().get_mut(index as usize) {
             *slot = None;
+        }
+    }
+
+    fn set_attributes(&self, index: u32, new: Attributes) {
+        if let Some(Some((_, attributes))) = self.slots.borrow_mut().get_mut(index as usize) {
+            *attributes = new;
         }
     }
 }
@@ -103,7 +109,7 @@ pub(crate) struct Function {
 pub(crate) type NativeCall = Box<dyn Fn(&mut Vm, Value, &[Value]) -> Result<Value, Throw>>;
 
 /// A function implemented by the engine or the host. Gets `this` and the
-/// arguments.
+/// arguments. For constructors, `this` is empty in a call by `new`.
 pub(crate) struct NativeFunction {
     pub name: String,
     pub length: u32,
@@ -230,6 +236,15 @@ impl Vm {
         let attributes = Attributes::CONFIGURABLE;
         self.define(object, self.names.length, length, attributes);
         self.define(object, self.names.name, name, attributes);
+        if has_prototype && object.as_function().is_some_and(|f| !f.code.strict) {
+            // These hide the ones of `Function.prototype`, which throw. Some engines
+            // give them a value while the function runs, but the spec does not ask
+            // for that.
+            for name in ["arguments", "caller"] {
+                let key = self.key_from_str(name);
+                self.define(object, key, Value::UNDEFINED, Attributes::NONE);
+            }
+        }
         if has_prototype {
             let prototype = self.new_object(Some(self.object_prototype));
             let constructor = Value::from_cell(object);
@@ -254,12 +269,10 @@ impl Vm {
         match key {
             PropertyKey::Index(index) => {
                 if let ObjectKind::Arguments(mapped) = &object.kind
-                    && let Some((env, slot)) = mapped.get(index)
+                    && let Some((env, slot, attributes)) = mapped.get(index)
                 {
-                    return Some(Slot {
-                        value: env.get(slot),
-                        attributes: Attributes::DEFAULT,
-                    });
+                    let value = env.get(slot);
+                    return Some(Slot { value, attributes });
                 }
                 object.elements.borrow().get(index)
             }
@@ -321,11 +334,13 @@ impl Vm {
                     length.value.set(index + 1);
                 }
                 ObjectKind::Arguments(mapped) => {
-                    if let Some((env, slot)) = mapped.get(index) {
+                    if let Some((env, slot, _)) = mapped.get(index) {
                         if !attributes.has(Attributes::ACCESSOR) {
                             env.set(slot, value);
                         }
-                        if attributes == Attributes::DEFAULT {
+                        // It stays the same variable for as long as it can change.
+                        if attributes.has(Attributes::WRITABLE) {
+                            mapped.set_attributes(index, attributes);
                             return;
                         }
                         mapped.unmap(index);
@@ -730,7 +745,8 @@ impl Vm {
                 let this = vm.new_instance(object)?;
                 vm.execute(object, this, args, true)
             }
-            ObjectKind::Native(native) => (native.call)(vm, Value::UNDEFINED, args),
+            // Tells the function that this is not a normal call.
+            ObjectKind::Native(native) => (native.call)(vm, Value::EMPTY, args),
             ObjectKind::Bound(bound) => {
                 let all = vm.bound_args(bound, args);
                 vm.construct(Value::from_cell(bound.target), &all.values())

@@ -171,7 +171,7 @@ impl Vm {
 }
 
 /// <https://tc39.es/ecma262/#sec-numeric-types-number-exponentiate>
-fn exponentiate(base: f64, exponent: f64) -> f64 {
+pub(crate) fn exponentiate(base: f64, exponent: f64) -> f64 {
     // Where JS differs from IEEE 754.
     if exponent.is_nan() || (base.abs() == 1.0 && exponent.is_infinite()) {
         return f64::NAN;

@@ -1422,6 +1422,7 @@ impl<'a, 't> Compiler<'a, 't> {
                 key = self.protect(key, mark, &[later]);
                 let is_literal = matches!(expr.kind, ExprKind::Number(_) | ExprKind::String(_));
                 if twice && !is_literal {
+                    self.builder.emit_at(source, Op::CheckObject, &[object]);
                     let converted = self.builder.alloc();
                     self.builder
                         .emit_at(source, Op::ToPropertyKey, &[converted, key]);

@@ -2,7 +2,7 @@
 
 pwjs is a JavaScript engine written in Rust, modeled on the architecture of JavaScriptCore.
 
-**Status: M3 is in progress. Scripts run with objects, arrays, exceptions, basic builtins and GC. The test262 runner is missing.** Update this line at each new milestone.
+**Status: M3 is done. Scripts run with objects, arrays, exceptions, basic builtins and GC, and test262 is in CI.** Next is M4. Update this line at each new milestone.
 
 ## Read before changing things
 
@@ -25,7 +25,7 @@ cargo run -p pwjs_cli -- --dump-bytecode script.js
 
 After changing the runtime, also run the tests with `PWJS_GC_STRESS=1`, in debug and release. After changing `unsafe` code, also run ASan as described in `docs/testing.md`.
 
-From M3 there is also `cargo run -p pwjs_test262 --release -- <path or filter>`.
+For test262, see `docs/testing.md`. In short: `cargo run -p pwjs_test262 --release -- <part of a path>`.
 
 ## Architectural invariants
 

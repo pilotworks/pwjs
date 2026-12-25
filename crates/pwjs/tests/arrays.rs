@@ -440,7 +440,7 @@ fn object_builtins() {
         ),
         (
             "return Object.getOwnPropertyNames(function f(a) {})",
-            "['length','name','prototype']",
+            "['length','name','arguments','caller','prototype']",
         ),
     ]);
     assert_errors(

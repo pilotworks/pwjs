@@ -1528,6 +1528,7 @@ impl<'a> Parser<'a> {
             }
             T::Class => return Err(self.unsupported("classes")),
             T::Import => return Err(self.unsupported("import")),
+            T::Super => return Err(self.unsupported("super")),
             _ => return Err(self.unexpected(Some("an expression"))),
         };
         Ok(self.expr(start, kind))

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::ptr::NonNull;
 use std::rc::Rc;
 
@@ -41,6 +42,8 @@ pub struct Vm {
     pub(crate) object_prototype: Gc<Object>,
     pub(crate) function_prototype: Gc<Object>,
     pub(crate) array_prototype: Gc<Object>,
+    /// `Array` itself.
+    pub(crate) array_class: Option<Gc<Object>>,
     /// Throws for the `callee` of a strict `arguments` object.
     pub(crate) throw_type_error: Value,
     /// The arrays being joined, to notice one that contains itself.
@@ -52,6 +55,7 @@ pub struct Vm {
     pub(crate) error_prototypes: [Gc<Object>; 7],
     /// The frame of the innermost JS function that is running.
     pub(crate) top_frame: Option<Frame>,
+    pub(crate) random_state: u64,
     /// Set while a [`Throw`] is on its way.
     pub(crate) pending: Option<Pending>,
 }
@@ -153,6 +157,7 @@ impl Vm {
             object_prototype,
             function_prototype,
             array_prototype,
+            array_class: None,
             throw_type_error: Value::UNDEFINED,
             joining: Vec::new(),
             number_prototype,
@@ -161,6 +166,8 @@ impl Vm {
             error_prototypes,
             top_frame: None,
             pending: None,
+            // The standard library seeds its hash maps with random numbers.
+            random_state: RandomState::new().hash_one(0) | 1,
         };
         vm.install_builtins();
         // For debugging: collect before every Nth allocation.

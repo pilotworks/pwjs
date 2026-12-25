@@ -1,0 +1,104 @@
+# Tests that fail, each with the reason. `cargo run -p pwjs_test262 --release --
+# --update` adds new failures as `unclassified` and removes tests that pass by now.
+#
+# A test that fails in one mode only has `(strict)` or `(sloppy)` after its path.
+test/built-ins/Array/prototype/at/index-non-numeric-argument-tointeger-invalid.js: needs Symbol, M4
+test/built-ins/Array/prototype/concat/create-ctor-non-object.js: needs Symbol.species, M4
+test/built-ins/Array/prototype/concat/create-ctor-poisoned.js: needs Symbol.species, M4
+test/built-ins/Array/prototype/every/15.4.4.16-1-10.js: needs Math[Symbol.toStringTag], M4
+test/built-ins/Array/prototype/filter/15.4.4.20-1-10.js: needs Math[Symbol.toStringTag], M4
+test/built-ins/Array/prototype/filter/create-ctor-non-object.js: needs Symbol.species, M4
+test/built-ins/Array/prototype/filter/create-ctor-poisoned.js: needs Symbol.species, M4
+test/built-ins/Array/prototype/forEach/15.4.4.18-1-10.js: needs Math[Symbol.toStringTag], M4
+test/built-ins/Array/prototype/map/15.4.4.19-1-10.js: needs Math[Symbol.toStringTag], M4
+test/built-ins/Array/prototype/map/create-ctor-non-object.js: needs Symbol.species, M4
+test/built-ins/Array/prototype/map/create-ctor-poisoned.js: needs Symbol.species, M4
+test/built-ins/Array/prototype/reduce/15.4.4.21-1-10.js: needs Math[Symbol.toStringTag], M4
+test/built-ins/Array/prototype/reduceRight/15.4.4.22-1-10.js: needs Math[Symbol.toStringTag], M4
+test/built-ins/Array/prototype/slice/create-ctor-non-object.js: needs Symbol.species, M4
+test/built-ins/Array/prototype/slice/create-ctor-poisoned.js: needs Symbol.species, M4
+test/built-ins/Array/prototype/some/15.4.4.17-1-10.js: needs Math[Symbol.toStringTag], M4
+test/built-ins/Array/prototype/sort/stability-2048-elements.js: needs all methods of String, M4
+test/built-ins/Array/prototype/sort/stability-513-elements.js: needs all methods of String, M4
+test/built-ins/Array/prototype/splice/create-ctor-non-object.js: needs Symbol.species, M4
+test/built-ins/Array/prototype/splice/create-ctor-poisoned.js: needs Symbol.species, M4
+test/built-ins/Boolean/prototype/valueOf/S15.6.4.3_A2_T3.js: needs Date, M4
+test/built-ins/Function/prototype/apply/argarray-not-object.js: needs Symbol, M4
+test/built-ins/Function/prototype/bind/15.3.4.5-2-7.js: needs JSON, M4
+test/built-ins/Number/prototype/S15.7.4_A3.3.js: needs all methods of Number, M4
+test/built-ins/Number/prototype/S15.7.4_A3.5.js: needs all methods of Number, M4
+test/built-ins/Number/prototype/S15.7.4_A3.6.js: needs all methods of Number, M4
+test/built-ins/Number/prototype/S15.7.4_A3.7.js: needs all methods of Number, M4
+test/built-ins/Object/S15.2.1.1_A1_T1.js: needs toLocaleString, M4
+test/built-ins/Object/S15.2.1.1_A1_T2.js: needs toLocaleString, M4
+test/built-ins/Object/S15.2.1.1_A1_T3.js: needs toLocaleString, M4
+test/built-ins/Object/S15.2.1.1_A1_T4.js: needs toLocaleString, M4
+test/built-ins/Object/S15.2.1.1_A1_T5.js: needs toLocaleString, M4
+test/built-ins/Object/create/15.2.3.5-4-297.js: needs Date, M4
+test/built-ins/Object/defineProperty/15.2.3.6-4-591.js: needs Date, M4
+test/built-ins/Object/defineProperty/15.2.3.6-4-621.js: needs all methods of String, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-10.js: needs decodeURI and the like, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-11.js: needs decodeURI and the like, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-33.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-63.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-64.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-65.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-66.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-67.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-68.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-69.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-70.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-71.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-72.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-73.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-75.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-77.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-79.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-80.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-81.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-82.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-9.js: needs decodeURI and the like, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-90.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-91.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-92.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyDescriptor/15.2.3.3-4-93.js: needs all methods of String and Number, M4
+test/built-ins/Object/getOwnPropertyNames/15.2.3.4-4-1.js: needs JSON, M4
+test/built-ins/Object/prototype/propertyIsEnumerable/S15.2.4.7_A2_T2.js: needs all methods of String, M4
+test/built-ins/Object/seal/seal-bigint64array.js: needs typed arrays, M6
+test/built-ins/Object/seal/seal-biguint64array.js: needs typed arrays, M6
+test/built-ins/Object/seal/seal-float32array.js: needs typed arrays, M6
+test/built-ins/Object/seal/seal-int16array.js: needs typed arrays, M6
+test/built-ins/Object/seal/seal-int32array.js: needs typed arrays, M6
+test/built-ins/Object/seal/seal-uint16array.js: needs typed arrays, M6
+test/built-ins/Object/seal/seal-uint32array.js: needs typed arrays, M6
+test/built-ins/Object/seal/seal-uint8clampedarray.js: needs typed arrays, M6
+test/built-ins/Object/seal/seal-weakset.js: needs WeakSet, M4
+test/built-ins/String/fromCharCode/S9.7_A1.js: needs all methods of String, M4
+test/built-ins/String/fromCharCode/S9.7_A2.1.js: needs all methods of String, M4
+test/built-ins/String/fromCharCode/S9.7_A2.2.js: needs all methods of String, M4
+test/built-ins/String/fromCharCode/S9.7_A3.1_T1.js: needs all methods of String, M4
+test/built-ins/String/fromCharCode/S9.7_A3.1_T2.js: needs all methods of String, M4
+test/built-ins/String/fromCharCode/S9.7_A3.1_T3.js: needs all methods of String, M4
+test/built-ins/String/fromCharCode/S9.7_A3.1_T4.js: needs all methods of String, M4
+test/built-ins/String/fromCharCode/S9.7_A3.2_T1.js: needs all methods of String, M4
+test/harness/assert-samevalue-zeros.js: needs all methods of String, M4
+test/language/expressions/assignment/destructuring/obj-prop-__proto__dup.js: needs destructuring, M4
+test/language/expressions/property-accessors/S11.2.1_A3_T2.js: needs all methods of Number, M4
+test/language/expressions/property-accessors/S11.2.1_A3_T3.js: needs all methods of String, M4
+test/language/expressions/property-accessors/S11.2.1_A4_T1.js: needs Date, M4
+test/language/expressions/property-accessors/S11.2.1_A4_T5.js: needs all methods of String, M4
+test/language/expressions/typeof/built-in-ordinary-objects-no-call.js: needs Reflect, M6
+test/language/function-code/10.4.3-1-100-s.js: needs all methods of String, M4
+test/language/function-code/10.4.3-1-100gs.js: needs all methods of String, M4
+test/language/function-code/10.4.3-1-101-s.js: needs all methods of String, M4
+test/language/function-code/10.4.3-1-101gs.js: needs all methods of String, M4
+test/language/function-code/10.4.3-1-102-s.js: needs all methods of String, M4
+test/language/function-code/10.4.3-1-102gs.js: needs all methods of String, M4
+test/language/identifier-resolution/assign-to-global-undefined.js: finds out that the variable does not exist only after evaluating the value
+test/language/source-text/6.1.js: needs all methods of String, M4
+test/language/statements/for-in/S12.6.4_A5.1.js: needs all methods of String, M4
+test/language/statements/for-in/S12.6.4_A5.js: needs all methods of String, M4
+test/language/statements/for-in/S12.6.4_A6.1.js: needs all methods of String, M4
+test/language/statements/for-in/S12.6.4_A6.js: needs all methods of String, M4
+test/language/statements/for-in/S12.6.4_A7_T1.js: needs all methods of String, M4
+test/language/statements/for-in/S12.6.4_A7_T2.js: needs all methods of String, M4

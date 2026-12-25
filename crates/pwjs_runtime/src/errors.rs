@@ -244,7 +244,7 @@ fn construct(vm: &mut Vm, kind: ErrorKind, args: &[Value]) -> Result {
     Ok(Value::from_cell(error))
 }
 
-fn to_string_value(vm: &mut Vm, value: Value) -> Result {
+pub(crate) fn to_string_value(vm: &mut Vm, value: Value) -> Result {
     let mut units = Vec::new();
     vm.append_string(value, &mut units)?;
     Ok(vm.new_string(units))

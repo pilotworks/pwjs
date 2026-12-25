@@ -66,12 +66,14 @@ impl Vm {
             object_prototype,
             function_prototype,
             array_prototype,
+            array_class,
             throw_type_error,
             joining,
             number_prototype,
             string_prototype,
             boolean_prototype,
             pending: exception,
+            random_state: _,
             top_frame: _,
             error_prototypes,
         } = self;
@@ -91,6 +93,7 @@ impl Vm {
             names.all().trace(tracer);
             null_structure.trace(tracer);
             throw_type_error.trace(tracer);
+            array_class.trace(tracer);
             joining.trace(tracer);
             for object in [
                 global_object,

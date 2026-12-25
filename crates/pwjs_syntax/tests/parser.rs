@@ -682,6 +682,7 @@ fn strict_mode_errors() {
 fn syntax_for_later_milestones_is_reported_as_unsupported() {
     for (source, feature) in [
         ("new.target", "new.target"),
+        ("({ a() { super.b } })", "super"),
         ("a.#b", "private members"),
         ("({...a})", "spread"),
         ("({*a() {}})", "generators"),

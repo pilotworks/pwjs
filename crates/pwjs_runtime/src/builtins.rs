@@ -4,9 +4,10 @@
 use pwjs_gc::Gc;
 
 use crate::arrays::{ARRAY_METHODS, array_constructor, array_is_array, array_of};
-use crate::cells::JsString;
+use crate::cells::{Accessor, JsString};
 use crate::convert::to_boolean;
 use crate::error::{ErrorKind, Throw};
+use crate::errors::to_string_value;
 use crate::object::{
     BoundFunction, NativeCall, NativeFunction, Object, ObjectKind, accessor, is_callable,
 };
@@ -95,6 +96,7 @@ impl Vm {
         let prototype = self.array_prototype;
         self.define_methods(prototype, &ARRAY_METHODS);
         let class = self.define_class("Array", 1, Box::new(array_constructor), prototype);
+        self.array_class = Some(class);
         let methods: [(&str, u32, Builtin); 2] =
             [("isArray", 1, array_is_array), ("of", 0, array_of)];
         self.define_methods(class, &methods);
@@ -106,23 +108,48 @@ impl Vm {
             length: 0,
             is_constructor: false,
             call: Box::new(|vm: &mut Vm, _, _| {
-                let message = "`callee` is not available in strict mode";
+                let message = "`caller`, `callee` and `arguments` of functions are not available";
                 Err(vm.throw(ErrorKind::TypeError, message))
             }),
         });
+        restrict(self, Value::from_cell(thrower), true).expect("nothing here can throw");
         self.throw_type_error = Value::from_cell(thrower);
-
-        for prototype in [
-            self.number_prototype,
-            self.string_prototype,
-            self.boolean_prototype,
-        ] {
-            let methods: [(&str, u32, Builtin); 2] = [
-                ("toString", 0, primitive_to_string),
-                ("valueOf", 0, primitive_value_of),
-            ];
-            self.define_methods(prototype, &methods);
+        let (get, set) = (self.throw_type_error, self.throw_type_error);
+        for name in ["arguments", "caller"] {
+            let key = self.key_from_str(name);
+            let accessor = Value::from_cell(self.alloc(Accessor { get, set }));
+            let attributes = Attributes::ACCESSOR | Attributes::CONFIGURABLE;
+            self.define(self.function_prototype, key, accessor, attributes);
         }
+
+        let prototype = self.number_prototype;
+        let methods: [(&str, u32, Builtin); 2] = [
+            ("toString", 1, number_to_string_method),
+            ("valueOf", 0, number_value_of),
+        ];
+        self.define_methods(prototype, &methods);
+        self.define_class("Number", 1, Box::new(number_constructor), prototype);
+
+        let prototype = self.string_prototype;
+        let methods: [(&str, u32, Builtin); 2] = [
+            ("toString", 0, string_value_of),
+            ("valueOf", 0, string_value_of),
+        ];
+        self.define_methods(prototype, &methods);
+        let class = self.define_class("String", 1, Box::new(string_constructor), prototype);
+        let methods: [(&str, u32, Builtin); 1] = [("fromCharCode", 1, string_from_char_code)];
+        self.define_methods(class, &methods);
+
+        let prototype = self.boolean_prototype;
+        let methods: [(&str, u32, Builtin); 2] = [
+            ("toString", 0, boolean_to_string),
+            ("valueOf", 0, boolean_value_of),
+        ];
+        self.define_methods(prototype, &methods);
+        self.define_class("Boolean", 1, Box::new(boolean_constructor), prototype);
+
+        self.install_number_functions();
+        self.install_math();
     }
 
     pub(crate) fn new_native(&mut self, function: NativeFunction) -> Gc<Object> {
@@ -665,31 +692,99 @@ fn function_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
 
 // Number, String and Boolean
 
-/// Returns the primitive value of a primitive or its object form.
-fn primitive_value_of(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
-    match this.downcast::<Object>() {
-        None if vm.primitive_prototype(this).is_some() => return Ok(this),
-        Some(object) => {
-            if let ObjectKind::Primitive(value) = object.kind {
-                return Ok(value);
-            }
-        }
-        None => {}
+/// Returns the result of converting to a primitive: that itself, or an object for
+/// a call by `new`.
+fn primitive_result(vm: &mut Vm, this: Value, value: Value) -> Result {
+    if this.is_empty() {
+        return vm.to_object(value).map(Value::from_cell);
     }
-    let message = "this method needs a number, string or boolean";
+    Ok(value)
+}
+
+fn number_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let number = match args.first() {
+        Some(value) => vm.to_number(*value)?,
+        None => 0.0,
+    };
+    primitive_result(vm, this, Value::from_f64(number))
+}
+
+fn string_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let mut units = Vec::new();
+    if let Some(value) = args.first() {
+        vm.append_string(*value, &mut units)?;
+    }
+    let string = vm.new_string(units);
+    primitive_result(vm, this, string)
+}
+
+/// <https://tc39.es/ecma262/#sec-string.fromcharcode>
+fn string_from_char_code(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+    let units = args.iter().map(|value| Ok(vm.to_int32(*value)? as u16));
+    let units = units.collect::<Result<Vec<_>>>()?;
+    Ok(vm.new_string(units))
+}
+
+fn boolean_constructor(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let value = Value::from_bool(to_boolean(arg(args, 0)));
+    primitive_result(vm, this, value)
+}
+
+/// Returns the primitive value of `this`, which may be in its object form. Throws
+/// if it does not have the type that `is_type` checks for.
+fn primitive_value_of(
+    vm: &mut Vm,
+    this: Value,
+    is_type: fn(Value) -> bool,
+    type_name: &str,
+) -> Result {
+    let value = match this
+        .downcast::<Object>()
+        .as_ref()
+        .map(|object| &object.kind)
+    {
+        Some(ObjectKind::Primitive(value)) => *value,
+        _ => this,
+    };
+    if is_type(value) {
+        return Ok(value);
+    }
+    let message = format!("this method needs a {type_name}");
     Err(vm.throw(ErrorKind::TypeError, message))
 }
 
-fn primitive_to_string(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
-    let value = primitive_value_of(vm, this, args)?;
-    if value.is_number() && !arg(args, 0).is_undefined() {
+fn number_value_of(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
+    primitive_value_of(vm, this, Value::is_number, "number")
+}
+
+fn number_to_string_method(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let value = number_value_of(vm, this, args)?;
+    let radix = match arg(args, 0) {
+        radix if radix.is_undefined() => 10.0,
+        radix => vm.to_integer(radix)?,
+    };
+    if !(2.0..=36.0).contains(&radix) {
+        let message = "a radix must be between 2 and 36";
+        return Err(vm.throw(ErrorKind::RangeError, message));
+    }
+    if radix != 10.0 {
         let message = "Number.prototype.toString with a radix";
         return Err(vm.throw(ErrorKind::Unsupported, message));
     }
-    if value.downcast::<JsString>().is_some() {
-        return Ok(value);
-    }
-    let mut units = Vec::new();
-    vm.append_string(value, &mut units)?;
-    Ok(vm.new_string(units))
+    to_string_value(vm, value)
+}
+
+fn string_value_of(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
+    let is_string = |value: Value| value.downcast::<JsString>().is_some();
+    primitive_value_of(vm, this, is_string, "string")
+}
+
+fn boolean_value_of(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
+    let is_boolean = |value: Value| value.as_bool().is_some();
+    primitive_value_of(vm, this, is_boolean, "boolean")
+}
+
+fn boolean_to_string(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let value = boolean_value_of(vm, this, args)?;
+    to_string_value(vm, value)
 }

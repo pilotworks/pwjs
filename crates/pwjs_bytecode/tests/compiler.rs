@@ -271,6 +271,7 @@ fn members() {
         "(a, b) => { a.x = b; a[b] += 1 }",
         &[
             "SetNamed r0, r1, \"x\", ic0",
+            "CheckObject r0",
             "ToPropertyKey r2, r1",
             "GetKeyed r3, r0, r2, ic1",
             "LoadInt r4, 1",
