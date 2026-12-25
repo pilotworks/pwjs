@@ -1,0 +1,305 @@
+//! Prints the syntax tree as S-expressions, for snapshots and `--dump-ast`.
+
+use std::fmt::{self, Display, Formatter, Write};
+
+use crate::ast::*;
+
+/// Writes one top-level statement per line. Parentheses are not shown.
+impl Display for Program<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        for (i, stmt) in self.body.iter().enumerate() {
+            if i > 0 {
+                f.write_char('\n')?;
+            }
+            stmt.fmt(f)?;
+        }
+        Ok(())
+    }
+}
+
+/// Writes each item with a space in front.
+fn spaced<T: Display>(f: &mut Formatter<'_>, items: impl IntoIterator<Item = T>) -> fmt::Result {
+    items.into_iter().try_for_each(|item| write!(f, " {item}"))
+}
+
+/// Shows an absent part as `_`.
+struct Optional<T>(Option<T>);
+
+impl<T: Display> Display for Optional<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            Some(value) => value.fmt(f),
+            None => f.write_char('_'),
+        }
+    }
+}
+
+impl Display for Ident<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name)
+    }
+}
+
+impl Display for Stmt<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.kind {
+            StmtKind::Empty => f.write_str("(empty)"),
+            StmtKind::Debugger => f.write_str("(debugger)"),
+            StmtKind::Expr(expr) => expr.fmt(f),
+            StmtKind::Var(decl) => decl.fmt(f),
+            StmtKind::Function(function) => function.fmt(f),
+            StmtKind::Block(body) => {
+                f.write_str("(block")?;
+                spaced(f, body)?;
+                f.write_char(')')
+            }
+            StmtKind::If {
+                test,
+                consequent,
+                alternate,
+            } => {
+                write!(f, "(if {test} {consequent}")?;
+                spaced(f, alternate)?;
+                f.write_char(')')
+            }
+            StmtKind::While { test, body } => write!(f, "(while {test} {body})"),
+            StmtKind::DoWhile { body, test } => write!(f, "(do {body} {test})"),
+            StmtKind::For(for_) => {
+                let (test, update) = (Optional(for_.test), Optional(for_.update));
+                match for_.init {
+                    None => f.write_str("(for _")?,
+                    Some(ForInit::Var(decl)) => write!(f, "(for {decl}")?,
+                    Some(ForInit::Expr(expr)) => write!(f, "(for {expr}")?,
+                }
+                write!(f, " {test} {update} {})", for_.body)
+            }
+            StmtKind::Switch {
+                discriminant,
+                cases,
+            } => {
+                write!(f, "(switch {discriminant}")?;
+                for case in cases {
+                    match case.test {
+                        Some(test) => write!(f, " (case {test}")?,
+                        None => f.write_str(" (default")?,
+                    }
+                    spaced(f, case.body)?;
+                    f.write_char(')')?;
+                }
+                f.write_char(')')
+            }
+            StmtKind::Return(value) => {
+                f.write_str("(return")?;
+                spaced(f, value)?;
+                f.write_char(')')
+            }
+            StmtKind::Break(label) => {
+                f.write_str("(break")?;
+                spaced(f, label)?;
+                f.write_char(')')
+            }
+            StmtKind::Continue(label) => {
+                f.write_str("(continue")?;
+                spaced(f, label)?;
+                f.write_char(')')
+            }
+            StmtKind::Labeled { labels, body } => {
+                f.write_str("(label")?;
+                spaced(f, labels)?;
+                write!(f, " {body})")
+            }
+        }
+    }
+}
+
+impl Display for VarDecl<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self.kind {
+            VarKind::Var => "(var",
+            VarKind::Let => "(let",
+            VarKind::Const => "(const",
+        })?;
+        for Declarator { name, init } in self.declarators {
+            write!(f, " ({name}")?;
+            spaced(f, init)?;
+            f.write_char(')')?;
+        }
+        f.write_char(')')
+    }
+}
+
+impl Display for Function<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.kind {
+            FunctionKind::Normal => write!(f, "(function {} (", Optional(self.name))?,
+            FunctionKind::Arrow => f.write_str("(=> (")?,
+        }
+        for (i, param) in self.params.iter().enumerate() {
+            if i > 0 {
+                f.write_char(' ')?;
+            }
+            param.fmt(f)?;
+        }
+        f.write_char(')')?;
+        match self.body {
+            FunctionBody::Block(body) => {
+                f.write_str(" {")?;
+                spaced(f, body)?;
+                f.write_str(" })")
+            }
+            FunctionBody::Expr(expr) => write!(f, " {expr})"),
+        }
+    }
+}
+
+impl Display for Expr<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        // Left-nested chains can be arbitrarily long, so open them in a loop and
+        // close them on the way back.
+        let mut chain = Vec::new();
+        let mut expr = self;
+        loop {
+            let left = match expr.kind {
+                ExprKind::Binary { op, left, .. } => {
+                    write!(f, "({op} ")?;
+                    left
+                }
+                ExprKind::Logical { op, left, .. } => {
+                    write!(f, "({op} ")?;
+                    left
+                }
+                ExprKind::Call { callee, .. } => {
+                    f.write_str("(call ")?;
+                    callee
+                }
+                _ => break,
+            };
+            chain.push(expr);
+            expr = left;
+        }
+        fmt_unchained(expr, f)?;
+        for expr in chain.into_iter().rev() {
+            match expr.kind {
+                ExprKind::Binary { right, .. } | ExprKind::Logical { right, .. } => {
+                    write!(f, " {right}")?;
+                }
+                ExprKind::Call { args, .. } => spaced(f, args)?,
+                _ => unreachable!("only chain links are pushed"),
+            }
+            f.write_char(')')?;
+        }
+        Ok(())
+    }
+}
+
+fn fmt_unchained(expr: &Expr<'_>, f: &mut Formatter<'_>) -> fmt::Result {
+    match expr.kind {
+        ExprKind::Null => f.write_str("null"),
+        ExprKind::Bool(value) => value.fmt(f),
+        ExprKind::Number(value) => {
+            let text = format!("{value:?}");
+            f.write_str(text.strip_suffix(".0").unwrap_or(&text))
+        }
+        ExprKind::String(value) => fmt_string(value, f),
+        ExprKind::Ident(name) => f.write_str(name),
+        ExprKind::Paren(inner) => inner.fmt(f),
+        ExprKind::Unary { op, operand } => write!(f, "({op} {operand})"),
+        ExprKind::Update { op, prefix, target } => {
+            let op = match op {
+                UpdateOp::Increment => "++",
+                UpdateOp::Decrement => "--",
+            };
+            if prefix {
+                write!(f, "({op}_ {target})")
+            } else {
+                write!(f, "(_{op} {target})")
+            }
+        }
+        ExprKind::Assign { op, target, value } => {
+            f.write_char('(')?;
+            if let Some(op) = op {
+                op.fmt(f)?;
+            }
+            write!(f, "= {target} {value})")
+        }
+        ExprKind::Conditional {
+            test,
+            consequent,
+            alternate,
+        } => write!(f, "(? {test} {consequent} {alternate})"),
+        ExprKind::Sequence(exprs) => {
+            f.write_str("(,")?;
+            spaced(f, exprs)?;
+            f.write_char(')')
+        }
+        ExprKind::Function(function) => function.fmt(f),
+        ExprKind::Binary { .. } | ExprKind::Logical { .. } | ExprKind::Call { .. } => {
+            unreachable!("the caller unrolls chains")
+        }
+    }
+}
+
+fn fmt_string(value: &[u16], f: &mut Formatter<'_>) -> fmt::Result {
+    f.write_char('"')?;
+    for unit in char::decode_utf16(value.iter().copied()) {
+        match unit {
+            Ok('"') => f.write_str("\\\"")?,
+            Ok('\'') => f.write_char('\'')?,
+            Ok(c) => write!(f, "{}", c.escape_debug())?,
+            Err(lone) => write!(f, "\\u{{{:x}}}", lone.unpaired_surrogate())?,
+        }
+    }
+    f.write_char('"')
+}
+
+impl Display for UnaryOp {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Delete => "delete",
+            Self::Void => "void",
+            Self::Typeof => "typeof",
+            Self::Plus => "+",
+            Self::Minus => "-",
+            Self::BitNot => "~",
+            Self::Not => "!",
+        })
+    }
+}
+
+impl Display for LogicalOp {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::And => "&&",
+            Self::Or => "||",
+        })
+    }
+}
+
+impl Display for BinaryOp {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Add => "+",
+            Self::Sub => "-",
+            Self::Mul => "*",
+            Self::Div => "/",
+            Self::Rem => "%",
+            Self::Exp => "**",
+            Self::Shl => "<<",
+            Self::Shr => ">>",
+            Self::UShr => ">>>",
+            Self::BitAnd => "&",
+            Self::BitOr => "|",
+            Self::BitXor => "^",
+            Self::Eq => "==",
+            Self::NotEq => "!=",
+            Self::StrictEq => "===",
+            Self::StrictNotEq => "!==",
+            Self::Lt => "<",
+            Self::LtEq => "<=",
+            Self::Gt => ">",
+            Self::GtEq => ">=",
+            Self::In => "in",
+            Self::Instanceof => "instanceof",
+        })
+    }
+}

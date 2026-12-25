@@ -1,0 +1,673 @@
+use pwjs_syntax::ast::{ExprKind, FunctionBody, StmtKind};
+use pwjs_syntax::{Arena, LexErrorKind, ParseErrorKind, TokenKind, parse_script};
+
+use ParseErrorKind::*;
+
+#[track_caller]
+fn parse(source: &str) -> String {
+    let arena = Arena::new();
+    match parse_script(&arena, source) {
+        Ok(program) => program.to_string(),
+        Err(err) => panic!("{source:?}: {err:?}"),
+    }
+}
+
+/// Checks each source against its printed tree, one statement per line.
+#[track_caller]
+fn assert_trees(cases: &[(&str, &str)]) {
+    for (source, expected) in cases {
+        assert_eq!(parse(source), *expected, "{source:?}");
+    }
+}
+
+/// Parses `source`, which must fail, and returns the error kind and the text it
+/// points at.
+#[track_caller]
+fn error(source: &str) -> (ParseErrorKind, &str) {
+    let arena = Arena::new();
+    match parse_script(&arena, source) {
+        Ok(program) => panic!("{source:?} parsed as {program}"),
+        Err(err) => (
+            err.kind,
+            &source[err.span.start as usize..err.span.end as usize],
+        ),
+    }
+}
+
+#[track_caller]
+fn assert_errors(expected: ParseErrorKind, sources: &[&str]) {
+    for source in sources {
+        assert_eq!(error(source).0, expected, "{source:?}");
+    }
+}
+
+#[track_caller]
+fn assert_unexpected(cases: &[(&str, &str)]) {
+    for (source, token) in cases {
+        let (kind, text) = error(source);
+        assert!(
+            matches!(kind, UnexpectedToken { .. }),
+            "{source:?}: {kind:?}"
+        );
+        assert_eq!(text, *token, "{source:?}");
+    }
+}
+
+#[test]
+fn literals() {
+    assert_trees(&[
+        ("", ""),
+        ("1.5; 0x10; 1e300", "1.5\n16\n1e300"),
+        (
+            "null; true; false; undefined",
+            "null\ntrue\nfalse\nundefined",
+        ),
+        (r#"'a"\n\uD83D'"#, r#""a\"\n\u{d83d}""#),
+        ("010", "8"),
+    ]);
+}
+
+#[test]
+fn operator_precedence() {
+    assert_trees(&[
+        ("a + b * c - d", "(- (+ a (* b c)) d)"),
+        ("(a + b) * c", "(* (+ a b) c)"),
+        (
+            "a || b && c | d ^ e & f == g < h << i + j * k",
+            "(|| a (&& b (| c (^ d (& e (== f (< g (<< h (+ i (* j k))))))))))",
+        ),
+        (
+            "a * b + c << d < e == f & g ^ h | i && j || k",
+            "(|| (&& (| (^ (& (== (< (<< (+ (* a b) c) d) e) f) g) h) i) j) k)",
+        ),
+        ("a - b - c", "(- (- a b) c)"),
+        ("a % b / c", "(/ (% a b) c)"),
+        ("a >>> b >> c", "(>> (>>> a b) c)"),
+        ("a !== b === c != d", "(!= (=== (!== a b) c) d)"),
+        ("a in b instanceof c >= d", "(>= (instanceof (in a b) c) d)"),
+        ("a ** b ** c * d", "(* (** a (** b c)) d)"),
+        ("2 ** -1", "(** 2 (- 1))"),
+        ("(-1) ** 2", "(** (- 1) 2)"),
+        ("-(1 ** 2)", "(- (** 1 2))"),
+    ]);
+}
+
+#[test]
+fn unary_and_update() {
+    assert_trees(&[
+        ("typeof void !~+-a", "(typeof (void (! (~ (+ (- a))))))"),
+        ("delete a", "(delete a)"),
+        ("- -a", "(- (- a))"),
+        ("a++ + ++b", "(+ (_++ a) (++_ b))"),
+        ("-a--", "(- (_-- a))"),
+        ("++(a)", "(++_ a)"),
+        ("++a ** 2", "(** (++_ a) 2)"),
+    ]);
+    assert_errors(
+        UnaryBeforeExponent,
+        &["-1 ** 2", "typeof a ** b", "- -a ** b", "delete (a) ** b"],
+    );
+}
+
+#[test]
+fn assignment_conditional_and_sequence() {
+    assert_trees(&[
+        ("a = b = c", "(= a (= b c))"),
+        ("(a) = 1", "(= a 1)"),
+        (
+            "a += b, c >>>= d, e **= f",
+            "(, (+= a b) (>>>= c d) (**= e f))",
+        ),
+        ("a ? b : c ? d : e", "(? a b (? c d e))"),
+        ("a ? b = 1 : c = 2", "(? a (= b 1) (= c 2))"),
+        ("a || b ? c : d", "(? (|| a b) c d)"),
+    ]);
+    assert_errors(
+        InvalidAssignmentTarget,
+        &[
+            "1 = 2",
+            "a + b = c",
+            "f() = 1",
+            "a++ = 1",
+            "(a, b) = 1",
+            "++1",
+            "f()++",
+        ],
+    );
+}
+
+#[test]
+fn calls() {
+    assert_trees(&[
+        ("f()", "(call f)"),
+        ("f(a, b,)(c)", "(call (call f a b) c)"),
+        ("f((a, b))", "(call f (, a b))"),
+        ("f\n(a)", "(call f a)"),
+        ("-f()", "(- (call f))"),
+        ("(function () {})()", "(call (function _ () { }))"),
+    ]);
+    assert_unexpected(&[("f(,)", ","), ("f(a b)", "b"), ("f(a", "")]);
+}
+
+#[test]
+fn declarations() {
+    assert_trees(&[
+        ("var a, b = 1", "(var (a) (b 1))"),
+        (
+            "let a; const b = 1, c = 2",
+            "(let (a))\n(const (b 1) (c 2))",
+        ),
+        ("var let = 1", "(var (let 1))"),
+        ("let\na", "(let (a))"),
+        (
+            "let async, of, await, yield",
+            "(let (async) (of) (await) (yield))",
+        ),
+        (r"var \u0061b", "(var (ab))"),
+    ]);
+    assert_errors(
+        MissingConstInitializer,
+        &["const a", "const a = 1, b", "for (const a;;);"],
+    );
+    assert_errors(
+        LetInLexicalDeclaration,
+        &["let let", "const let = 1", "let\nlet = 1"],
+    );
+    assert_unexpected(&[
+        ("var", ""),
+        ("var if", "if"),
+        ("let a b", "b"),
+        ("var a,", ""),
+    ]);
+}
+
+#[test]
+fn let_as_an_identifier() {
+    assert_trees(&[
+        ("let", "let"),
+        ("let = 1", "(= let 1)"),
+        ("let(a)", "(call let a)"),
+        ("let in a", "(in let a)"),
+        // No declaration is allowed here, so this is `let; a`.
+        ("if (x) let\na", "(if x let)\na"),
+    ]);
+    assert_unexpected(&[("if (x) let a", "a"), ("while (x) const a = 1", "const")]);
+    // An escaped `let` is never the keyword.
+    assert_unexpected(&[(r"l\u0065t a", "a")]);
+}
+
+#[test]
+fn control_flow() {
+    assert_trees(&[
+        (";{}{a;b}", "(empty)\n(block)\n(block a b)"),
+        ("if (a) b; else if (c) d; else e", "(if a b (if c d e))"),
+        ("if (a) if (b) c; else d", "(if a (if b c d))"),
+        ("while (a) b", "(while a b)"),
+        ("do a; while (b) c", "(do a b)\nc"),
+        ("for (;;) ;", "(for _ _ _ (empty))"),
+        (
+            "for (let i = 0, n = 9; i < n; i++) f(i)",
+            "(for (let (i 0) (n 9)) (< i n) (_++ i) (call f i))",
+        ),
+        ("for (var i;;) ;", "(for (var (i)) _ _ (empty))"),
+        ("for (a, b;;) ;", "(for (, a b) _ _ (empty))"),
+        ("debugger", "(debugger)"),
+        (
+            "switch (a) { case 1: case 2: b; break; default: c }",
+            "(switch a (case 1) (case 2 b (break)) (default c))",
+        ),
+        ("switch (a) {}", "(switch a)"),
+    ]);
+    assert_errors(DuplicateDefault, &["switch (a) { default: default: }"]);
+    assert_unexpected(&[
+        ("if (a)", ""),
+        ("if a", "a"),
+        ("else", "else"),
+        ("{ a", ""),
+        ("}", "}"),
+        ("switch (a) { b }", "b"),
+        ("for (a) ;", ")"),
+        ("do a while (b)", "while"),
+        ("for (a\nb\nc) ;", "b"),
+    ]);
+}
+
+#[test]
+fn in_operator_inside_for_heads() {
+    assert_trees(&[
+        (
+            "for (var a = (b in c);;) ;",
+            "(for (var (a (in b c))) _ _ (empty))",
+        ),
+        ("for (f(b in c);;) ;", "(for (call f (in b c)) _ _ (empty))"),
+        (
+            "for (a ? b in c : d;;) ;",
+            "(for (? a (in b c) d) _ _ (empty))",
+        ),
+        ("for (; a in b;) c in d", "(for _ (in a b) _ (in c d))"),
+        (
+            "for (var f = () => { a in b };;) ;",
+            "(for (var (f (=> () { (in a b) }))) _ _ (empty))",
+        ),
+    ]);
+    // The body of a concise arrow is still part of the head.
+    assert_errors(
+        Unsupported("for-in"),
+        &[
+            "for (var f = () => a in b;;) ;",
+            "for (let in a) ;",
+            "for (var a in b) ;",
+        ],
+    );
+}
+
+#[test]
+fn labels_and_jumps() {
+    assert_trees(&[
+        (
+            "a: b: while (c) { continue a; break b }",
+            "(label a b (while c (block (continue a) (break b))))",
+        ),
+        ("a: { break a }", "(label a (block (break a)))"),
+        ("a: ; a: ;", "(label a (empty))\n(label a (empty))"),
+        ("while (a) { break\nb }", "(while a (block (break) b))"),
+        ("yield: await: ;", "(label yield await (empty))"),
+    ]);
+    assert_errors(DuplicateLabel, &["a: a: ;", "a: { a: ; }"]);
+    assert_errors(
+        UndefinedLabel,
+        &[
+            "break a",
+            "a: ; while (b) break a",
+            "a: while (b) { () => { break a } }",
+        ],
+    );
+    assert_errors(ContinueLabelNotLoop, &["a: { while (b) continue a }"]);
+    assert_errors(
+        BreakOutsideLoopOrSwitch,
+        &["break", "while (a) { () => { break } }", "a: { break }"],
+    );
+    assert_errors(
+        ContinueOutsideLoop,
+        &["continue", "switch (a) { case b: continue }"],
+    );
+    assert_unexpected(&[("(a): b", ":"), ("a + b: c", ":")]);
+}
+
+#[test]
+fn functions() {
+    assert_trees(&[
+        (
+            "function f(a, b,) { return a + b }",
+            "(function f (a b) { (return (+ a b)) })",
+        ),
+        (
+            "f = function g() { return }",
+            "(= f (function g () { (return) }))",
+        ),
+        (
+            "function f() { return\na }",
+            "(function f () { (return) a })",
+        ),
+        ("function f(a, a) {}", "(function f (a a) { })"),
+        ("{ function f() {} }", "(block (function f () { }))"),
+    ]);
+    assert_errors(ReturnOutsideFunction, &["return", "{ return 1 }"]);
+    assert_errors(FunctionInStatementPosition, &["while (a) function f() {}"]);
+    assert_unexpected(&[
+        ("function () {}", "("),
+        ("function f(,) {}", ","),
+        ("function f(a b) {}", "b"),
+        ("function f() {", ""),
+        ("function f() {}()", ""),
+    ]);
+}
+
+#[test]
+fn arrow_functions() {
+    assert_trees(&[
+        ("a => b", "(=> (a) b)"),
+        ("() => {}", "(=> () { })"),
+        ("(a) => a", "(=> (a) a)"),
+        ("(a, b,) => { return a }", "(=> (a b) { (return a) })"),
+        ("a => b => a + b", "(=> (a) (=> (b) (+ a b)))"),
+        ("f = a => b, c", "(, (= f (=> (a) b)) c)"),
+        ("a ? b => c : d => e", "(? a (=> (b) c) (=> (d) e))"),
+        ("(a => b)(c)", "(call (=> (a) b) c)"),
+    ]);
+    assert_errors(DuplicateParameter, &["(a, a) => b"]);
+    assert_unexpected(&[
+        ("()", ""),
+        ("(a,)", ""),
+        ("(a, b,) + 1", "+"),
+        ("a || b => c", "=>"),
+        ("a || () => c", "=>"),
+        ("a\n=> b", "=>"),
+        ("((a)) => b", "=>"),
+        ("((a, b)) => c", "=>"),
+        ("(a + b) => c", "=>"),
+        ("(1) => c", "=>"),
+        ("a => {} || b", "||"),
+        ("a => {}()", "("),
+    ]);
+}
+
+#[test]
+fn automatic_semicolon_insertion() {
+    assert_trees(&[
+        ("a\nb", "a\nb"),
+        ("a\n++b", "a\n(++_ b)"),
+        ("a\n+b", "(+ a b)"),
+        ("a = b\n(c)", "(= a (call b c))"),
+        ("{ a }", "(block a)"),
+        ("a /*\n*/ b", "a\nb"),
+        ("var a\nvar b", "(var (a))\n(var (b))"),
+    ]);
+    assert_unexpected(&[("a b", "b"), ("a ++ b", "b"), ("{ a b }", "b")]);
+}
+
+#[test]
+fn escaped_keywords_are_not_identifiers() {
+    assert_unexpected(&[
+        (r"\u0069f (a) b", r"\u0069f"),
+        (r"var \u0069f", r"\u0069f"),
+        (r"tru\u0065", r"tru\u0065"),
+    ]);
+}
+
+#[test]
+fn use_strict_directive() {
+    let strict = |source: &str| {
+        let arena = Arena::new();
+        parse_script(&arena, source).unwrap().strict
+    };
+    for source in ["'use strict'", "\"use strict\"; a", "'a'\n'use strict'"] {
+        assert!(strict(source), "{source}");
+    }
+    for source in [
+        "('use strict')",
+        "'use strict' + a",
+        "'use strict', a",
+        r"'use\u0020strict'",
+        "a; 'use strict'",
+        "{ 'use strict' }",
+        "function f() { 'use strict' }",
+    ] {
+        assert!(!strict(source), "{source}");
+    }
+}
+
+#[test]
+fn strictness_of_functions() {
+    let arena = Arena::new();
+    let source = "function f() { 'use strict'; () => a }  function g() { 010 }";
+    let program = parse_script(&arena, source).unwrap();
+    let [f, g] = program.body else { panic!() };
+    let (StmtKind::Function(f), StmtKind::Function(g)) = (f.kind, g.kind) else {
+        panic!()
+    };
+    assert!(f.strict && !g.strict && !program.strict);
+    let FunctionBody::Block([_, arrow]) = f.body else {
+        panic!()
+    };
+    let StmtKind::Expr(arrow) = arrow.kind else {
+        panic!()
+    };
+    assert!(matches!(arrow.kind, ExprKind::Function(arrow) if arrow.strict));
+}
+
+#[test]
+fn strict_mode_errors() {
+    assert_errors(
+        LegacyOctalInStrictMode,
+        &[
+            "'use strict'; 010",
+            r"'use strict'; '\01'",
+            r"'\01'; 'use strict'",
+            r"function f() { '\8'; 'use strict' }",
+        ],
+    );
+    assert_errors(
+        ReservedInStrictMode,
+        &[
+            "'use strict'; static",
+            "'use strict'; let",
+            "'use strict'; var yield",
+            "'use strict'; package: ;",
+            "function f(public) { 'use strict' }",
+            "function interface() { 'use strict' }",
+            "yield => { 'use strict' }",
+        ],
+    );
+    assert_errors(
+        EvalOrArgumentsInStrictMode,
+        &[
+            "'use strict'; eval = 1",
+            "'use strict'; arguments++",
+            "'use strict'; var eval",
+            "'use strict'; eval => 1",
+            "function eval() { 'use strict' }",
+            "function f(arguments) { 'use strict' }",
+        ],
+    );
+    assert_errors(
+        DuplicateParameter,
+        &[
+            "'use strict'; function f(a, a) {}",
+            "function f(a, b, a) { 'use strict' }",
+        ],
+    );
+    assert_errors(
+        DeleteIdentifierInStrictMode,
+        &["'use strict'; delete a", "'use strict'; delete ((a))"],
+    );
+    assert_errors(
+        FunctionInStatementPosition,
+        &["'use strict'; if (a) function f() {}"],
+    );
+    assert_eq!(
+        parse("static = eval = delete a"),
+        "(= static (= eval (delete a)))"
+    );
+}
+
+#[test]
+fn syntax_for_later_milestones_is_reported_as_unsupported() {
+    for (source, feature) in [
+        ("a.b", "property access"),
+        ("a[b]", "property access"),
+        ("a?.b", "optional chaining"),
+        ("a ?? b", "`??`"),
+        ("a ||= b", "logical assignment"),
+        ("({})", "object literals"),
+        ("[a]", "array literals"),
+        ("this", "this"),
+        ("new A", "new"),
+        ("class A {}", "classes"),
+        ("(class {})", "classes"),
+        ("throw a", "throw"),
+        ("try {} finally {}", "try"),
+        ("with (a) b", "with"),
+        ("/a/g", "regular expressions"),
+        ("a = /=/", "regular expressions"),
+        ("`a`", "template literals"),
+        ("a`b`", "tagged templates"),
+        ("1n", "BigInt"),
+        ("var [a] = b", "destructuring"),
+        ("let {a} = b", "destructuring"),
+        ("f(...a)", "spread"),
+        ("(...a) => b", "rest parameters"),
+        ("(a = 1) => b", "default parameters"),
+        ("function f(a = 1) {}", "default parameters"),
+        ("function* f() {}", "generators"),
+        ("async function f() {}", "async functions"),
+        ("async a => b", "async functions"),
+        ("async (a) => b", "async functions"),
+        ("for (a of b) ;", "for-of"),
+        ("for (const a of b) ;", "for-of"),
+        ("import 'a'", "import"),
+        ("export var a", "export"),
+        (
+            "if (a) function f() {}",
+            "function declaration outside a block",
+        ),
+    ] {
+        assert_eq!(error(source).0, Unsupported(feature), "{source:?}");
+    }
+    // `async` alone is an ordinary name.
+    assert_eq!(parse("async(a); async\nfunction f() {}").lines().count(), 3);
+}
+
+#[test]
+fn lexer_errors_pass_through() {
+    assert_eq!(error("a = 'b").0, Lex(LexErrorKind::UnterminatedString));
+    assert_eq!(error("a = /b").0, Lex(LexErrorKind::UnterminatedRegExp));
+}
+
+#[test]
+fn spans_cover_the_source() {
+    let arena = Arena::new();
+    let source = "  (a + b) * c ; d";
+    let program = parse_script(&arena, source).unwrap();
+    let text = |span: pwjs_syntax::Span| &source[span.start as usize..span.end as usize];
+    assert_eq!(text(program.body[0].span), "(a + b) * c ;");
+    let StmtKind::Expr(expr) = program.body[0].kind else {
+        panic!()
+    };
+    assert_eq!(text(expr.span), "(a + b) * c");
+    let ExprKind::Binary { left, .. } = expr.kind else {
+        panic!()
+    };
+    assert_eq!(text(left.span), "(a + b)");
+}
+
+#[test]
+fn error_messages_and_positions() {
+    let source = "a\r\nb;\n  é = ;";
+    let arena = Arena::new();
+    let err = parse_script(&arena, source).unwrap_err();
+    assert_eq!(err.to_string(), "unexpected token, expected an expression");
+    assert_eq!(err.span.line_column(source), (3, 7));
+    let UnexpectedToken { found, .. } = err.kind else {
+        panic!()
+    };
+    assert_eq!(found, TokenKind::Semicolon);
+}
+
+/// Runs on a test thread, whose stack is 2 MiB.
+#[test]
+fn deep_nesting_is_an_error() {
+    for (open, middle, close) in [
+        ("(", "a", ")"),
+        ("a||a&&a|a^a&a==a<a<<a+a*(", "a", ")"),
+        ("f(", "a", ")"),
+        ("a?", "a", ":a"),
+        ("a=", "a", ""),
+        ("a**", "a", ""),
+        ("!", "a", ""),
+        ("{", "", "}"),
+        ("if(a);else ", ";", ""),
+        ("while(a)", ";", ""),
+        ("a=>", "a", ""),
+        ("(function(){return a||", "a", "})"),
+        ("(()=>{switch(a){case ", "a", ":}})"),
+        ("function f(){", "", "}"),
+    ] {
+        let nest = |n: usize| [open.repeat(n), middle.into(), close.repeat(n)].concat();
+        parse(&nest(25));
+        assert_eq!(error(&nest(10_000)).0, TooDeep, "{open}");
+        // The deepest accepted source must also be printable.
+        let deepest = (25..2_000).take_while(|&n| {
+            let arena = Arena::new();
+            parse_script(&arena, &nest(n)).is_ok_and(|program| !program.to_string().is_empty())
+        });
+        assert!(deepest.count() > 0, "{open}");
+    }
+}
+
+#[test]
+fn long_chains_are_not_nesting() {
+    let n = 50_000;
+    assert_eq!(
+        parse(&format!("a{}", "+a".repeat(n))).matches('+').count(),
+        n
+    );
+    assert_eq!(
+        parse(&format!("a{}", "()".repeat(n)))
+            .matches("call")
+            .count(),
+        n
+    );
+    parse(&format!(
+        "{};",
+        (0..1_000).map(|i| format!("l{i}:")).collect::<String>()
+    ));
+}
+
+/// Joins tokens in a fixed pseudo-random order. The parser must not panic.
+#[test]
+fn arbitrary_tokens_do_not_panic() {
+    const PARTS: &[&str] = &[
+        "a",
+        "b",
+        "let",
+        "const",
+        "var",
+        "function",
+        "=>",
+        "(",
+        ")",
+        "{",
+        "}",
+        ",",
+        ";",
+        ":",
+        "=",
+        "+",
+        "-",
+        "**",
+        "++",
+        "?",
+        "/",
+        "if",
+        "else",
+        "for",
+        "while",
+        "do",
+        "switch",
+        "case",
+        "default",
+        "return",
+        "break",
+        "continue",
+        "1",
+        "'use strict'",
+        "in",
+        "async",
+        "of",
+        "yield",
+        "\n",
+        "typeof",
+        "delete",
+        "`",
+        "[",
+        "010",
+    ];
+    let mut state: u32 = 1;
+    for _ in 0..100_000 {
+        let mut source = String::new();
+        for _ in 0..10 {
+            // xorshift32
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            source.push_str(PARTS[state as usize % PARTS.len()]);
+            source.push(' ');
+        }
+        let arena = Arena::new();
+        match parse_script(&arena, &source) {
+            Ok(program) => drop(program.to_string()),
+            Err(err) => assert!(err.span.end as usize <= source.len()),
+        }
+    }
+}

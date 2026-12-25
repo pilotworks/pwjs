@@ -7,6 +7,29 @@ pub struct Span {
     pub end: u32,
 }
 
+impl Span {
+    /// Returns the 1-based line and column of the start of the span. Columns
+    /// count characters.
+    pub fn line_column(self, source: &str) -> (usize, usize) {
+        let before = &source[..self.start as usize];
+        let mut line = 1;
+        let mut line_start = 0;
+        for (i, c) in before.char_indices() {
+            let ends_line = match c {
+                // A CRLF pair ends the line once, at the LF.
+                '\r' => !source[i + 1..].starts_with('\n'),
+                '\n' | '\u{2028}' | '\u{2029}' => true,
+                _ => false,
+            };
+            if ends_line {
+                line += 1;
+                line_start = i + c.len_utf8();
+            }
+        }
+        (line, before[line_start..].chars().count() + 1)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Token<'a> {
     pub kind: TokenKind,

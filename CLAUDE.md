@@ -2,7 +2,7 @@
 
 pwjs is a JavaScript engine written in Rust, modeled on the architecture of JavaScriptCore.
 
-**Status: working on M1, `pwjs_syntax` has a lexer, cannot run JavaScript yet.** Most crates are still empty. Update this line at each new milestone.
+**Status: working on M1, `pwjs_syntax` has a lexer and parser, cannot run JavaScript yet.** Most crates are still empty. Update this line at each new milestone.
 
 ## Read before changing things
 
@@ -19,6 +19,7 @@ cargo test --workspace
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --all
 cargo run -p pwjs_cli -- script.js
+cargo run -p pwjs_cli -- --dump-ast script.js
 ```
 
 From M3 there is also `cargo run -p pwjs_test262 --release -- <path or filter>`.

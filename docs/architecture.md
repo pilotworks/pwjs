@@ -28,9 +28,10 @@ pwjs_syntax ← pwjs_bytecode ← pwjs_runtime ← pwjs_jit ← pwjs ← cli, te
 ## Frontend
 
 - **The lexer** runs on demand from the parser, because `/` is a division or a RegExp depending on context. It always returns `/` and `}` as punctuators; the parser calls `relex_regexp` or `relex_template_continuation` where the grammar needs something else.
-- **The parser** is recursive descent, with precedence climbing for expressions. A depth limit turns excessively nested input into an error instead of a stack overflow.
+- **The parser** is recursive descent, with an operator stack for binary expressions so that each level of nesting uses little native stack. A depth limit turns excessively nested input into an error instead of a stack overflow. The limit is lower in debug builds, whose frames are much larger.
 - **Cover grammar**: `(a, b)` can be an expression or arrow function parameters. It is parsed as an expression and converted when `=>` appears.
-- **The AST** lives in an arena and is dropped once bytecode is generated.
+- **The AST** lives in an arena and is dropped once bytecode is generated. Chains such as `a + b + c` and `f()()()` nest to the left without limit, so code that walks the AST must loop on that side instead of recursing.
+- **Syntax that is not supported yet** gives a separate `Unsupported` error, distinct from real syntax errors.
 - **Scope analysis** decides whether each variable lives in a register or in an environment on the heap. Only variables captured by a closure go to the heap; direct `eval` and `with` force the whole scope there.
 - **Lazy parsing**: nested functions only get a syntax check, and their bytecode is generated on the first call. This is an M7 optimization.
 

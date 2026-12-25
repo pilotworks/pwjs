@@ -14,6 +14,7 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 | D-08 | RegExp engine | Open |
 | D-09 | `Intl` | Deferred |
 | D-10 | Unicode data for identifiers: `unicode-id-start` | Proposed |
+| D-11 | Arena for the AST: `bumpalo` | Proposed |
 
 ## D-01: Write it in Rust
 
@@ -69,3 +70,9 @@ JS RegExp has lookaround and backreferences and works on UTF-16, so the `regex` 
 **Why:** the spec defines names through the `ID_Start` and `ID_Continue` properties. Rust's standard library has neither, and `unicode-ident` uses the slightly different `XID` variants.
 **Cost:** one more dependency in `pwjs_syntax`, and the Unicode version follows the crate version.
 **Revisit when:** pwjs has its own Unicode tables for RegExp or `String.prototype.normalize`.
+
+## D-11: Arena for the AST
+
+**Why:** all nodes live until bytecode is generated and are then dropped together. With `bumpalo`, nodes are `Copy`, allocation is cheap, and there is no recursive `Drop`, which would overflow the stack on an expression like `a + a + ...` with tens of thousands of terms.
+**Cost:** the AST carries the arena's lifetime, and nodes cannot hold types that need `Drop`, such as `Vec` or `String`.
+**Revisit when:** the AST has to be kept or modified after parsing, for example to build tools.

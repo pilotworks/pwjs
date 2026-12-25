@@ -9,4 +9,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bumpalo = "3.20.4"
 unicode-id-start = "1.5.0"

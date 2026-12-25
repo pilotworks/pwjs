@@ -33,3 +33,33 @@ fn readable_file_reaches_the_engine() {
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("not implemented"));
 }
+
+#[test]
+fn unknown_option_prints_usage() {
+    let output = pwjs(&["--nope", "a.js"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("usage:"));
+}
+
+#[test]
+fn dump_ast_prints_the_tree() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fib.js");
+    let output = pwjs(&["--dump-ast", script]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "(function fib (n) { (return (? (< n 2) n (+ (call fib (- n 1)) (call fib (- n 2))))) })\n\
+         (call fib 30)\n",
+    );
+}
+
+#[test]
+fn dump_ast_reports_the_error_position() {
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/syntax_error.js"
+    );
+    let output = pwjs(&["--dump-ast", script]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("syntax_error.js:2:9: unexpected token"));
+}
