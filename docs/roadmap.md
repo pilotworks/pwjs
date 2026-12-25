@@ -5,7 +5,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 | Milestone | Contents | Status |
 |---|---|---|
 | M0 | Project scaffold | In progress: waiting for the first CI run |
-| M1 | Core language | In progress: frontend and bytecode compiler done |
+| M1 | Core language | Done |
 | M2 | Objects and prototypes | Not started |
 | M3 | GC, exceptions, test262 | Not started |
 | M4 | ES2015+ and core builtins | Not started |
@@ -30,7 +30,6 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 - Numbers, strings, booleans, `let`/`const`/`var`, operators, control flow, functions, closures.
 - `Value` with NaN-boxing. Allocation goes through the `Gc<T>` API but nothing is collected yet.
 - The CLI has `--dump-ast` and `--dump-bytecode`.
-- Remaining: interpreter, double encoding of `Value`.
 
 **Done when:**
 - `fib(30)` and a counting closure give the right results.
@@ -42,6 +41,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 - Structures and transitions, dictionary mode, property descriptors, getters and setters.
 - Prototype chain, `this`, `new`, arrays with all element kinds, type conversion per the spec.
 - Basic `Object`, `Function` and `Array`.
+- What M1 left out for lack of objects: `arguments`, converting functions to primitives, and a real global object in place of the table in `globals.rs`.
 
 **Done when:** two objects that gain properties in the same order share a Structure, and the tests for type conversion per the spec pass.
 

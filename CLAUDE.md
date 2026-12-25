@@ -2,7 +2,7 @@
 
 pwjs is a JavaScript engine written in Rust, modeled on the architecture of JavaScriptCore.
 
-**Status: working on M1, the frontend and bytecode compiler are done, cannot run JavaScript yet.** Most crates are still empty. Update this line at each new milestone.
+**Status: M1 is done: scripts run, but there are no objects, exceptions or GC yet.** Next is M2. Update this line at each new milestone.
 
 ## Read before changing things
 
@@ -22,6 +22,8 @@ cargo run -p pwjs_cli -- script.js
 cargo run -p pwjs_cli -- --dump-ast script.js
 cargo run -p pwjs_cli -- --dump-bytecode script.js
 ```
+
+After changing `unsafe` code, also run ASan as described in `docs/testing.md`.
 
 From M3 there is also `cargo run -p pwjs_test262 --release -- <path or filter>`.
 

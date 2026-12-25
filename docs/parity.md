@@ -2,7 +2,7 @@
 
 Feature coverage of pwjs against ECMAScript, V8 and JSC.
 
-**Currently no feature is implemented.** The milestones in the tables come from the [roadmap](roadmap.md).
+**Currently only the M1 language core runs.** The milestones in the tables come from the [roadmap](roadmap.md).
 
 ## Legend
 
@@ -19,11 +19,11 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 
 | Feature | Milestone | pwjs | Notes |
 |---|---|---|---|
-| Variables, operators, control flow | M1 | ⬜ | |
-| Functions, arrow functions, closures | M1 | ⬜ | |
-| `let`/`const` and TDZ | M1 | ⬜ | |
-| Automatic semicolon insertion | M1 | ⬜ | |
-| Strict mode and sloppy mode | M1 | ⬜ | |
+| Variables, operators, control flow | M1 | 🟡 | not checked with test262 yet |
+| Functions, arrow functions, closures | M1 | 🟡 | no `arguments` yet; not checked with test262 yet |
+| `let`/`const` and TDZ | M1 | 🟡 | not checked with test262 yet |
+| Automatic semicolon insertion | M1 | 🟡 | not checked with test262 yet |
+| Strict mode and sloppy mode | M1 | 🟡 | not checked with test262 yet |
 | Object literals, getters/setters | M2 | ⬜ | |
 | `this`, `new`, prototypes | M2 | ⬜ | |
 | Optional chaining, `??`, logical assignment | M2 | ⬜ | |
@@ -90,8 +90,8 @@ Standardization status and V8/JSC support change quickly for this group. Check t
 
 | Item | V8 | JSC | pwjs | Milestone | Status |
 |---|---|---|---|---|---|
-| Bytecode | register + accumulator | register | register | M1 | ⬜ |
-| Value | pointer tagging | NaN-boxing | NaN-boxing | M1 | ⬜ |
+| Bytecode | register + accumulator | register | register | M1 | ✅ |
+| Value | pointer tagging | NaN-boxing | NaN-boxing | M1 | ✅ |
 | Hidden class | Map | Structure | Structure | M2 | ⬜ |
 | Inline cache | yes | yes | yes | M7 | ⬜ |
 | Baseline JIT | Sparkplug | Baseline | yes | M8 | ⬜ |

@@ -709,11 +709,12 @@ enum Escape {
     Invalid,
 }
 
-fn is_line_terminator(c: char) -> bool {
+pub fn is_line_terminator(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 
-fn is_whitespace(c: char) -> bool {
+/// Does not include line terminators.
+pub fn is_whitespace(c: char) -> bool {
     matches!(
         c,
         '\t' | '\u{0B}' | '\u{0C}' | ' ' | '\u{A0}' | '\u{FEFF}'
@@ -763,13 +764,15 @@ fn without_separators(text: &str) -> Cow<'_, str> {
 ///
 /// Accumulating in an `f64` would round at every digit and can end up one unit
 /// off, so this keeps 64 significant bits and folds the rest into the lowest.
-fn parse_power_of_two_radix(digits: &str, radix: u32) -> f64 {
+///
+/// Panics if `digits` has anything but digits of that base.
+pub fn parse_power_of_two_radix(digits: &str, radix: u32) -> f64 {
     let bits_per_digit = radix.trailing_zeros();
     let mut mantissa: u64 = 0;
     let mut dropped_bits: u64 = 0;
     let mut dropped_nonzero = false;
     for c in digits.chars() {
-        let digit = c.to_digit(radix).expect("the lexer checked every digit");
+        let digit = c.to_digit(radix).expect("the caller checked every digit");
         for shift in (0..bits_per_digit).rev() {
             let bit = u64::from(digit >> shift & 1);
             if mantissa >> 63 == 0 {

@@ -1,5 +1,5 @@
 use pwjs_bytecode::{
-    CodeBlock, CodeKind, CompileErrorKind, Constant, GlobalKind, Op, Operand, compile_script,
+    CodeBlock, CodeKind, CompileErrorKind, Constant, GlobalKind, Op, compile_script,
 };
 use pwjs_syntax::scope::analyze_scopes;
 use pwjs_syntax::{Arena, parse_script};
@@ -14,49 +14,10 @@ fn try_compile(source: &str) -> Result<CodeBlock, CompileErrorKind> {
 #[track_caller]
 fn compile(source: &str) -> CodeBlock {
     let code = try_compile(source).unwrap_or_else(|e| panic!("{source}: {e:?}"));
-    verify(&code);
+    if let Err(message) = code.verify() {
+        panic!("{message}:\n{code}");
+    }
     code
-}
-
-/// Checks everything about the code that does not depend on the source.
-fn verify(code: &CodeBlock) {
-    let instructions: Vec<_> = code.instructions().collect();
-    let starts: Vec<_> = instructions.iter().map(|i| i.offset).collect();
-    let end = instructions.last().map(|i| i.end);
-    assert_eq!(end, Some(code.code.len() as u32), "undecodable:\n{code}");
-    let last = instructions.last().unwrap().op;
-    assert!(matches!(last, Op::Return | Op::ReturnUndefined), "{code}");
-
-    let mut ics = 0;
-    for instruction in &instructions {
-        for (kind, value) in instruction.operands() {
-            let ok = match kind {
-                Operand::Dst | Operand::Src => value < code.registers,
-                Operand::Const => (value as usize) < code.constants.len(),
-                Operand::Function => (value as usize) < code.functions.len(),
-                Operand::Target => {
-                    let backward = value <= instruction.offset;
-                    starts.binary_search(&value).is_ok() && backward == (instruction.op == Op::Loop)
-                }
-                Operand::Ic => {
-                    ics += 1;
-                    value == ics - 1
-                }
-                Operand::Slot | Operand::Hops | Operand::Int | Operand::Count => true,
-            };
-            assert!(ok, "{kind:?} {value} in {instruction:?}:\n{code}");
-        }
-        if instruction.op == Op::Call {
-            let [_, _, first] = instruction.narrow.map(u32::from);
-            assert!(first + instruction.words[0] <= code.registers, "{code}");
-        }
-    }
-    assert_eq!(ics, code.ics);
-    assert!(code.positions.is_sorted_by(|a, b| a.0 < b.0));
-    for (offset, _) in &code.positions {
-        assert!(starts.binary_search(offset).is_ok());
-    }
-    code.functions.iter().for_each(verify);
 }
 
 /// Checks the disassembly of the first function in `source`, without the header.

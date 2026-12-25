@@ -25,13 +25,25 @@ fn missing_file_is_reported() {
     assert!(stderr(&output).contains("cannot read does-not-exist.js"));
 }
 
-// Replace with a real evaluation test in M1.
 #[test]
-fn readable_file_reaches_the_engine() {
-    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/empty.js");
+fn runs_a_script() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/print.js");
+    let output = pwjs(&[script]);
+    assert_eq!(stderr(&output), "");
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout, "1 2 3\nundefined null 0.5 xin chào\n\n");
+}
+
+#[test]
+fn reports_where_an_error_was_thrown() {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/throws.js");
     let output = pwjs(&[script]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("not implemented"));
+    // Output from before the error is kept.
+    assert_eq!(output.stdout, b"before\n");
+    let expected = "throws.js:3:10: ReferenceError: `missing` is not defined";
+    assert!(stderr(&output).contains(expected), "{}", stderr(&output));
 }
 
 #[test]

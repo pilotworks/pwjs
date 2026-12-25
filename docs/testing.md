@@ -1,6 +1,6 @@
 # Testing
 
-The testing strategy. The tools described here do not exist yet; the "From" column gives the milestone that introduces each one.
+The testing strategy. Not all tools described here exist yet; the "From" column gives the milestone that introduces each one.
 
 | Layer | What it catches | From |
 |---|---|---|
@@ -10,7 +10,7 @@ The testing strategy. The tools described here do not exist yet; the "From" colu
 | test262, parse only | syntax wrongly accepted or rejected | M1 |
 | Full test262 | spec violations | M3 |
 | GC stress | missing roots, missing `Trace` | M3 |
-| ASan | memory errors | M3 |
+| ASan | memory errors | M1 |
 | Benchmarks | slowdowns | M7 |
 | Cross-tier comparison | JIT results that differ from the interpreter | M8 |
 
@@ -30,6 +30,14 @@ Parse-only mode is usable from M1, because negative syntax tests do not need the
 ## GC stress
 
 Run the GC at every allocation, or at every N allocations when the suite is large. Run both debug and release, because the compiler keeps pointers on the stack differently in each.
+
+## ASan
+
+Ordinary tests can pass in spite of memory corruption, so run this after every change to `unsafe` code. The variable makes stable Rust accept the flag:
+
+```bash
+RUSTC_BOOTSTRAP=1 RUSTFLAGS=-Zsanitizer=address ASAN_OPTIONS=detect_stack_use_after_return=0 cargo test -p pwjs -p pwjs_runtime -p pwjs_gc --lib --tests --target aarch64-apple-darwin --target-dir target/asan
+```
 
 ## Fuzzing
 

@@ -2,6 +2,8 @@
 
 The GC is the part that conflicts most with Rust's ownership model. This document explains how pwjs deals with that, and the rules the compiler does not check for us.
 
+Until M3 nothing is collected: cells live as long as the runtime. The rules below apply from the start all the same.
+
 ## Heap
 
 - Small cells live in 16 KiB blocks aligned to their size, one size class per block. Masking off the low bits of any address gives the start of its block.

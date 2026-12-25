@@ -9,7 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+pwjs_bytecode.workspace = true
 pwjs_runtime.workspace = true
+pwjs_syntax.workspace = true
 pwjs_jit = { workspace = true, optional = true }
 
 [features]

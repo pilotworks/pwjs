@@ -10,12 +10,14 @@
 //! be valid cell addresses. The bit layout must not leak out of this module,
 //! except to `pwjs_jit`.
 
+use std::fmt;
+
+use pwjs_gc::{AnyGc, Cell, Gc};
+
 const INT32_TAG: u64 = 0xFFFE_0000_0000_0000;
-#[allow(
-    dead_code,
-    reason = "used by the double encoding, which is still a TODO"
-)]
 const DOUBLE_OFFSET: u64 = 1 << 49;
+/// The one NaN that gets encoded. Others could turn into a pointer or an int32.
+const CANONICAL_NAN: u64 = 0x7FF8_0000_0000_0000;
 
 /// A JavaScript value.
 ///
@@ -41,9 +43,27 @@ impl Value {
     }
 
     /// Encodes a JS number.
+    ///
+    /// Integers become an int32 if they fit, so every number has exactly one
+    /// encoding.
     pub fn from_f64(n: f64) -> Self {
-        // TODO(M1): encode `n`. See the ignored tests below for the contract.
-        todo!("encode {n}")
+        let int = n as i32;
+        // Comparing bits keeps -0 a double.
+        if f64::from(int).to_bits() == n.to_bits() {
+            return Self::from_i32(int);
+        }
+        let bits = if n.is_nan() {
+            CANONICAL_NAN
+        } else {
+            n.to_bits()
+        };
+        // Cannot overflow: negative infinity has the highest bits left.
+        Self(bits + DOUBLE_OFFSET)
+    }
+
+    pub fn from_cell(cell: impl Into<AnyGc>) -> Self {
+        // The heap only gives out addresses below 2^48.
+        Self(cell.into().addr() as u64)
     }
 
     pub const fn is_int32(self) -> bool {
@@ -68,8 +88,66 @@ impl Value {
 
     /// Returns the numeric value of an int32 or a double, `None` otherwise.
     pub fn as_f64(self) -> Option<f64> {
-        // TODO(M1): decode what `from_f64` and `from_i32` produce.
-        todo!("decode {:#018x}", self.0)
+        if let Some(int) = self.as_i32() {
+            Some(f64::from(int))
+        } else if self.is_double() {
+            Some(f64::from_bits(self.0 - DOUBLE_OFFSET))
+        } else {
+            None
+        }
+    }
+
+    pub const fn is_cell(self) -> bool {
+        // The other constants are all below the smallest possible address.
+        !self.is_number() && self.0 > Self::UNDEFINED.0
+    }
+
+    pub fn as_cell(self) -> Option<AnyGc> {
+        // SAFETY: only `from_cell` creates values like this. That the cell is
+        // alive is up to whoever allocated it, as for any `Gc`.
+        self.is_cell()
+            .then(|| unsafe { AnyGc::from_addr(self.0 as usize) })
+    }
+
+    /// Returns the cell if it has type `T`.
+    pub fn downcast<T: Cell>(self) -> Option<Gc<T>> {
+        self.as_cell()?.downcast()
+    }
+
+    pub const fn is_undefined(self) -> bool {
+        self.0 == Self::UNDEFINED.0
+    }
+
+    pub const fn is_null(self) -> bool {
+        self.0 == Self::NULL.0
+    }
+
+    pub const fn is_empty(self) -> bool {
+        self.0 == Self::EMPTY.0
+    }
+
+    pub const fn as_bool(self) -> Option<bool> {
+        match self {
+            Self::TRUE => Some(true),
+            Self::FALSE => Some(false),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Debug for Value {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::EMPTY => f.write_str("empty"),
+            Self::NULL => f.write_str("null"),
+            Self::FALSE => f.write_str("false"),
+            Self::TRUE => f.write_str("true"),
+            Self::UNDEFINED => f.write_str("undefined"),
+            _ => match self.as_f64() {
+                Some(n) => write!(f, "{n:?}"),
+                None => write!(f, "cell {:#x}", self.0),
+            },
+        }
     }
 }
 
@@ -103,7 +181,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Value::from_f64 and Value::as_f64 are not written yet"]
     fn numbers_round_trip() {
         for n in [
             0.0,
@@ -129,19 +206,42 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Value::from_f64 and Value::as_f64 are not written yet"]
     fn negative_zero_is_a_double() {
         assert!(Value::from_f64(-0.0).is_double());
     }
 
     #[test]
-    #[ignore = "Value::from_f64 and Value::as_f64 are not written yet"]
     fn any_nan_payload_stays_a_double() {
         // These payloads would otherwise turn into a pointer or an int32.
         for bits in [u64::MAX, 0xFFFE_0000_0000_0000, 0xFFFC_0000_0000_0001] {
             let value = Value::from_f64(f64::from_bits(bits));
             assert!(value.is_double());
             assert!(value.as_f64().is_some_and(f64::is_nan));
+        }
+    }
+
+    #[test]
+    fn integers_have_one_encoding() {
+        for n in [0, 1, -1, i32::MIN, i32::MAX] {
+            assert_eq!(Value::from_f64(f64::from(n)), Value::from_i32(n));
+        }
+        for n in [0.5, 2147483648.0, -2147483649.0, f64::INFINITY] {
+            assert!(Value::from_f64(n).is_double(), "{n}");
+        }
+    }
+
+    #[test]
+    fn only_cells_are_cells() {
+        for value in [
+            Value::EMPTY,
+            Value::UNDEFINED,
+            Value::TRUE,
+            Value::from_i32(-1),
+            Value::from_f64(0.5),
+            Value::from_f64(f64::NAN),
+            Value::from_f64(f64::from_bits(1)),
+        ] {
+            assert!(!value.is_cell(), "{value:?}");
         }
     }
 }

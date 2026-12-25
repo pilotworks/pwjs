@@ -125,6 +125,53 @@ impl CodeBlock {
     }
 }
 
+impl CodeBlock {
+    /// Checks that the code, including all nested functions, stays within
+    /// bounds. The interpreter relies on this to skip checks of its own:
+    ///
+    /// - Every instruction decodes, and the last one returns.
+    /// - Registers, constants, functions and cache slots exist.
+    /// - Jumps lead to the start of an instruction, and only `Loop` goes back.
+    ///
+    /// Environment slots are not covered, since they depend on other functions.
+    pub fn verify(&self) -> Result<(), String> {
+        let instructions: Vec<_> = self.instructions().collect();
+        let starts: Vec<_> = instructions.iter().map(|i| i.offset).collect();
+        let last = instructions.last().ok_or("no instructions")?;
+        if last.end as usize != self.code.len() {
+            return Err(format!("invalid instruction at {}", last.end));
+        }
+        if !matches!(last.op, Op::Return | Op::ReturnUndefined) {
+            return Err("the last instruction does not return".into());
+        }
+        if self.params > self.registers {
+            return Err("more parameters than registers".into());
+        }
+        for instruction in &instructions {
+            let in_bounds = instruction.operands().all(|(kind, value)| match kind {
+                Operand::Dst | Operand::Src => value < self.registers,
+                Operand::Const => (value as usize) < self.constants.len(),
+                Operand::Function => (value as usize) < self.functions.len(),
+                Operand::Ic => value < self.ics,
+                Operand::Target => {
+                    let backward = value <= instruction.offset;
+                    starts.binary_search(&value).is_ok() && backward == (instruction.op == Op::Loop)
+                }
+                Operand::Slot | Operand::Hops | Operand::Int | Operand::Count => true,
+            });
+            let [_, _, first] = instruction.narrow.map(u32::from);
+            let args_in_bounds = instruction.op != Op::Call
+                || first
+                    .checked_add(instruction.words[0])
+                    .is_some_and(|end| end <= self.registers);
+            if !in_bounds || !args_in_bounds || instruction.op == Op::Wide {
+                return Err(format!("invalid operand at {}", instruction.offset));
+            }
+        }
+        self.functions.iter().try_for_each(Self::verify)
+    }
+}
+
 /// Lists the instructions, then the nested functions in the same way.
 impl Display for CodeBlock {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {

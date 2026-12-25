@@ -1,0 +1,224 @@
+//! The VM stack.
+//!
+//! Frames follow each other in one region of memory that never moves. A frame is
+//! a header and then the registers. The layout is shared with the JIT:
+//!
+//! ```text
+//! register 0..n    <- the frame points here
+//! argument count
+//! this
+//! callee
+//! code
+//! return pc (low half), destination register in the caller (high half)
+//! caller frame, 0 for the first one
+//! ```
+
+use std::ptr::NonNull;
+
+use pwjs_gc::Gc;
+
+use crate::cells::Function;
+use crate::code::Code;
+use crate::value::Value;
+
+/// Room for about 45,000 calls of a small function.
+const STACK_WORDS: usize = 1 << 19;
+const HEADER_WORDS: usize = 6;
+
+const ARGUMENT_COUNT: usize = 1;
+const THIS: usize = 2;
+const CALLEE: usize = 3;
+const CODE: usize = 4;
+const RETURN: usize = 5;
+const CALLER: usize = 6;
+
+pub(crate) struct Stack {
+    /// Keeps the element type, so that it cannot differ from what was allocated.
+    words: NonNull<[u64]>,
+}
+
+/// Points to register 0 of a frame.
+#[derive(Clone, Copy)]
+pub(crate) struct Frame(NonNull<u64>);
+
+/// Where to continue once a frame returns.
+#[derive(Clone, Copy)]
+pub(crate) struct ReturnTo {
+    pub frame: Frame,
+    pub pc: u32,
+    pub dst: u32,
+}
+
+impl Stack {
+    pub fn new() -> Self {
+        // Zeroed memory is only backed by real pages once touched.
+        let words = vec![0_u64; STACK_WORDS].into_boxed_slice();
+        Self {
+            words: NonNull::from(Box::leak(words)),
+        }
+    }
+
+    /// Returns the position for the first frame.
+    pub fn bottom(&self) -> NonNull<u64> {
+        self.words.cast()
+    }
+
+    /// Creates a frame at `at`, passing `args`. Returns `None` if the stack is
+    /// full.
+    ///
+    /// # Safety
+    ///
+    /// `at` must be [`Self::bottom`] or the [`Frame::end`] of a frame on this
+    /// stack. This overwrites every frame from there on.
+    pub unsafe fn push(
+        &self,
+        at: NonNull<u64>,
+        function: Gc<Function>,
+        args: &[Value],
+        return_to: Option<ReturnTo>,
+    ) -> Option<Frame> {
+        let code = function.code;
+        let registers = code.registers as usize;
+        // SAFETY: both point into the stack, or right after it.
+        let used = unsafe { at.offset_from(self.bottom()) } as usize;
+        if used + HEADER_WORDS + registers > self.words.len() {
+            return None;
+        }
+        // SAFETY: that is in bounds, as just checked.
+        let frame = Frame(unsafe { at.add(HEADER_WORDS) });
+        let (pc, dst, caller) = match return_to {
+            Some(to) => (to.pc, to.dst, to.frame.0.as_ptr().expose_provenance()),
+            None => (0, 0, 0),
+        };
+        let passed = args.len().min(code.params as usize);
+        // SAFETY: the header and all registers are in bounds. `args` may be on
+        // the stack too, but in an earlier frame, so nothing overlaps.
+        unsafe {
+            frame.set_header(ARGUMENT_COUNT, args.len() as u64);
+            frame.set_value(THIS, Value::UNDEFINED);
+            frame.set_value(CALLEE, Value::from_cell(function));
+            frame.set_value(CODE, Value::from_cell(code));
+            frame.set_header(RETURN, u64::from(pc) | u64::from(dst) << 32);
+            frame.set_header(CALLER, caller as u64);
+
+            let first = frame.0.cast::<Value>();
+            first.copy_from_nonoverlapping(NonNull::from(args).cast(), passed);
+            for i in passed..registers {
+                first.add(i).write(Value::UNDEFINED);
+            }
+        }
+        Some(frame)
+    }
+}
+
+impl Drop for Stack {
+    fn drop(&mut self) {
+        // SAFETY: `new` leaked this box.
+        drop(unsafe { Box::from_raw(self.words.as_ptr()) });
+    }
+}
+
+/// The methods read and write the stack, so each needs a frame that is still on
+/// it. Values are bit copies of `u64`, which `Value` is transparent over.
+impl Frame {
+    /// # Safety
+    ///
+    /// The frame must be on the stack, and `offset` one of the constants above.
+    unsafe fn set_header(self, offset: usize, word: u64) {
+        // SAFETY: the header is right below the registers.
+        unsafe { self.0.sub(offset).write(word) }
+    }
+
+    /// # Safety
+    ///
+    /// As for [`Self::set_header`].
+    unsafe fn set_value(self, offset: usize, value: Value) {
+        // SAFETY: as in `set_header`.
+        unsafe { self.0.sub(offset).cast().write(value) }
+    }
+
+    /// # Safety
+    ///
+    /// As for [`Self::set_header`], and the word must hold a value.
+    unsafe fn value(self, offset: usize) -> Value {
+        // SAFETY: as in `set_header`. `push` stored a value there.
+        unsafe { self.0.sub(offset).cast().read() }
+    }
+
+    /// # Safety
+    ///
+    /// The frame must be on the stack, and its code must have more than `index`
+    /// registers.
+    #[inline(always)]
+    pub unsafe fn get(self, index: u32) -> Value {
+        // SAFETY: in bounds, and `push` initialized all registers.
+        unsafe { self.0.cast::<Value>().add(index as usize).read() }
+    }
+
+    /// # Safety
+    ///
+    /// As for [`Self::get`].
+    #[inline(always)]
+    pub unsafe fn set(self, index: u32, value: Value) {
+        // SAFETY: in bounds.
+        unsafe { self.0.cast::<Value>().add(index as usize).write(value) }
+    }
+
+    /// Returns `count` registers starting at `first`.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::get`], for all of them. They must not change while the
+    /// result is in use.
+    pub unsafe fn slice<'a>(self, first: u32, count: u32) -> &'a [Value] {
+        // SAFETY: in bounds, initialized, and unchanged according to the caller.
+        unsafe {
+            let first = self.0.cast::<Value>().add(first as usize);
+            std::slice::from_raw_parts(first.as_ptr(), count as usize)
+        }
+    }
+
+    /// # Safety
+    ///
+    /// The frame must be on the stack.
+    pub unsafe fn callee(self) -> Gc<Function> {
+        // SAFETY: `push` stored the function there.
+        let callee = unsafe { self.value(CALLEE) };
+        callee.downcast().expect("the callee is a function")
+    }
+
+    /// # Safety
+    ///
+    /// The frame must be on the stack.
+    pub unsafe fn code(self) -> Gc<Code> {
+        // SAFETY: `push` stored the code there.
+        let code = unsafe { self.value(CODE) };
+        code.downcast().expect("the code slot holds code")
+    }
+
+    /// Returns the address right after the registers.
+    ///
+    /// # Safety
+    ///
+    /// The frame must be on the stack.
+    pub unsafe fn end(self) -> NonNull<u64> {
+        // SAFETY: `push` checked that all registers are in bounds.
+        unsafe { self.0.add(self.code().registers as usize) }
+    }
+
+    /// Returns `None` for the first frame.
+    ///
+    /// # Safety
+    ///
+    /// The frame must be on the stack.
+    pub unsafe fn return_to(self) -> Option<ReturnTo> {
+        // SAFETY: `push` filled in the header.
+        let (packed, caller) = unsafe { (self.0.sub(RETURN).read(), self.0.sub(CALLER).read()) };
+        let caller = std::ptr::with_exposed_provenance_mut(caller as usize);
+        Some(ReturnTo {
+            frame: Frame(NonNull::new(caller)?),
+            pc: packed as u32,
+            dst: (packed >> 32) as u32,
+        })
+    }
+}

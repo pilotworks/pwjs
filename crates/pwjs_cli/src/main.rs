@@ -4,6 +4,7 @@
 
 use std::ffi::OsString;
 use std::fmt::Display;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -13,6 +14,8 @@ use pwjs_syntax::{Arena, Span, parse_script};
 
 const USAGE: &str = "\
 usage: pwjs [--dump-ast | --dump-bytecode] <script.js>
+
+Scripts can call print() to write to the standard output.
 
   --dump-ast       print the syntax tree instead of running the script
   --dump-bytecode  print the compiled code instead of running the script";
@@ -69,12 +72,27 @@ fn run(args: &Args) -> Result<(), String> {
     let source = std::fs::read_to_string(&args.script)
         .map_err(|err| format!("cannot read {path}: {err}"))?;
     match args.action {
-        Action::Run => pwjs::Runtime::new()
-            .eval(&source)
-            .map_err(|err| format!("{path}: {err}")),
+        Action::Run => run_script(&source).map_err(|err| match err.position {
+            Some((line, column)) => format!("{path}:{line}:{column}: {err}"),
+            None => format!("{path}: {err}"),
+        }),
         Action::DumpAst => dump(&args.script, &source, false),
         Action::DumpBytecode => dump(&args.script, &source, true),
     }
+}
+
+/// Runs a script that can use `print` for output.
+fn run_script(source: &str) -> Result<(), pwjs::Error> {
+    let mut runtime = pwjs::Runtime::new();
+    runtime.define_function("print", |args| {
+        let args: Vec<_> = args.iter().map(ToString::to_string).collect();
+        // Like most tools, end quietly if nobody reads the output.
+        if writeln!(std::io::stdout(), "{}", args.join(" ")).is_err() {
+            std::process::exit(0);
+        }
+    });
+    runtime.eval(source)?;
+    Ok(())
 }
 
 /// Prints the syntax tree, or the bytecode if `compile` is set.
