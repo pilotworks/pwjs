@@ -14,8 +14,9 @@ use crate::error::{Error, ErrorKind, Pending, Throw};
 use crate::object::{NativeFunction, Object};
 use crate::property::Attributes;
 use crate::rooted::RootedVec;
+use crate::shared::SharedBuffer;
 use crate::value::Value;
-use crate::vm::Vm;
+use crate::vm::{Proto, Vm};
 
 /// A JS value for the host.
 #[derive(Debug, Clone, PartialEq)]
@@ -199,6 +200,25 @@ impl Context<'_> {
 
     pub fn new_object(&mut self) -> HostObject {
         let object = self.vm.new_object(Some(self.vm.realm.object_prototype));
+        self.vm.host_object(Value::from_cell(object))
+    }
+
+    /// Returns the memory of a `SharedArrayBuffer`, which can go to another thread. Returns
+    /// `None` for any other object.
+    pub fn shared_buffer(&mut self, object: &HostObject) -> Option<SharedBuffer> {
+        let object = self.vm.unwrap(&object.handle).downcast::<Object>()?;
+        let memory = crate::buffers::buffer(&object)?.shared()?;
+        Some(SharedBuffer(memory.clone()))
+    }
+
+    /// Creates a `SharedArrayBuffer` for memory of this or another runtime.
+    ///
+    /// As long as another runtime has an object for the same memory, running a script does not
+    /// end while a call of `Atomics.waitAsync` without a timeout is waiting. Otherwise nothing
+    /// could end that, so it does not count.
+    pub fn new_shared_buffer(&mut self, buffer: &SharedBuffer) -> HostObject {
+        let prototype = self.vm.proto(Proto::SharedArrayBuffer);
+        let object = self.vm.shared_buffer(prototype, buffer.0.clone());
         self.vm.host_object(Value::from_cell(object))
     }
 

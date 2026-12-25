@@ -43,7 +43,7 @@ use pwjs_syntax::{Arena, ParseErrorKind, Span, parse_script};
 pub use loader::FileLoader;
 pub use pwjs_runtime::{
     Context, Error, ErrorKind, Exception, HostObject as Object, HostSymbol as Symbol,
-    HostValue as Value, Interrupt, ModuleLoader,
+    HostValue as Value, Interrupt, ModuleLoader, SharedBuffer,
 };
 
 /// Owns the engine state. Belongs to a single thread.
@@ -162,6 +162,12 @@ impl Runtime {
     /// itself does not count.
     pub fn set_memory_limit(&mut self, limit: Option<usize>) {
         self.vm.set_memory_limit(limit);
+    }
+
+    /// Sets whether `Atomics.wait` may block the thread, which it does by default. Otherwise it
+    /// throws, as on the main thread of a browser.
+    pub fn set_can_block(&mut self, can_block: bool) {
+        self.vm.set_can_block(can_block);
     }
 
     /// Collects garbage before every `interval`th allocation. This is for testing

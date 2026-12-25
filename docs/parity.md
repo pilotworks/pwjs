@@ -62,7 +62,7 @@ V8 and JSC both support nearly all of ES2024, so the tables mention them only wh
 | `RegExp.escape`, pattern modifiers | M6 | ✅ | |
 | `Proxy`, `Reflect` | M6 | 🟡 | complete; test262 passes, apart from tests that need later features |
 | `ArrayBuffer`, `TypedArray`, `DataView` | M6 | 🟡 | complete, with resizable buffers and `Float16Array`; test262 passes, apart from tests that need later features. A buffer has less than 4 GiB |
-| `SharedArrayBuffer`, `Atomics` | M6 | 🟡 | for a single thread: real sharing needs an agent model. `Atomics.wait` throws, as on the main thread of a browser. `waitAsync` works, and a script only ends once all timeouts are over |
+| `SharedArrayBuffer`, `Atomics` | M6 | 🟡 | complete, also between runtimes in different threads. test262 passes, apart from tests that need later features |
 | `WeakRef`, `FinalizationRegistry` | M6 | 🟡 | complete; callbacks run after a script or job. As the GC scans the native stack conservatively, a target can stay longer than expected |
 
 ## Newer features

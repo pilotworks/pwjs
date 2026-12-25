@@ -55,6 +55,7 @@ impl Vm {
         if is_stopped {
             // Whatever the script still wanted to do could be what took so long.
             self.jobs.clear();
+            self.waiters.clear();
             self.interrupt.reset();
         } else {
             self.interrupt

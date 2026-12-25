@@ -239,6 +239,11 @@ A loop stays in tier 2 if it calls functions that are too big or that contain re
 - `Intl.DateTimeFormat` takes the CLDR pattern for the closest set of fields from ICU4X, changes the widths to what the options say, and formats with that.
 - `Intl` is a feature of the crate, which `no_intl.rs` replaces when it is off.
 
+## Decorators
+
+- A class with decorators or an `accessor` puts what the compiler knows about its elements into an array, in a variable that scripts cannot name. `applyDecorators` in `self_hosted.js` goes through it, defines the methods, and returns the class. The functions that create fields read the initializers from the same array.
+- Other classes do not pay for any of that.
+
 ## Realms
 
 - A `Realm` has a global object, the builtins and the loaded modules. Strings, symbols and the heap belong to the `Vm`. `Vm::realm` is the realm of the running function, in place, so that builtins read `vm.realm.object_prototype` without looking anything up. The others wait in `Vm::other_realms`.
@@ -254,7 +259,7 @@ runtime.eval_module(source, name)?;
 let result = runtime.enter(|cx| cx.call(&function, (), &[1.into()]))?;
 ```
 
-- A `Runtime` owns the heap and belongs to a single thread. It starts with one realm, and `Context::new_realm` adds others.
+- A `Runtime` owns the heap and belongs to a single thread. Several of them can share the memory of a `SharedArrayBuffer`: `Context::shared_buffer` returns a handle that can go to another thread, and `new_shared_buffer` creates an object for it there. See `shared.rs`. It starts with one realm, and `Context::new_realm` adds others.
 - The host holds JS values as `Value`. Numbers and strings are copies. An object is a handle that keeps it alive, and never a `Gc<T>`. Using a value with another runtime panics.
 - `Runtime::enter` and host functions give access to a `Context`, which reads properties and calls functions. Microtasks run at the end of `enter`, `eval` and `eval_module`.
 - The host provides a `ModuleLoader`. `FileLoader` is one for files.

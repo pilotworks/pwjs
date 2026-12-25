@@ -1,9 +1,9 @@
 //! `Atomics`: <https://tc39.es/ecma262/#sec-atomics-object>
 //!
-//! There is only one thread, so every operation is atomic as it is. Nothing could wake this
-//! thread up again, so `wait` throws, as it does on the main thread of a browser. `waitAsync`
-//! works, as code that runs later can call `notify`.
+//! Every operation accesses the memory in one step, which is all that is needed for buffers of
+//! one runtime. See `shared.rs` for memory that several of them share.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pwjs_gc::{Gc, Trace, Tracer};
@@ -13,6 +13,7 @@ use crate::builtins::{Builtin, Result, arg};
 use crate::error::ErrorKind;
 use crate::object::Object;
 use crate::property::Attributes;
+use crate::shared::{Mailbox, SharedMemory};
 use crate::typed_arrays::typed_array;
 use crate::value::Value;
 use crate::vm::Vm;
@@ -79,12 +80,29 @@ fn check(vm: &mut Vm, args: &[Value], for_waiting: bool) -> Result<(Gc<Object>, 
     Ok((object, index as usize))
 }
 
-/// Checks again after converting other arguments, and returns the element.
+/// Checks again after converting other arguments, and changes the element in one step, unless
+/// `change` returns `None`. Returns what was there before.
 /// <https://tc39.es/ecma262/#sec-revalidateatomicaccess>
-fn element(vm: &mut Vm, object: Gc<Object>, index: usize) -> Result<Raw> {
+fn access(
+    vm: &mut Vm,
+    object: Gc<Object>,
+    index: usize,
+    change: impl FnOnce(u64) -> Option<u64>,
+) -> Result<Raw> {
     vm.check_typed_array(Value::from_cell(object))?;
     let array = typed_array(&object).expect("the caller checked");
-    array.get(index).ok_or_else(|| {
+    let kind = array.kind;
+    let old = array.position(index).and_then(|start| {
+        array.view.buffer().with(|bytes| {
+            let element = &mut bytes[start..start + kind.size()];
+            let old = kind.read(element);
+            if let Some(new) = change(bits(kind, old)) {
+                element.copy_from_slice(&new.to_le_bytes()[..kind.size()]);
+            }
+            old
+        })
+    });
+    old.ok_or_else(|| {
         let message = "the index is outside the typed array";
         vm.throw(ErrorKind::RangeError, message)
     })
@@ -108,19 +126,16 @@ fn bits(kind: ElementKind, raw: Raw) -> u64 {
     u64::from_le_bytes(own)
 }
 
-fn set_bits(object: &Object, index: usize, bits: u64) {
-    let array = typed_array(object).expect("the caller checked");
-    let raw = array.kind.read(&bits.to_le_bytes());
-    array.set(index, raw);
+fn kind_of(object: &Object) -> ElementKind {
+    typed_array(object).expect("the caller checked").kind
 }
 
 /// <https://tc39.es/ecma262/#sec-atomicreadmodifywrite>
 fn modify(vm: &mut Vm, args: &[Value], change: fn(u64, u64) -> u64) -> Result {
     let (object, index) = check(vm, args, false)?;
-    let (new, _) = operand(vm, object, arg(args, 2))?;
-    let old = element(vm, object, index)?;
-    let kind = typed_array(&object).expect("just checked").kind;
-    set_bits(&object, index, change(bits(kind, old), bits(kind, new)));
+    let (operand, _) = operand(vm, object, arg(args, 2))?;
+    let operand = bits(kind_of(&object), operand);
+    let old = access(vm, object, index, |old| Some(change(old, operand)))?;
     Ok(vm.raw_to_value(old))
 }
 
@@ -129,17 +144,15 @@ fn compare_exchange(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     let (object, index) = check(vm, args, false)?;
     let (expected, _) = operand(vm, object, arg(args, 2))?;
     let (new, _) = operand(vm, object, arg(args, 3))?;
-    let old = element(vm, object, index)?;
-    let kind = typed_array(&object).expect("just checked").kind;
-    if bits(kind, old) == bits(kind, expected) {
-        set_bits(&object, index, bits(kind, new));
-    }
+    let kind = kind_of(&object);
+    let (expected, new) = (bits(kind, expected), bits(kind, new));
+    let old = access(vm, object, index, |old| (old == expected).then_some(new))?;
     Ok(vm.raw_to_value(old))
 }
 
 fn load(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     let (object, index) = check(vm, args, false)?;
-    let value = element(vm, object, index)?;
+    let value = access(vm, object, index, |_| None)?;
     Ok(vm.raw_to_value(value))
 }
 
@@ -147,8 +160,8 @@ fn load(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
 fn store(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     let (object, index) = check(vm, args, false)?;
     let (new, result) = operand(vm, object, arg(args, 2))?;
-    element(vm, object, index)?;
-    typed_array(&object).expect("just checked").set(index, new);
+    let new = bits(kind_of(&object), new);
+    access(vm, object, index, |_| Some(new))?;
     Ok(result)
 }
 
@@ -161,18 +174,11 @@ fn notify(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
         count = vm.to_integer(arg(args, 2))?;
     }
     let array = typed_array(&object).expect("just checked");
-    let place = (array.view.buffer, byte_offset(&object, index));
-    let mut woken = 0;
-    while f64::from(woken) < count {
-        let mut waiters = vm.waiters.iter();
-        let Some(next) = waiters.position(|waiter| waiter.place == place) else {
-            break;
-        };
-        let waiter = vm.waiters.remove(next);
-        vm.wake(waiter, "ok");
-        woken += 1;
-    }
-    Ok(Value::from_i32(woken))
+    // Nothing can wait for other memory.
+    let woken = array.view.buffer().shared().map_or(0, |memory| {
+        memory.notify(byte_offset(&object, index), count)
+    });
+    Ok(Value::from_f64(woken as f64))
 }
 
 /// Returns where an element is in the buffer.
@@ -183,22 +189,27 @@ fn byte_offset(object: &Object, index: usize) -> usize {
 
 /// A call of `waitAsync` whose promise is still pending.
 pub(crate) struct Waiter {
-    /// The buffer, and the offset in it.
-    place: (Gc<Object>, usize),
+    id: u64,
+    memory: Arc<SharedMemory>,
     promise: Gc<Object>,
     deadline: Option<Instant>,
+    /// That of the VM.
+    mailbox: Arc<Mailbox>,
 }
 
-// SAFETY: reports both cells.
-unsafe impl Trace for Waiter {
-    fn trace(&self, tracer: &mut Tracer<'_>) {
-        self.place.0.trace(tracer);
-        self.promise.trace(tracer);
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        // If the VM is gone, or the host stopped the script.
+        self.memory.stop_waiting(&self.mailbox, self.id);
     }
 }
 
-/// How long to sleep at most before looking whether the host wants scripts to stop.
-const MAX_SLEEP: Duration = Duration::from_millis(10);
+// SAFETY: reports the only cell.
+unsafe impl Trace for Waiter {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.promise.trace(tracer);
+    }
+}
 
 impl Vm {
     fn wake(&mut self, waiter: Waiter, result: &str) {
@@ -206,10 +217,16 @@ impl Vm {
         self.resolve_promise(waiter.promise, result);
     }
 
-    /// Wakes up whatever has waited for long enough.
-    pub(crate) fn wake_late_waiters(&mut self) {
+    /// Goes on with whatever `notify` woke up, in any thread, or has waited for long enough.
+    pub(crate) fn wake_waiters(&mut self) {
         if self.waiters.is_empty() {
             return;
+        }
+        for id in self.mailbox.take() {
+            if let Some(index) = self.waiters.iter().position(|waiter| waiter.id == id) {
+                let waiter = self.waiters.remove(index);
+                self.wake(waiter, "ok");
+            }
         }
         let now = Instant::now();
         loop {
@@ -220,27 +237,38 @@ impl Vm {
                 break;
             };
             let waiter = self.waiters.remove(next);
-            self.wake(waiter, "timed-out");
+            if waiter.memory.stop_waiting(&self.mailbox, waiter.id) {
+                self.wake(waiter, "timed-out");
+            } else {
+                self.wake(waiter, "ok");
+            }
         }
     }
 
-    /// Sleeps until something has waited for long enough. Returns `false` if nothing has a
-    /// timeout. What waits without one can only be woken up by scripts.
+    /// Sleeps for a while if something can still wake up. Returns `false` if that is not so,
+    /// because nothing has a timeout and no other runtime shares the memory.
     pub(crate) fn sleep_for_waiters(&mut self) -> Result<bool> {
-        let deadlines = self.waiters.iter().filter_map(|waiter| waiter.deadline);
-        let Some(deadline) = deadlines.min() else {
-            return Ok(false);
-        };
-        loop {
-            self.check_interrupt()?;
-            let rest = deadline.saturating_duration_since(Instant::now());
-            if rest.is_zero() {
-                break;
-            }
-            std::thread::sleep(rest.min(MAX_SLEEP));
+        // What the last script or job woke up comes first.
+        let count = self.waiters.len();
+        self.wake_waiters();
+        if self.waiters.len() < count {
+            return Ok(true);
         }
-        self.wake_late_waiters();
+        let can_wake_up =
+            |waiter: &Waiter| waiter.deadline.is_some() || waiter.memory.is_used_elsewhere();
+        if !self.waiters.iter().any(can_wake_up) {
+            return Ok(false);
+        }
+        self.check_interrupt()?;
+        let deadlines = self.waiters.iter().filter_map(|waiter| waiter.deadline);
+        self.mailbox.sleep(deadlines.min());
+        self.wake_waiters();
         Ok(true)
+    }
+
+    /// Whether `Atomics.wait` may block the thread, which is so by default. If not, it throws.
+    pub fn set_can_block(&mut self, can_block: bool) {
+        self.can_block = can_block;
     }
 }
 
@@ -259,13 +287,22 @@ fn pause(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     Ok(Value::UNDEFINED)
 }
 
-/// Checks the arguments of `wait` and `waitAsync`. Returns the element, whether it has the
-/// expected value, and how many milliseconds to wait.
+/// What `wait` and `waitAsync` have in common.
+struct Wait {
+    memory: Arc<SharedMemory>,
+    /// The position in the memory.
+    place: usize,
+    kind: ElementKind,
+    expected: u64,
+    timeout: f64,
+}
+
+/// Checks the arguments.
 /// <https://tc39.es/ecma262/#sec-dowait>
-fn waiting(vm: &mut Vm, args: &[Value]) -> Result<(Gc<Object>, usize, bool, f64)> {
+fn waiting(vm: &mut Vm, args: &[Value]) -> Result<Wait> {
     let array = arg(args, 0).downcast::<Object>();
     let array = array.as_deref().and_then(typed_array);
-    let is_shared = array.is_none_or(|array| array.view.buffer().is_shared);
+    let is_shared = array.is_none_or(|array| array.view.buffer().is_shared());
     if !is_shared {
         // In this order, so that a wrong kind of array is reported as that.
         vm.check_typed_array(arg(args, 0))?;
@@ -275,40 +312,85 @@ fn waiting(vm: &mut Vm, args: &[Value]) -> Result<(Gc<Object>, usize, bool, f64)
     let (object, index) = check(vm, args, true)?;
     let (expected, _) = operand(vm, object, arg(args, 2))?;
     let timeout = vm.to_number(arg(args, 3))?;
-    let timeout = if timeout.is_nan() {
-        f64::INFINITY
-    } else {
-        timeout.max(0.0)
-    };
-    let kind = typed_array(&object).expect("just checked").kind;
-    let is_equal = bits(kind, element(vm, object, index)?) == bits(kind, expected);
-    Ok((object, index, is_equal, timeout))
+    let array = typed_array(&object).expect("just checked");
+    let memory = array.view.buffer().shared().expect("just checked");
+    Ok(Wait {
+        memory: memory.clone(),
+        place: byte_offset(&object, index),
+        kind: array.kind,
+        expected: bits(array.kind, expected),
+        timeout: if timeout.is_nan() {
+            f64::INFINITY
+        } else {
+            timeout.max(0.0)
+        },
+    })
+}
+
+impl Wait {
+    fn is_expected(&self, bytes: &[u8]) -> bool {
+        bits(self.kind, self.kind.read(&bytes[self.place..])) == self.expected
+    }
+
+    /// Returns `None` for a time so long that it is as good as forever.
+    fn deadline(&self) -> Option<Instant> {
+        let timeout = Duration::try_from_secs_f64(self.timeout / 1000.0).ok()?;
+        Instant::now().checked_add(timeout)
+    }
+
+    /// Returns a number for the waiter, or `None` if the memory has another value.
+    fn start(&self, vm: &mut Vm) -> Option<u64> {
+        vm.last_waiter += 1;
+        let id = vm.last_waiter;
+        let is_expected = |bytes: &mut [u8]| self.is_expected(bytes);
+        let starts = self
+            .memory
+            .start_waiting(self.place, &vm.mailbox, id, is_expected);
+        starts.then_some(id)
+    }
 }
 
 fn wait(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
-    waiting(vm, args)?;
-    let message = "this thread cannot wait";
-    Err(vm.throw(ErrorKind::TypeError, message))
+    let wait = waiting(vm, args)?;
+    if !vm.can_block {
+        let message = "this thread cannot wait";
+        return Err(vm.throw(ErrorKind::TypeError, message));
+    }
+    let deadline = wait.deadline();
+    let Some(id) = wait.start(vm) else {
+        return Ok(vm.new_string_from("not-equal"));
+    };
+    let mailbox = vm.mailbox.clone();
+    let is_woken = wait
+        .memory
+        .block(&mailbox, id, deadline, || vm.check_interrupt())?;
+    Ok(vm.new_string_from(if is_woken { "ok" } else { "timed-out" }))
 }
 
-/// <https://tc39.es/proposal-atomics-wait-async/#sec-atomics.waitasync>
+/// <https://tc39.es/ecma262/#sec-atomics.waitasync>
 fn wait_async(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
-    let (object, index, is_equal, timeout) = waiting(vm, args)?;
-    let is_async = is_equal && timeout > 0.0;
-    let value = if is_async {
+    let wait = waiting(vm, args)?;
+    let mut is_async = false;
+    let value = if wait.timeout == 0.0 {
+        let is_expected = wait.memory.with(|bytes| wait.is_expected(bytes));
+        vm.new_string_from(if is_expected {
+            "timed-out"
+        } else {
+            "not-equal"
+        })
+    } else if let Some(id) = wait.start(vm) {
+        is_async = true;
         let promise = vm.new_promise();
-        let array = typed_array(&object).expect("just checked");
-        let place = (array.view.buffer, byte_offset(&object, index));
-        // A time that does not fit is as good as forever.
-        let timeout = Duration::try_from_secs_f64(timeout / 1000.0).ok();
         vm.waiters.push(Waiter {
-            place,
+            id,
+            deadline: wait.deadline(),
+            memory: wait.memory,
             promise,
-            deadline: timeout.and_then(|timeout| Instant::now().checked_add(timeout)),
+            mailbox: vm.mailbox.clone(),
         });
         Value::from_cell(promise)
     } else {
-        vm.new_string_from(if is_equal { "timed-out" } else { "not-equal" })
+        vm.new_string_from("not-equal")
     };
     let result = vm.new_object(Some(vm.realm.object_prototype));
     for (name, value) in [("async", Value::from_bool(is_async)), ("value", value)] {

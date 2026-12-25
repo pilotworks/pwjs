@@ -8,29 +8,25 @@ use std::rc::Rc;
 
 use pwjs::{Error, ErrorKind, FileLoader, Runtime};
 
+use crate::agents::Agents;
 use crate::metadata::Metadata;
 use crate::runner::Outcome;
 
 /// What test262 expects from the host, as far as it is possible in JS.
 const HOST: &str = "
 var $262 = (function host(global) {
-    var { createRealm, evalScript, detachArrayBuffer, unsupported } = global;
+    var { agent, createRealm, evalScript, detachArrayBuffer } = global;
     // Nothing else is left on the global object.
     delete global.createRealm;
     delete global.evalScript;
     delete global.detachArrayBuffer;
     delete global.unsupported;
+    delete global.agent;
     return {
         global,
         gc: function () {},
         createRealm: () => host(createRealm()),
-        agent: {
-            broadcast: unsupported,
-            getReport: unsupported,
-            monotonicNow: unsupported,
-            sleep: unsupported,
-            start: unsupported,
-        },
+        agent,
         evalScript,
         detachArrayBuffer,
     };
@@ -74,6 +70,8 @@ fn run_test(
         sink.borrow_mut().get_or_insert_with(|| line.to_owned());
     });
     runtime.define_test_functions();
+    runtime.set_can_block(!metadata.has_flag("CanBlockIsFalse"));
+    let _agents = Agents::new(&mut runtime);
     runtime.eval(HOST).expect("the host script is valid");
     if !metadata.has_flag("raw") {
         let is_async = metadata.has_flag("async");

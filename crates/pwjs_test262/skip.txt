@@ -4,7 +4,6 @@
 
 path test/staging: not part of the standard yet
 
-flag CanBlockIsTrue: there is only one thread, which cannot wait
 
 feature await-dictionary: not part of the standard yet
 feature error-stack-accessor: not part of the standard yet

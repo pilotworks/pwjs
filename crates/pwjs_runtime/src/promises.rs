@@ -369,7 +369,7 @@ impl Vm {
                 // The previous script or job is done.
                 self.kept_alive.clear();
                 self.run_job(job)?;
-                self.wake_late_waiters();
+                self.wake_waiters();
             }
             self.kept_alive.clear();
             if !self.run_cleanups()? && !self.sleep_for_waiters()? {

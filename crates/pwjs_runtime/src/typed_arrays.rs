@@ -32,8 +32,8 @@ impl TypedArray {
 
     pub fn get(&self, index: usize) -> Option<Raw> {
         let start = self.position(index)?;
-        let bytes = self.view.buffer().bytes.borrow();
-        Some(self.kind.read(&bytes.as_ref()?[start..]))
+        let buffer = self.view.buffer();
+        buffer.with(|bytes| self.kind.read(&bytes[start..]))
     }
 
     /// Does nothing if there is no such element.
@@ -42,19 +42,17 @@ impl TypedArray {
             return;
         };
         let size = self.kind.size();
-        if let Some(bytes) = &mut *self.view.buffer().bytes.borrow_mut() {
-            bytes[start..start + size].copy_from_slice(&self.kind.to_bytes(raw)[..size]);
-        }
+        let new = self.kind.to_bytes(raw);
+        let buffer = self.view.buffer();
+        buffer.with(|bytes| bytes[start..start + size].copy_from_slice(&new[..size]));
     }
 
     /// Copies all bytes.
     pub fn to_bytes(&self) -> Vec<u8> {
         let length = self.view.byte_length().unwrap_or(0);
-        let bytes = self.view.buffer().bytes.borrow();
         let from = self.view.offset;
-        bytes
-            .as_ref()
-            .map_or(Vec::new(), |bytes| bytes[from..from + length].to_vec())
+        let bytes = self.view.buffer().copy(from..from + length);
+        bytes.unwrap_or_default()
     }
 
     /// Overwrites the first bytes. There must be enough.
@@ -76,11 +74,11 @@ impl TypedArray {
         let count = count.min(rest(from)).min(rest(to));
         let size = self.kind.size();
         let start = self.view.offset + from * size;
-        if count > 0
-            && let Some(bytes) = &mut *self.view.buffer().bytes.borrow_mut()
-        {
+        if count > 0 {
             let source = start..start + count * size;
-            bytes.copy_within(source, self.view.offset + to * size);
+            let target = self.view.offset + to * size;
+            let buffer = self.view.buffer();
+            buffer.with(|bytes| bytes.copy_within(source, target));
         }
     }
 }
@@ -440,9 +438,8 @@ fn copy_converted(target: &TypedArray, start: usize, source: &TypedArray, count:
         let size = source.kind.size();
         let from = source.view.offset;
         // Copied, as both can use the same buffer.
-        let bytes = match &*source.view.buffer().bytes.borrow() {
-            Some(bytes) => bytes[from..from + count * size].to_vec(),
-            None => return,
+        let Some(bytes) = source.view.buffer().copy(from..from + count * size) else {
+            return;
         };
         write_bytes(target, start, &bytes);
         return;
@@ -456,10 +453,9 @@ fn copy_converted(target: &TypedArray, start: usize, source: &TypedArray, count:
 
 /// Writes elements that are bytes already.
 fn write_bytes(target: &TypedArray, start: usize, new: &[u8]) {
-    if let Some(bytes) = &mut *target.view.buffer().bytes.borrow_mut() {
-        let start = target.view.offset + start * target.kind.size();
-        bytes[start..start + new.len()].copy_from_slice(new);
-    }
+    let start = target.view.offset + start * target.kind.size();
+    let buffer = target.view.buffer();
+    buffer.with(|bytes| bytes[start..start + new.len()].copy_from_slice(new));
 }
 
 impl Vm {
@@ -700,13 +696,13 @@ fn slice(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let (from, to) = (source.view.offset + start * size, target.view.offset);
     if source.view.buffer == target.view.buffer {
         // Byte by byte, as scripts can see it if both parts overlap.
-        if let Some(bytes) = &mut *source.view.buffer().bytes.borrow_mut() {
+        source.view.buffer().with(|bytes| {
             for index in 0..count * size {
                 bytes[to + index] = bytes[from + index];
             }
-        }
-    } else if let Some(bytes) = &*source.view.buffer().bytes.borrow() {
-        write_bytes(target, 0, &bytes[from..from + count * size]);
+        });
+    } else if let Some(bytes) = source.view.buffer().copy(from..from + count * size) {
+        write_bytes(target, 0, &bytes);
     }
     Ok(Value::from_cell(result))
 }

@@ -3,6 +3,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::mem::MaybeUninit;
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use pwjs_bytecode::{CodeBlock, GlobalKind};
 use pwjs_gc::{Cell, Gc, Heap, StackBase, cell_image};
@@ -21,6 +22,7 @@ use crate::property::{Attributes, Names, PropertyKey};
 use crate::realm::Realm;
 use crate::regexps::RegExpCache;
 use crate::rooted::RootLists;
+use crate::shared::{Attachment, Mailbox};
 use crate::stack::{Frame, Stack};
 use crate::structure::Structure;
 use crate::symbols::WellKnownSymbols;
@@ -85,6 +87,13 @@ pub struct Vm {
     pub(crate) jobs: Jobs,
     /// The calls of `Atomics.waitAsync` that are not over, oldest first.
     pub(crate) waiters: Vec<Waiter>,
+    /// Where other threads say what they woke up.
+    pub(crate) mailbox: Arc<Mailbox>,
+    pub(crate) last_waiter: u64,
+    /// See [`Self::set_can_block`].
+    pub(crate) can_block: bool,
+    /// The shared memory that this has an object for, or had one.
+    pub(crate) attachments: Vec<Attachment>,
     /// Promises that nothing had handled when they were rejected.
     pub(crate) rejections: Vec<Gc<Object>>,
     /// The frame of the innermost JS function that is running.
@@ -263,6 +272,10 @@ impl Vm {
             panic: None,
             jobs: Jobs::default(),
             waiters: Vec::new(),
+            mailbox: Arc::default(),
+            last_waiter: 0,
+            can_block: true,
+            attachments: Vec::new(),
             rejections: Vec::new(),
             top_frame: None,
             native_new_target: None,

@@ -2,6 +2,8 @@
 //! <https://tc39.es/ecma262/#sec-structured-data>
 
 use std::cell::RefCell;
+use std::ops::Range;
+use std::sync::Arc;
 
 use pwjs_gc::Gc;
 
@@ -9,26 +11,73 @@ use crate::builtins::{Builtin, Result, arg};
 use crate::convert::{f64_to_int32, to_boolean};
 use crate::error::ErrorKind;
 use crate::object::{NativeCall, Object, ObjectKind};
+use crate::shared::SharedMemory;
 use crate::value::Value;
 use crate::vm::{Proto, Vm};
 
 /// More would not fit the indices of a `Uint8Array`, which end below 2^32.
 const MAX_BYTES: u64 = 0xffff_fffe;
 
-/// The bytes of an `ArrayBuffer` or `SharedArrayBuffer`. There is only one thread, so
-/// shared ones differ only in their methods.
+/// An `ArrayBuffer` or `SharedArrayBuffer`.
 pub(crate) struct ArrayBuffer {
-    /// `None` once the buffer is detached.
-    pub bytes: RefCell<Option<Vec<u8>>>,
+    contents: Contents,
     /// Set if the buffer can be resized.
     pub max_length: Option<usize>,
-    pub is_shared: bool,
+}
+
+enum Contents {
+    /// `None` once the buffer is detached.
+    Own(RefCell<Option<Vec<u8>>>),
+    Shared(Arc<SharedMemory>),
 }
 
 impl ArrayBuffer {
+    fn new(length: usize, max_length: Option<usize>) -> Self {
+        Self {
+            contents: Contents::Own(RefCell::new(Some(vec![0; length]))),
+            max_length,
+        }
+    }
+
+    pub fn shared(&self) -> Option<&Arc<SharedMemory>> {
+        match &self.contents {
+            Contents::Own(_) => None,
+            Contents::Shared(memory) => Some(memory),
+        }
+    }
+
+    pub fn is_shared(&self) -> bool {
+        self.shared().is_some()
+    }
+
     /// Returns `None` if the buffer is detached.
     pub fn length(&self) -> Option<usize> {
-        self.bytes.borrow().as_ref().map(Vec::len)
+        match &self.contents {
+            Contents::Own(bytes) => bytes.borrow().as_ref().map(Vec::len),
+            Contents::Shared(memory) => Some(memory.length()),
+        }
+    }
+
+    /// Reads or changes the bytes. Returns `None` if the buffer is detached. `access` must
+    /// not use another buffer, as two threads could end up waiting for each other.
+    pub fn with<R>(&self, access: impl FnOnce(&mut [u8]) -> R) -> Option<R> {
+        match &self.contents {
+            Contents::Own(bytes) => bytes.borrow_mut().as_deref_mut().map(access),
+            Contents::Shared(memory) => Some(memory.with(access)),
+        }
+    }
+
+    /// Copies a part that is in the buffer.
+    pub fn copy(&self, range: Range<usize>) -> Option<Vec<u8>> {
+        self.with(|bytes| bytes[range].to_vec())
+    }
+
+    /// Detaches the buffer. Shared ones stay as they are.
+    fn take(&self) -> Option<Vec<u8>> {
+        match &self.contents {
+            Contents::Own(bytes) => bytes.take(),
+            Contents::Shared(_) => None,
+        }
     }
 }
 
@@ -66,7 +115,7 @@ impl View {
     /// Whether the length stays the same as long as the view is valid.
     pub fn is_fixed(&self) -> bool {
         let buffer = self.buffer();
-        self.length.is_some() && (buffer.max_length.is_none() || buffer.is_shared)
+        self.length.is_some() && (buffer.max_length.is_none() || buffer.is_shared())
     }
 }
 
@@ -246,10 +295,12 @@ impl Vm {
             return Err(self.throw(ErrorKind::RangeError, "the buffer is too big"));
         }
         self.check_memory(length as usize)?;
-        let buffer = ArrayBuffer {
-            bytes: RefCell::new(Some(vec![0; length as usize])),
-            max_length: max_length.map(|max| max as usize),
-            is_shared,
+        let (length, max_length) = (length as usize, max_length.map(|max| max as usize));
+        let buffer = if is_shared {
+            let memory = SharedMemory::new(length, max_length);
+            return Ok(self.shared_buffer(prototype, memory));
+        } else {
+            ArrayBuffer::new(length, max_length)
         };
         // The bytes count, see `Object::storage_bytes`.
         let structure = self.root_structure(Some(prototype));
@@ -257,6 +308,26 @@ impl Vm {
             structure,
             ObjectKind::ArrayBuffer(Box::new(buffer)),
         )))
+    }
+
+    /// Creates an object for memory that can belong to other runtimes, too.
+    pub(crate) fn shared_buffer(
+        &mut self,
+        prototype: Gc<Object>,
+        memory: Arc<SharedMemory>,
+    ) -> Gc<Object> {
+        self.attachments
+            .retain(|attachment| !attachment.is_unused());
+        if !self.attachments.iter().any(|other| other.is_for(&memory)) {
+            self.attachments.push(memory.attach());
+        }
+        let buffer = ArrayBuffer {
+            max_length: memory.max_length,
+            contents: Contents::Shared(memory),
+        };
+        let structure = self.root_structure(Some(prototype));
+        let kind = ObjectKind::ArrayBuffer(Box::new(buffer));
+        self.alloc(Object::new(structure, kind))
     }
 
     #[cold]
@@ -269,7 +340,7 @@ impl Vm {
     pub(crate) fn detach_buffer(&mut self, value: Value) -> Result<()> {
         let object = this_buffer(self, value, false)?;
         let buffer = buffer(&object).expect("just checked");
-        buffer.bytes.replace(None);
+        buffer.take();
         Ok(())
     }
 
@@ -381,7 +452,7 @@ impl Vm {
 
 fn this_buffer(vm: &mut Vm, this: Value, is_shared: bool) -> Result<Gc<Object>> {
     let object = this.downcast::<Object>();
-    let fits = |object: &Gc<Object>| buffer(object).is_some_and(|b| b.is_shared == is_shared);
+    let fits = |object: &Gc<Object>| buffer(object).is_some_and(|b| b.is_shared() == is_shared);
     object.filter(fits).ok_or_else(|| {
         let name = class_name(is_shared);
         let message = format!("this method needs an {name}");
@@ -477,10 +548,24 @@ fn resize(vm: &mut Vm, this: Value, args: &[Value], is_shared: bool) -> Result {
     if new > max_length as u64 || (is_shared && new < old as u64) {
         return Err(vm.throw(ErrorKind::RangeError, "invalid length for the buffer"));
     }
-    if let Some(bytes) = &mut *buffer.bytes.borrow_mut() {
-        bytes.resize(new as usize, 0);
-    }
-    vm.heap.add_bytes((new as usize).saturating_sub(old));
+    let new = new as usize;
+    let more = match &buffer.contents {
+        Contents::Own(bytes) => {
+            if let Some(bytes) = &mut *bytes.borrow_mut() {
+                bytes.resize(new, 0);
+            }
+            new.saturating_sub(old)
+        }
+        // Another thread can have been faster.
+        Contents::Shared(memory) => match memory.grow(new) {
+            Some(more) => more,
+            None => {
+                let message = "invalid length for the buffer";
+                return Err(vm.throw(ErrorKind::RangeError, message));
+            }
+        },
+    };
+    vm.heap.add_bytes(more);
     Ok(Value::UNDEFINED)
 }
 
@@ -507,16 +592,16 @@ fn slice(vm: &mut Vm, this: Value, args: &[Value], is_shared: bool) -> Result {
         let message = "the new buffer is the same one or too short";
         return Err(vm.throw(ErrorKind::TypeError, message));
     }
-    let source = source.bytes.borrow();
-    let Some(source) = &*source else {
+    let part = source.with(|source| {
+        // It may be shorter by now.
+        let end = source.len().min((start + count) as usize);
+        source.get(start as usize..end).map(<[u8]>::to_vec)
+    });
+    let Some(part) = part else {
         return Err(vm.throw_detached());
     };
-    // It may be shorter by now.
-    let end = source.len().min((start + count) as usize);
-    if let Some(part) = source.get(start as usize..end)
-        && let Some(target) = &mut *target.bytes.borrow_mut()
-    {
-        target[..part.len()].copy_from_slice(part);
+    if let Some(part) = part {
+        target.with(|target| target[..part.len()].copy_from_slice(&part));
     }
     Ok(result)
 }
@@ -542,12 +627,14 @@ fn transfer(vm: &mut Vm, this: Value, args: &[Value], keeps_max: bool) -> Result
         return Err(vm.throw(ErrorKind::RangeError, "the buffer is too big"));
     }
     // Moves the bytes instead of copying them.
-    let mut bytes = source.bytes.take().expect("just checked");
+    let mut bytes = source.take().expect("just checked");
     let old = bytes.len();
     bytes.resize(length as usize, 0);
     vm.heap.add_bytes((length as usize).saturating_sub(old));
     let target = buffer(&new).expect("just created");
-    target.bytes.replace(Some(bytes));
+    if let Contents::Own(own) = &target.contents {
+        own.replace(Some(bytes));
+    }
     Ok(Value::from_cell(new))
 }
 
@@ -625,9 +712,8 @@ fn view_get(vm: &mut Vm, this: Value, args: &[Value], kind: ElementKind) -> Resu
     let start = view_position(vm, &view, index, kind)?;
     let mut bytes = [0; 8];
     let own = &mut bytes[..kind.size()];
-    if let Some(all) = &*view.buffer().bytes.borrow() {
-        own.copy_from_slice(&all[start..start + kind.size()]);
-    }
+    let range = start..start + kind.size();
+    view.buffer().with(|all| own.copy_from_slice(&all[range]));
     if !is_little {
         own.reverse();
     }
@@ -646,9 +732,8 @@ fn view_set(vm: &mut Vm, this: Value, args: &[Value], kind: ElementKind) -> Resu
     if !is_little {
         own.reverse();
     }
-    if let Some(all) = &mut *view.buffer().bytes.borrow_mut() {
-        all[start..start + kind.size()].copy_from_slice(own);
-    }
+    let range = start..start + kind.size();
+    view.buffer().with(|all| all[range].copy_from_slice(own));
     Ok(Value::UNDEFINED)
 }
 
