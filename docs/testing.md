@@ -54,6 +54,16 @@ When a feature is added, remove it from `skip.txt` and from `MISSING_GLOBALS` in
 
 A few tests list what upper and lower case are for every character of one version of Unicode, which is 17 now. pwjs takes that from the standard library of Rust, so a newer compiler can make `string-upper-lower-mapping.js` fail. CI runs test262 with Rust 1.98.0 for that reason.
 
+## npm packages
+
+`compat/` compares what 32 popular packages print in pwjs and in Node, in 37 cases with three modes of the JIT each. That finds what test262 leaves out: functions with thousands of variables, large inputs, and code that a bundler or minifier wrote. It needs Node, and downloads about 200 MB:
+
+```bash
+cd compat && npm install --ignore-scripts && node build.mjs && ./run.py ../target/release/pwjs
+```
+
+On 2026-12-26 all cases were the same as in Node 24. Before that, they had found a crash of the JIT in functions with more than 4,096 registers, and that patterns with `^` tried every position of the text.
+
 ## GC stress
 
 Run the GC before every allocation, or before every Nth when the suite is large. Run both debug and release, because the compiler keeps pointers on the stack differently in each:

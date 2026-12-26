@@ -129,15 +129,48 @@ impl Assembler {
         }
     }
 
+    /// The offsets of variables get large in functions with thousands of them.
     fn memory(&mut self, opcode: u32, register: u8, base: Reg, offset: usize, size: usize) {
         let scaled = offset / size;
-        assert!(
-            offset.is_multiple_of(size) && scaled < 4096,
-            "offset {offset}"
-        );
+        assert!(offset.is_multiple_of(size), "offset {offset}");
+        if scaled >= 4096 {
+            // Moves the base there and back, so this needs no other register. `is_base` is
+            // whether an integer register is also the base.
+            const IS_FLOAT: u32 = 1 << 26;
+            const IS_LOAD: u32 = 1 << 22;
+            let is_base = opcode & IS_FLOAT == 0 && register == base.0;
+            // Something could use the memory below the stack pointer in between.
+            assert!(base != SP, "offset {offset} on the stack");
+            assert!(
+                !is_base || opcode & IS_LOAD != 0,
+                "a register in its own place"
+            );
+            let far = (offset >> 12) as u32;
+            self.add_pages(base, far);
+            self.memory(opcode, register, base, offset & 0xFFF, size);
+            if !is_base {
+                self.sub_pages(base, far);
+            }
+            return;
+        }
         let base = u32::from(base.0) << 5;
         self.code
             .push(opcode | (scaled as u32) << 10 | base | u32::from(register));
+    }
+
+    /// Adds `pages * 4096`.
+    fn add_pages(&mut self, register: Reg, pages: u32) {
+        assert!(pages < 4096);
+        let register = u32::from(register.0);
+        self.code
+            .push(0x9140_0000 | pages << 10 | register << 5 | register);
+    }
+
+    fn sub_pages(&mut self, register: Reg, pages: u32) {
+        assert!(pages < 4096);
+        let register = u32::from(register.0);
+        self.code
+            .push(0xD140_0000 | pages << 10 | register << 5 | register);
     }
 
     pub fn load(&mut self, dst: Reg, base: Reg, offset: usize) {

@@ -1,0 +1,1 @@
+import src0 from './node_modules/underscore/underscore-umd.js?raw'; import {minify} from '../out/uglify-all.cjs'; const r=minify(src0); show(r.error&&String(r.error),r.code&&r.code.length,r.code&&hash(r.code));

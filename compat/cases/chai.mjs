@@ -1,0 +1,1 @@
+import {expect} from 'chai'; const t=f=>{try{f();return 'ok'}catch(e){return e.name+': '+e.message}}; show(t(()=>expect([1,2]).to.include(2)),t(()=>expect({a:{b:1}}).to.deep.equal({a:{b:2}})),t(()=>expect(()=>{throw new TypeError('q')}).to.throw(RangeError)),t(()=>expect(new Map([[1,2]])).to.have.lengthOf(3)));

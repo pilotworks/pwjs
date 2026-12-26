@@ -1,0 +1,1 @@
+import B from '@babel/standalone'; import src from './node_modules/vue/dist/vue.esm-browser.js?raw'; const r=B.transform(src,{presets:[['env',{targets:'chrome 50'}]],compact:false}); show(r.code.length,hash(r.code));

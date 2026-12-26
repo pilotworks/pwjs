@@ -1,0 +1,1 @@
+import {create,all} from 'mathjs'; const m=create(all); show(m.evaluate('sqrt(3^2+4^2)'),m.evaluate('det([[1,2],[3,4]])'),m.format(m.evaluate('2 inch to cm'),6),m.derivative('x^2+2x','x').toString(),m.evaluate('(2+3i)*(1-i)').toString(),m.format(m.evaluate('bignumber(1)/3'),30),m.simplify('2x+3x').toString(),m.fraction(1,3).add(m.fraction(1,6)).toString());

@@ -1,0 +1,1 @@
+import {z} from 'zod'; const s=z.object({a:z.string().email(),b:z.number().int().min(3).optional(),c:z.array(z.union([z.literal('x'),z.date()])),d:z.record(z.string(),z.bigint())}).strict(); show(s.safeParse({a:'q@w.er',b:4,c:['x'],d:{k:1n}}).success); show(s.safeParse({a:'q',b:1.5,c:[1],d:{k:1},e:1}).error.issues.map(i=>[i.path,i.code,i.message]));

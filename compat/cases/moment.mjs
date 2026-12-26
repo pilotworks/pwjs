@@ -1,0 +1,1 @@
+import m from 'moment'; const d=m.utc('2024-02-29T12:34:56Z'); show(d.format('dddd, MMMM Do YYYY, h:mm:ss a'),d.clone().add(1,'year').format(),d.diff(m.utc('2020-01-01'),'days'),m.duration(3661000).humanize(),d.isoWeek(),m.utc('12-25-1995','MM-DD-YYYY').toISOString());

@@ -40,6 +40,7 @@ scripts! {
     inlining,
     decorators,
     instances,
+    large_functions,
     last_match,
     loops,
     object_lists,

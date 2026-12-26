@@ -212,6 +212,54 @@ fn compute_start_predicate(n: &Node) -> Option<AbstractStartPredicate> {
     }
 }
 
+/// \return the ASCII characters that a match can start with, or None if any one can.
+pub fn first_ascii(n: &Node) -> Option<u128> {
+    let (set, can_be_empty) = first_of(n);
+    (!can_be_empty && set != u128::MAX).then_some(set)
+}
+
+/// \return the first ASCII characters that the node can consume, and whether it can match
+/// without consuming anything.
+fn first_of(n: &Node) -> (u128, bool) {
+    const ANY: u128 = u128::MAX;
+    let bit = |c: u32| if c < 128 { 1 << c } else { 0 };
+    match n {
+        Node::Empty
+        | Node::Goal
+        | Node::Anchor { .. }
+        | Node::WordBoundary { .. }
+        | Node::LookaroundAssertion { .. } => (0, true),
+        Node::BackRef { .. } => (ANY, true),
+        Node::Char { c } => (bit(*c), false),
+        Node::CharSet(chars) => (chars.iter().fold(0, |set, c| set | bit(*c)), false),
+        Node::Bracket(bc) => {
+            let set = (0..128).filter(|c| bc.cps.contains(*c) != bc.invert);
+            (set.fold(0, |set, c| set | bit(c)), false)
+        }
+        Node::Cat(nodes) => {
+            let mut all = 0;
+            for node in nodes {
+                let (set, can_be_empty) = first_of(node);
+                all |= set;
+                if !can_be_empty {
+                    return (all, false);
+                }
+            }
+            (all, true)
+        }
+        Node::Alt(left, right) => {
+            let (left, right) = (first_of(left), first_of(right));
+            (left.0 | right.0, left.1 || right.1)
+        }
+        Node::CaptureGroup { contents, .. } => first_of(contents),
+        Node::Loop { loopee, quant, .. } | Node::Loop1CharBody { loopee, quant } => {
+            let (set, can_be_empty) = first_of(loopee);
+            (set, can_be_empty || quant.min == 0)
+        }
+        _ => (ANY, true),
+    }
+}
+
 /// \return the start predicate for a Regex.
 pub fn predicate_for_re(re: &ir::Regex) -> StartPredicate {
     // Check if the regex is anchored to the start - if so, we can optimize

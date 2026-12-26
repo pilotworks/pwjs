@@ -1,0 +1,1 @@
+import {reactive,computed,effect,createSSRApp,h} from 'vue/dist/vue.esm-bundler.js'; import {compile} from 'vue/dist/vue.esm-bundler.js'; const s=reactive({a:1,l:[1]}); const c=computed(()=>s.a*2+s.l.length); const seen=[]; effect(()=>seen.push(c.value)); s.a=5; s.l.push(3); show(seen,c.value); show(typeof compile('<p v-for="x in l" :key="x">{{x}}</p>',{decodeEntities:x=>x}));

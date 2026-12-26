@@ -199,6 +199,10 @@ pub struct CompiledRegex {
     // Predicate to rapidly find the first potential match.
     pub start_pred: StartPredicate,
 
+    // For UTF-16: the ASCII characters that a match can start with, one bit for each. Others
+    // are always possible. `None` if a match can be empty.
+    pub first_ascii: Option<u128>,
+
     // Number of loops, used to populate loop data.
     pub loops: u32,
 

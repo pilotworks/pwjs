@@ -1,0 +1,1 @@
+import 'core-js/actual'; show([1,2,3].toReversed(),Object.groupBy([1,2,3],x=>x%2?'o':'e'),new Set([1,2]).union(new Set([3])).size,structuredClone({a:[1,new Date(0)]}),[3,1,2].toSorted(),'ab'.at(-1),Array.from(new URLSearchParams('a=1&b=2')),new URL('../x?y#z','http://a.b/c/d/').href,btoa('hi'));

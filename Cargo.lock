@@ -722,7 +722,7 @@ dependencies = [
 
 [[package]]
 name = "pwjs"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "pwjs_bytecode",
  "pwjs_jit",
@@ -732,14 +732,14 @@ dependencies = [
 
 [[package]]
 name = "pwjs_bytecode"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "pwjs_syntax",
 ]
 
 [[package]]
 name = "pwjs_cli"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "pwjs",
  "pwjs_bytecode",
@@ -748,11 +748,11 @@ dependencies = [
 
 [[package]]
 name = "pwjs_gc"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 
 [[package]]
 name = "pwjs_jit"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "libc",
  "pwjs_bytecode",
@@ -761,7 +761,7 @@ dependencies = [
 
 [[package]]
 name = "pwjs_runtime"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "chrono",
  "fixed_decimal",
@@ -778,7 +778,7 @@ dependencies = [
 
 [[package]]
 name = "pwjs_syntax"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "bumpalo",
  "regress",
@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "pwjs_test262"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "pwjs",
 ]

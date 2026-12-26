@@ -1,0 +1,1 @@
+import * as a from 'acorn'; import src from './node_modules/acorn/dist/acorn.js?raw'; const t=a.parse(src,{ecmaVersion:'latest'}); show(t.body.length, JSON.stringify(t).length); show(a.parse('class A{#x=1;static{}}',{ecmaVersion:'latest'}));

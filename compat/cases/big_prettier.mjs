@@ -1,0 +1,1 @@
+import * as p from 'prettier/standalone'; import * as b from 'prettier/plugins/babel'; import * as e from 'prettier/plugins/estree'; import src from './node_modules/lodash/lodash.js?raw'; const o=await p.format(src,{parser:'babel',plugins:[b,e],semi:false}); show(o.length,hash(o));

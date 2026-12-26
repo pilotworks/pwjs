@@ -1,0 +1,1 @@
+import {compile} from 'svelte/compiler'; const r=compile('<script>let {a=1}=$props(); let c=$state(0); let d=$derived(c*2);</script><button onclick={()=>c++}>{a} {d}</button>{#each [1,2] as x}<i>{x}</i>{/each}<style>i{color:red}</style>',{generate:'server',filename:'A.svelte'}); show(r.js.code,r.css&&r.css.code);

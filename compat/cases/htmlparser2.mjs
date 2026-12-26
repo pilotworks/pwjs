@@ -1,0 +1,1 @@
+import {parseDocument} from 'htmlparser2'; import src from './page.html?raw'; const d=parseDocument(src); let n=0; const w=x=>{n++;(x.children||[]).forEach(w)}; w(d); show(n,parseDocument('<a href="&amp;x">b<br>c</a>').children[0].attribs);

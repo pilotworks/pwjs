@@ -1,0 +1,1 @@
+import {marked} from 'marked'; import src from './node_modules/marked/README.md?raw'; const h=marked.parse(src); show(h.length,hash(h),marked.parse('# a\n\n- [x] b\n- `c`\n\n> d **e** _f_ <https://g.h>'));

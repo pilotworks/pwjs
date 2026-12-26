@@ -1,0 +1,1 @@
+import p from 'postcss'; const r=await p([{postcssPlugin:'t',Declaration(d){if(d.prop==='color')d.value='blue'}}]).process('a{color:red;&:hover{b:c}}',{from:undefined}); show(r.css,p.parse('@media x{a{b:c}}').first.name);

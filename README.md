@@ -2,7 +2,7 @@
 
 A JavaScript engine written in Rust, modeled on the architecture of JavaScriptCore: register bytecode, NaN-boxing, hidden classes with inline caches, a non-moving GC, and a multi-tier JIT.
 
-> **Status: early. The language and its standard library work, including `Temporal`, `Intl` and decorators, and programs can embed the engine.** The JIT only works on ARM64 Macs so far. It is about as fast as the one of JavaScriptCore for some loops, and slower for most other code. Actual progress is in the [roadmap](docs/roadmap.md) and [parity](docs/parity.md) documents.
+> **Status: alpha. All tests of test262 pass, popular npm packages work the same as in Node, and programs can embed the engine.** The API can still change. The JIT only works on ARM64 so far. It is about as fast as the one of JavaScriptCore for some loops, and slower for most other code. The [changelog](CHANGELOG.md) lists what to know before using it.
 
 ## Goals
 
@@ -39,7 +39,8 @@ Source → Lexer/Parser → AST + scope → Register bytecode
 | [Design decisions](docs/decisions.md) | What was chosen, why, and when to revisit it |
 | [Roadmap](docs/roadmap.md) | Milestones and their completion criteria |
 | [Parity](docs/parity.md) | Feature coverage against ECMAScript, V8 and JSC |
-| [Testing](docs/testing.md) | test262, GC stress, fuzzing, benchmarks |
+| [Testing](docs/testing.md) | test262, npm packages, GC stress, fuzzing, benchmarks |
+| [Changelog](CHANGELOG.md) | Versions and their limitations |
 
 [CLAUDE.md](CLAUDE.md) holds the working conventions for Claude Code in this repo.
 
@@ -54,8 +55,12 @@ cargo run -p pwjs_cli -- --dump-ast script.js
 cargo run -p pwjs_cli -- --dump-bytecode script.js
 ```
 
+To embed it, add `pwjs = { git = "https://github.com/pilotworks/pwjs" }` to the dependencies, and see [embed.rs](crates/pwjs/examples/embed.rs).
+
 Requires stable Rust 1.98 or later. Nightly is needed only for sanitizers, Miri and fuzzing.
 
 ## License
 
-Not chosen yet.
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. [THIRD_PARTY.md](THIRD_PARTY.md) lists code and data from others.
+
+Unless you say otherwise, what you contribute is under both licenses, too.

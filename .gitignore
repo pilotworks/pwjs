@@ -1,3 +1,6 @@
 /target
 .DS_Store
 /test262
+/compat/node_modules
+/compat/out
+/compat/package-lock.json

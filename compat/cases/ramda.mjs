@@ -1,0 +1,1 @@
+import * as R from 'ramda'; show(R.pipe(R.filter(x=>x%2),R.map(R.multiply(3)),R.sum)([1,2,3,4,5]),R.path(['a','b'],{a:{b:1}}),R.groupBy(R.toLower,['A','b','a']),R.curry((a,b,c)=>a+b+c)(1)(2,3),R.equals({a:[1,2]},{a:[1,2]}),R.toString({a:new Date(0),b:/x/g}));

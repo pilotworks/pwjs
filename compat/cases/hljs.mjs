@@ -1,0 +1,1 @@
+import h from 'highlight.js'; import src from './node_modules/dayjs/esm/index.js?raw'; const r=h.highlight(src,{language:'javascript'}).value; show(r.length,hash(r),h.highlightAuto('SELECT * FROM a WHERE b=1').language);

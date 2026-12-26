@@ -6,7 +6,6 @@ use crate::cursor;
 use crate::cursor::{Backward, Direction, Forward};
 use crate::exec;
 use crate::indexing::{AsciiInput, ElementType, InputIndexer, Utf8Input};
-#[cfg(not(feature = "utf16"))]
 use crate::insn::StartPredicate;
 use crate::insn::{CompiledRegex, Insn, LoopFields};
 use crate::matchers;
@@ -1057,7 +1056,6 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
 
     /// \return the next match for an anchored regex that only matches at the start.
     /// This avoids any string searching and only tries matching at the given position.
-    #[cfg(not(feature = "utf16"))]
     fn next_match_anchored(
         &mut self,
         pos: Input::Position,
@@ -1108,6 +1106,29 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
             pos = inp.next_right_pos(pos)?;
         }
     }
+
+    /// Like `next_match_with_prefix_search`, but only tries positions with one of the
+    /// characters that a match can start with.
+    #[cfg(feature = "utf16")]
+    fn next_match_from(
+        &mut self,
+        mut pos: Input::Position,
+        next_start: &mut Option<Input::Position>,
+        first_ascii: u128,
+    ) -> Option<Match> {
+        let inp = self.input;
+        loop {
+            // The match cannot be empty, so there has to be a character.
+            let c = inp.peek_right(pos)?.as_u32();
+            if (c >= 128 || first_ascii >> c & 1 != 0)
+                && let Some(end) = self.matcher.try_at_pos(inp, 0, pos, Forward::new())
+            {
+                *next_start = Some(end);
+                return Some(self.successful_match(pos, end));
+            }
+            pos = inp.next_right_pos(pos)?;
+        }
+    }
 }
 
 impl<Input: InputIndexer> exec::MatchProducer for BacktrackExecutor<'_, Input> {
@@ -1124,7 +1145,11 @@ impl<Input: InputIndexer> exec::MatchProducer for BacktrackExecutor<'_, Input> {
     ) -> Option<Match> {
         // When UTF-16 support is active prefix search is not used due to the different encoding.
         #[cfg(feature = "utf16")]
-        return self.next_match_with_prefix_search(pos, next_start, &bytesearch::EmptyString {});
+        return match (&self.matcher.re.start_pred, self.matcher.re.first_ascii) {
+            (StartPredicate::StartAnchored, _) => self.next_match_anchored(pos, next_start),
+            (_, Some(first)) => self.next_match_from(pos, next_start, first),
+            _ => self.next_match_with_prefix_search(pos, next_start, &bytesearch::EmptyString {}),
+        };
 
         #[cfg(not(feature = "utf16"))]
         match &self.matcher.re.start_pred {

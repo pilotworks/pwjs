@@ -20,7 +20,8 @@ Scripts can call print() to write to the standard output.
 
   --module         run a module, which is the default for files that end in .mjs
   --dump-ast       print the syntax tree instead of running the script
-  --dump-bytecode  print the compiled code instead of running the script";
+  --dump-bytecode  print the compiled code instead of running the script
+  --version        print the version";
 
 enum Action {
     Run,
@@ -67,6 +68,10 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Option<Args> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().skip(1).eq(["--version"]) {
+        println!("pwjs {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let Some(args) = parse_args(std::env::args_os().skip(1)) else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);

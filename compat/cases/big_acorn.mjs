@@ -1,0 +1,1 @@
+import * as a from 'acorn'; import src from './node_modules/typescript/lib/typescript.js?raw'; const t=a.parse(src,{ecmaVersion:'latest'}); let n=0,h=5381; const w=x=>{if(!x||typeof x!=='object')return; if(Array.isArray(x)){x.forEach(w);return} n++; h=(h*33^x.start^x.end)>>>0; for(const k in x) if(k!=='type')w(x[k])}; w(t); show(n,h);

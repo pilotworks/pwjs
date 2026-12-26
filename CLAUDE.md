@@ -26,6 +26,8 @@ cargo run -p pwjs_cli -- --dump-bytecode script.js
 
 After changing the runtime, also run the tests with `PWJS_GC_STRESS=1`, in debug and release. After changing `unsafe` code, also run ASan as described in `docs/testing.md`.
 
+After changing the JIT or RegExp, also compare npm packages with Node, see `compat/run.py`.
+
 For test262, see `docs/testing.md`. In short: `cargo run -p pwjs_test262 --release -- <part of a path>`.
 
 ## Architectural invariants

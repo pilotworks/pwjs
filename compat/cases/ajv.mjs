@@ -1,0 +1,1 @@
+import A from 'ajv'; const a=new A({allErrors:true}); const v=a.compile({type:'object',properties:{a:{type:'integer',minimum:2},b:{type:'array',items:{type:'string',pattern:'^x'},uniqueItems:true}},required:['a','c'],additionalProperties:false}); show(v({a:1,b:['x','y','x'],d:1}),v.errors.map(e=>e.instancePath+' '+e.message),v({a:3,c:1}));

@@ -1,0 +1,1 @@
+import B from 'bignumber.js'; show(new B('0.1').plus('0.2').toString(),new B(2).pow(200).toFixed(),new B(1).div(3).toString(),new B('123456789.987654321').toFormat(3),new B('ff',16).toString(2),new B(2).sqrt().toString());

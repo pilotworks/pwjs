@@ -1,0 +1,1 @@
+import * as I from 'immutable'; let m=I.Map(); for(let i=0;i<2000;i++) m=m.set('k'+i,i); show(m.size,m.get('k77'),m.filter(v=>v%500===0).toJS(),I.fromJS({a:[1,{b:2}]}).setIn(['a',1,'b'],3).toJS(),I.Range(0,Infinity).skip(5).take(3).toArray(),I.is(I.Set([1,2]),I.Set([2,1])),I.OrderedMap([['z',1],['a',2]]).keySeq().toArray());

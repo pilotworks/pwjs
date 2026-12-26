@@ -73,6 +73,7 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 - with `v`, the longest string of a class matches first also for `\p{…}` alone, the empty string counts, a negated class that may contain strings is an error, and strings work in a lookbehind;
 - without `u` and `v`, `\u{…}` and pairs of surrogates have no special meaning, and a reference to a group does not match half of a pair;
 - `\A`, `\z` and `\Z`;
+- UTF-16 texts also skip positions where no match can start, and patterns with `^` only try one;
 - without `u` and `v`, a character outside of ASCII is no variant of one in it, and one whose uppercase form is longer has no variants.
 
 The copy is outside of the workspace, so its code does not follow the rules for the other crates.

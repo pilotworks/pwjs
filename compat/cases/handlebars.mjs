@@ -1,0 +1,1 @@
+import H from 'handlebars/dist/handlebars.js'; H.registerHelper('up',s=>s.toUpperCase()); show(H.compile('{{#each a}}{{@index}}:{{up n}}{{#if last}}!{{else}},{{/if}}{{/each}} {{{raw}}} {{esc}}')({a:[{n:'x'},{n:'y',last:1}],raw:'<b>',esc:'<i>'}));
