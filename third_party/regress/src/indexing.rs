@@ -132,6 +132,11 @@ where
         self.next_left(&mut pos)
     }
 
+    /// Whether the position is between the two parts of a character.
+    fn splits_surrogates(&self, _pos: Self::Position) -> bool {
+        false
+    }
+
     /// Check if the subrange `range` is byte-for-byte equal to a range of the same length from the current position `pos`.
     /// If `dir` is FORWARD, then the range is checked starting at `pos` and ending at `pos + range.len()`.
     /// If `dir` is BACKWARD, then the range is checked starting at `pos - range.len()` and ending at `pos`.
@@ -1077,6 +1082,17 @@ impl<'a> InputIndexer for Utf16Input<'a> {
         _search: &Search,
     ) -> Option<Self::Position> {
         panic!("Should never be finding bytes for utf16");
+    }
+
+    fn splits_surrogates(&self, pos: Self::Position) -> bool {
+        let offset = self.pos_to_offset(pos);
+        self.unicode()
+            && offset > 0
+            && (0xD800..0xDC00).contains(&self.input[offset - 1])
+            && self
+                .input
+                .get(offset)
+                .is_some_and(|unit| (0xDC00..0xE000).contains(unit))
     }
 
     fn subrange_eq<Dir: Direction>(

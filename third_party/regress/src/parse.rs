@@ -630,6 +630,19 @@ where
                         return error("Incomplete escape");
                     };
                     match to_char_sat(c) {
+                        // https://tc39.es/proposal-regexp-buffer-boundaries/
+                        'A' | 'z' | 'Z' if self.flags.unicode => {
+                            self.consume(c);
+                            result.push(ir::Node::Anchor {
+                                anchor_type: match to_char_sat(c) {
+                                    'A' => ir::AnchorType::StartOfLine,
+                                    'z' => ir::AnchorType::EndOfLine,
+                                    _ => ir::AnchorType::FinalLineEnd,
+                                },
+                                multiline: false,
+                            });
+                            quantifier_allowed = false;
+                        }
                         // Term :: Assertion :: \b
                         'b' => {
                             self.consume('b');
@@ -1628,7 +1641,7 @@ where
             }
             // CharacterEscape :: RegExpUnicodeEscapeSequence
             'u' => {
-                if let Some(c) = self.try_escape_unicode_sequence() {
+                if let Some(c) = self.try_escape_unicode_sequence(self.flags.unicode) {
                     Ok(c)
                 } else if !self.flags.unicode {
                     // CharacterEscape :: IdentityEscape :: SourceCharacterIdentityEscape
@@ -1845,11 +1858,12 @@ where
     }
 
     #[allow(clippy::branches_sharing_code)]
-    fn try_escape_unicode_sequence(&mut self) -> Option<u32> {
+    /// `unicode` is whether there can be braces and surrogate pairs.
+    fn try_escape_unicode_sequence(&mut self, unicode: bool) -> Option<u32> {
         let mut orig_input = self.input.clone();
 
         // Support \u{X..X} (Unicode CodePoint)
-        if self.try_consume('{') {
+        if unicode && self.try_consume('{') {
             let mut s = String::new();
             loop {
                 match self.next().and_then(char::from_u32) {
@@ -1891,14 +1905,14 @@ where
             }
             match u16::from_str_radix(&s, 16) {
                 Ok(u) => {
-                    if (0xD800..=0xDBFF).contains(&u) {
+                    if unicode && (0xD800..=0xDBFF).contains(&u) {
                         // Found a high surrogate. Try to parse a low surrogate next
                         // to see if we can rebuild the original `char`
 
+                        orig_input = self.input.clone();
                         if !self.try_consume_str("\\u") {
                             return Some(u as u32);
                         }
-                        orig_input = self.input.clone();
 
                         // A poor man's try block to handle the backtracking
                         // in a single place instead of every time we want to return.
@@ -1944,7 +1958,10 @@ where
 
         if let Some(mut c) = self.next().and_then(char::from_u32) {
             if c == '\\' && self.try_consume('u') {
-                if let Some(escaped) = self.try_escape_unicode_sequence().and_then(char::from_u32) {
+                if let Some(escaped) = self
+                    .try_escape_unicode_sequence(true)
+                    .and_then(char::from_u32)
+                {
                     c = escaped;
                 } else {
                     self.input = orig_input;
@@ -1966,8 +1983,9 @@ where
         loop {
             if let Some(mut c) = self.next().and_then(char::from_u32) {
                 if c == '\\' && self.try_consume('u') {
-                    if let Some(escaped) =
-                        self.try_escape_unicode_sequence().and_then(char::from_u32)
+                    if let Some(escaped) = self
+                        .try_escape_unicode_sequence(true)
+                        .and_then(char::from_u32)
                     {
                         c = escaped;
                     } else {

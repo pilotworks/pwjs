@@ -23,6 +23,9 @@ pub(crate) struct ArrayBuffer {
     contents: Contents,
     /// Set if the buffer can be resized.
     pub max_length: Option<usize>,
+    /// Whether the bytes never change. Then the buffer cannot be detached either.
+    /// <https://tc39.es/proposal-immutable-arraybuffer/>
+    pub is_immutable: bool,
 }
 
 enum Contents {
@@ -36,6 +39,7 @@ impl ArrayBuffer {
         Self {
             contents: Contents::Own(RefCell::new(Some(vec![0; length]))),
             max_length,
+            is_immutable: false,
         }
     }
 
@@ -324,6 +328,7 @@ impl Vm {
         let buffer = ArrayBuffer {
             max_length: memory.max_length,
             contents: Contents::Shared(memory),
+            is_immutable: false,
         };
         let structure = self.root_structure(Some(prototype));
         let kind = ObjectKind::ArrayBuffer(Box::new(buffer));
@@ -340,20 +345,49 @@ impl Vm {
     pub(crate) fn detach_buffer(&mut self, value: Value) -> Result<()> {
         let object = this_buffer(self, value, false)?;
         let buffer = buffer(&object).expect("just checked");
+        if buffer.is_immutable {
+            return Err(self.throw_immutable());
+        }
         buffer.take();
         Ok(())
     }
 
+    #[cold]
+    pub(crate) fn throw_immutable(&mut self) -> crate::error::Throw {
+        self.throw(ErrorKind::TypeError, "the buffer is immutable")
+    }
+
+    /// Creates an immutable buffer.
+    /// <https://tc39.es/proposal-immutable-arraybuffer/#sec-allocateimmutablearraybuffer>
+    pub(crate) fn new_immutable_buffer(&mut self, bytes: Vec<u8>) -> Result<Gc<Object>> {
+        if bytes.len() as u64 > MAX_BYTES {
+            return Err(self.throw(ErrorKind::RangeError, "the buffer is too big"));
+        }
+        self.check_memory(bytes.len())?;
+        let buffer = ArrayBuffer {
+            contents: Contents::Own(RefCell::new(Some(bytes))),
+            max_length: None,
+            is_immutable: true,
+        };
+        let structure = self.root_structure(Some(self.proto(Proto::ArrayBuffer)));
+        let kind = ObjectKind::ArrayBuffer(Box::new(buffer));
+        Ok(self.alloc(Object::new(structure, kind)))
+    }
+
     pub(crate) fn install_buffers(&mut self) {
         let prototype = self.proto(Proto::ArrayBuffer);
-        let methods: [(&str, u32, Builtin); 4] = [
+        let methods: [(&str, u32, Builtin); 6] = [
             ("resize", 1, |vm, this, args| resize(vm, this, args, false)),
             ("slice", 2, |vm, this, args| slice(vm, this, args, false)),
+            ("sliceToImmutable", 2, slice_to_immutable),
             ("transfer", 0, |vm, this, args| {
-                transfer(vm, this, args, true)
+                transfer(vm, this, args, Transfer::Same)
             }),
             ("transferToFixedLength", 0, |vm, this, args| {
-                transfer(vm, this, args, false)
+                transfer(vm, this, args, Transfer::Fixed)
+            }),
+            ("transferToImmutable", 0, |vm, this, args| {
+                transfer(vm, this, args, Transfer::Immutable)
             }),
         ];
         self.define_methods(prototype, &methods);
@@ -365,6 +399,11 @@ impl Vm {
                     let object = this_buffer(vm, this, false)?;
                     let buffer = buffer(&object).expect("just checked");
                     Ok(Value::from_bool(buffer.length().is_none()))
+                }),
+                ("immutable", |vm, this, _| {
+                    let object = this_buffer(vm, this, false)?;
+                    let buffer = buffer(&object).expect("just checked");
+                    Ok(Value::from_bool(buffer.is_immutable))
                 }),
                 ("maxByteLength", |vm, this, _| {
                     max_byte_length(vm, this, false)
@@ -588,6 +627,9 @@ fn slice(vm: &mut Vm, this: Value, args: &[Value], is_shared: bool) -> Result {
     let Some(new_length) = target.length() else {
         return Err(vm.throw_detached());
     };
+    if target.is_immutable {
+        return Err(vm.throw_immutable());
+    }
     if new == object || (new_length as u64) < count {
         let message = "the new buffer is the same one or too short";
         return Err(vm.throw(ErrorKind::TypeError, message));
@@ -606,8 +648,42 @@ fn slice(vm: &mut Vm, this: Value, args: &[Value], is_shared: bool) -> Result {
     Ok(result)
 }
 
+/// <https://tc39.es/proposal-immutable-arraybuffer/#sec-arraybuffer.prototype.slicetoimmutable>
+fn slice_to_immutable(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
+    let object = this_buffer(vm, this, false)?;
+    let source = buffer(&object).expect("just checked");
+    let Some(length) = source.length() else {
+        return Err(vm.throw_detached());
+    };
+    let length = length as u64;
+    let start = vm.to_position(arg(args, 0), length, 0)?;
+    let end = vm.to_position(arg(args, 1), length, length)?;
+    let part = source.with(|bytes| {
+        let range = start as usize..end.max(start) as usize;
+        // It may be shorter by now.
+        let is_there = end <= bytes.len() as u64;
+        is_there.then(|| bytes.get(range).unwrap_or(&[]).to_vec())
+    });
+    match part {
+        None => Err(vm.throw_detached()),
+        Some(None) => {
+            let message = "the buffer has become too short";
+            Err(vm.throw(ErrorKind::RangeError, message))
+        }
+        Some(Some(bytes)) => vm.new_immutable_buffer(bytes).map(Value::from_cell),
+    }
+}
+
+/// What kind of buffer the new one is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Transfer {
+    Same,
+    Fixed,
+    Immutable,
+}
+
 /// <https://tc39.es/ecma262/#sec-arraybuffercopyanddetach>
-fn transfer(vm: &mut Vm, this: Value, args: &[Value], keeps_max: bool) -> Result {
+fn transfer(vm: &mut Vm, this: Value, args: &[Value], kind: Transfer) -> Result {
     let object = this_buffer(vm, this, false)?;
     let source = buffer(&object).expect("just checked");
     let length = match arg(args, 0) {
@@ -617,12 +693,18 @@ fn transfer(vm: &mut Vm, this: Value, args: &[Value], keeps_max: bool) -> Result
     if source.length().is_none() {
         return Err(vm.throw_detached());
     }
-    let max_length = source.max_length.filter(|_| keeps_max);
+    if source.is_immutable {
+        return Err(vm.throw_immutable());
+    }
+    let max_length = source.max_length.filter(|_| kind == Transfer::Same);
     let max_length = max_length.map(|max| max as u64);
     if max_length.is_some_and(|max| length > max) {
         return Err(vm.throw(ErrorKind::RangeError, "invalid length for the buffer"));
     }
-    let new = vm.new_buffer(vm.proto(Proto::ArrayBuffer), 0, max_length, false)?;
+    let new = match kind {
+        Transfer::Immutable => vm.new_immutable_buffer(Vec::new())?,
+        _ => vm.new_buffer(vm.proto(Proto::ArrayBuffer), 0, max_length, false)?,
+    };
     if length > MAX_BYTES {
         return Err(vm.throw(ErrorKind::RangeError, "the buffer is too big"));
     }
@@ -723,6 +805,9 @@ fn view_get(vm: &mut Vm, this: Value, args: &[Value], kind: ElementKind) -> Resu
 /// <https://tc39.es/ecma262/#sec-setviewvalue>
 fn view_set(vm: &mut Vm, this: Value, args: &[Value], kind: ElementKind) -> Result {
     let view = this_view(vm, this)?;
+    if view.buffer().is_immutable {
+        return Err(vm.throw_immutable());
+    }
     let index = vm.to_index(arg(args, 0))?;
     let raw = vm.to_raw(kind, arg(args, 1))?;
     let is_little = to_boolean(arg(args, 2));

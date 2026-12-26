@@ -11,8 +11,8 @@ use crate::builtins::{Builtin, Listing, Result, arg};
 use crate::convert::to_boolean;
 use crate::error::{ErrorKind, Throw};
 use crate::iterators::ArrayIterator;
-use crate::object::{NativeCall, NativeFunction, Object, ObjectKind};
-use crate::property::{Attributes, Descriptor, PropertyKey};
+use crate::object::{NativeCall, NativeFunction, Object, ObjectKind, is_compatible};
+use crate::property::{Attributes, Descriptor, PropertyKey, Slot};
 use crate::rooted::RootedVec;
 use crate::value::Value;
 use crate::vm::{Proto, Vm};
@@ -45,6 +45,10 @@ impl TypedArray {
         let new = self.kind.to_bytes(raw);
         let buffer = self.view.buffer();
         buffer.with(|bytes| bytes[start..start + size].copy_from_slice(&new[..size]));
+    }
+
+    pub fn is_immutable(&self) -> bool {
+        self.view.buffer().is_immutable
     }
 
     /// Copies all bytes.
@@ -119,6 +123,14 @@ impl Vm {
         descriptor: &Descriptor,
     ) -> Result<bool> {
         let is_valid = index.is_some_and(|index| array.position(index as usize).is_some());
+        if is_valid && array.is_immutable() {
+            let value = self.typed_get(array, index);
+            let old = value.map(|value| Slot {
+                value,
+                attributes: Attributes::ENUMERABLE,
+            });
+            return Ok(is_compatible(false, descriptor, old));
+        }
         let refuses = [
             descriptor.configurable,
             descriptor.enumerable,
@@ -146,6 +158,16 @@ impl Vm {
             Some(length) => Ok((object, length)),
             None => Err(self.throw_detached()),
         }
+    }
+
+    /// Like [`Self::check_typed_array`], for methods that change the elements.
+    pub(crate) fn check_writable(&mut self, value: Value) -> Result<(Gc<Object>, usize)> {
+        let object = value.downcast::<Object>();
+        let array = object.as_deref().and_then(typed_array);
+        if array.is_some_and(TypedArray::is_immutable) {
+            return Err(self.throw_immutable());
+        }
+        self.check_typed_array(value)
     }
 }
 
@@ -204,7 +226,11 @@ impl Vm {
         length: Option<usize>,
     ) -> Result<Gc<Object>> {
         let result = self.construct(class, args)?;
-        let (object, actual) = self.check_typed_array(result)?;
+        // The caller changes the elements if it knows how many it needs.
+        let (object, actual) = match length {
+            Some(_) => self.check_writable(result)?,
+            None => self.check_typed_array(result)?,
+        };
         if length.is_some_and(|length| actual < length) {
             let message = "the new typed array is too short";
             return Err(self.throw(ErrorKind::TypeError, message));
@@ -575,7 +601,7 @@ fn iterator(vm: &mut Vm, this: Value, listing: Listing) -> Result {
 
 /// <https://tc39.es/ecma262/#sec-%typedarray%.prototype.copywithin>
 fn copy_within(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
-    let (object, length) = vm.check_typed_array(this)?;
+    let (object, length) = vm.check_writable(this)?;
     let length = length as u64;
     let to = vm.to_position(arg(args, 0), length, 0)?;
     let from = vm.to_position(arg(args, 1), length, 0)?;
@@ -591,7 +617,7 @@ fn copy_within(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
 
 /// <https://tc39.es/ecma262/#sec-%typedarray%.prototype.fill>
 fn fill(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
-    let (object, length) = vm.check_typed_array(this)?;
+    let (object, length) = vm.check_writable(this)?;
     let array = typed_array(&object).expect("just checked");
     let raw = vm.to_raw(array.kind, arg(args, 0))?;
     let start = vm.to_position(arg(args, 1), length as u64, 0)?;
@@ -635,6 +661,9 @@ fn map(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
 /// <https://tc39.es/ecma262/#sec-%typedarray%.prototype.set>
 fn set(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let target = this_array(vm, this)?;
+    if typed_array(&target).is_some_and(TypedArray::is_immutable) {
+        return Err(vm.throw_immutable());
+    }
     let offset = vm.to_integer(arg(args, 1))?;
     if offset < 0.0 {
         return Err(vm.throw(ErrorKind::RangeError, "the offset is negative"));
@@ -812,7 +841,7 @@ fn check_compare(vm: &mut Vm, compare: Value) -> Result<()> {
 /// <https://tc39.es/ecma262/#sec-%typedarray%.prototype.sort>
 fn sort(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     check_compare(vm, arg(args, 0))?;
-    let (object, length) = vm.check_typed_array(this)?;
+    let (object, length) = vm.check_writable(this)?;
     let raws = sorted(vm, object, length, arg(args, 0))?;
     let array = typed_array(&object).expect("just checked");
     for (index, raw) in raws.into_iter().enumerate() {

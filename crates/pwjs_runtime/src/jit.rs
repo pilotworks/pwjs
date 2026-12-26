@@ -177,6 +177,8 @@ pub enum Intrinsic {
     Trunc,
     ArrayPush,
     CharCodeAt,
+    /// None of them, see `Vm::define_html_dda`.
+    HtmlDda,
 }
 
 /// Where a property has always been so far. Structures are addresses, and `holder` is a value.
@@ -688,7 +690,9 @@ unsafe extern "C" fn set_element(vm: *mut Vm, base: Value, key: Value, value: Va
     let (Some(object), Some(index)) = (base.downcast::<Object>(), index_of(key)) else {
         return 0;
     };
-    if let ObjectKind::TypedArray(array) = &object.kind {
+    if let ObjectKind::TypedArray(array) = &object.kind
+        && !array.is_immutable()
+    {
         let Some(number) = value.as_f64().filter(|_| !array.kind.is_bigint()) else {
             return 0;
         };

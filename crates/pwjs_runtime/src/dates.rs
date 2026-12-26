@@ -253,7 +253,11 @@ fn parse_date(text: &str) -> f64 {
         let is_iso = matches!(
             text.as_bytes(),
             [b'0'..=b'9', _, _, _, b'-', _, _, b'-', _, _]
-        ) || text.as_bytes().get(10) == Some(&b'T');
+        ) || {
+            // Dates with numbers of another length only go with a space.
+            let end = text.find(|c: char| !matches!(c, '0'..='9' | '+' | '-'));
+            end.is_some_and(|end| end > 0 && text.as_bytes()[end] == b'T')
+        };
         if is_iso { None } else { parse_loosely(text) }
     });
     time.map_or(f64::NAN, time_clip)

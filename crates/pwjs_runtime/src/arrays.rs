@@ -552,6 +552,9 @@ fn concat(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
 }
 
 fn reverse<const TYPED: bool>(vm: &mut Vm, this: Value, _: &[Value]) -> Result {
+    if TYPED {
+        vm.check_writable(this)?;
+    }
     let (object, length) = subject::<TYPED>(vm, this)?;
     for low in 0..length / 2 {
         let high = length - 1 - low;

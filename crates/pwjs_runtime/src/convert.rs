@@ -7,7 +7,8 @@ use pwjs_syntax::{is_line_terminator, is_whitespace, parse_power_of_two_radix};
 
 use crate::cells::{JsBigInt, JsString, Symbol};
 use crate::error::{ErrorKind, Throw};
-use crate::object::{Object, is_callable};
+use crate::jit::Intrinsic;
+use crate::object::{Object, ObjectKind, is_callable};
 use crate::property::PropertyKey;
 use crate::value::Value;
 use crate::vm::Vm;
@@ -25,8 +26,18 @@ pub(crate) fn to_boolean(value: Value) -> bool {
     } else if let Some(bigint) = value.downcast::<JsBigInt>() {
         bigint.0 != num_bigint::BigInt::ZERO
     } else {
-        value.is_cell()
+        value.is_cell() && !is_html_dda(value)
     }
+}
+
+/// Whether this is an object like `document.all` in browsers, which is like `undefined` in some
+/// ways.
+/// <https://tc39.es/ecma262/#sec-IsHTMLDDA-internal-slot>
+pub(crate) fn is_html_dda(value: Value) -> bool {
+    value.downcast::<Object>().is_some_and(|object| {
+        matches!(&object.kind, ObjectKind::Native(native)
+            if native.intrinsic.get() == Some(Intrinsic::HtmlDda))
+    })
 }
 
 /// <https://tc39.es/ecma262/#sec-toint32>

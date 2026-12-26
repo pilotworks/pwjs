@@ -804,6 +804,8 @@ impl Match<'_> {
                 }
             }
             index += used;
+            // A template can repeat a long match many times.
+            vm.check_string_length(out.len())?;
         }
         Ok(())
     }

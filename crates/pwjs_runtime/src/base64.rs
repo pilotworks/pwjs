@@ -8,7 +8,7 @@ use crate::cells::JsString;
 use crate::convert::to_boolean;
 use crate::error::ErrorKind;
 use crate::object::Object;
-use crate::typed_arrays::typed_array;
+use crate::typed_arrays::{TypedArray, typed_array};
 use crate::value::Value;
 use crate::vm::Vm;
 
@@ -51,6 +51,13 @@ impl Vm {
             typed_array(object).is_some_and(|array| array.kind == ElementKind::Uint8)
         });
         object.ok_or_else(|| self.throw(ErrorKind::TypeError, "this method needs a Uint8Array"))
+    }
+
+    fn check_mutable(&mut self, target: Gc<Object>) -> Result<()> {
+        if typed_array(&target).is_some_and(TypedArray::is_immutable) {
+            return Err(self.throw_immutable());
+        }
+        Ok(())
     }
 
     fn text(&mut self, value: Value) -> Result<Gc<JsString>> {
@@ -143,6 +150,7 @@ fn from_base64(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
 
 fn set_from_base64(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let target = vm.this_bytes(this)?;
+    vm.check_mutable(target)?;
     let text = vm.text(arg(args, 0))?;
     let (is_url, last) = vm.decoding_options(arg(args, 1))?;
     let (_, length) = vm.check_typed_array(this)?;
@@ -157,6 +165,7 @@ fn from_hex(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
 
 fn set_from_hex(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let target = vm.this_bytes(this)?;
+    vm.check_mutable(target)?;
     let text = vm.text(arg(args, 0))?;
     let (_, length) = vm.check_typed_array(this)?;
     let decoded = decode_hex(text.units(), length);

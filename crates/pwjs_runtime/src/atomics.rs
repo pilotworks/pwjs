@@ -59,6 +59,21 @@ impl Vm {
 /// <https://tc39.es/ecma262/#sec-validateatomicaccessonintegertypedarray>
 fn check(vm: &mut Vm, args: &[Value], for_waiting: bool) -> Result<(Gc<Object>, usize)> {
     let (object, length) = vm.check_typed_array(arg(args, 0))?;
+    check_index(vm, args, (object, length), for_waiting)
+}
+
+/// Like [`check`], for methods that change the element.
+fn check_writable(vm: &mut Vm, args: &[Value]) -> Result<(Gc<Object>, usize)> {
+    let array = vm.check_writable(arg(args, 0))?;
+    check_index(vm, args, array, false)
+}
+
+fn check_index(
+    vm: &mut Vm,
+    args: &[Value],
+    (object, length): (Gc<Object>, usize),
+    for_waiting: bool,
+) -> Result<(Gc<Object>, usize)> {
     let kind = typed_array(&object).expect("just checked").kind;
     let fits = match kind {
         ElementKind::Int32 | ElementKind::BigInt64 => true,
@@ -132,7 +147,7 @@ fn kind_of(object: &Object) -> ElementKind {
 
 /// <https://tc39.es/ecma262/#sec-atomicreadmodifywrite>
 fn modify(vm: &mut Vm, args: &[Value], change: fn(u64, u64) -> u64) -> Result {
-    let (object, index) = check(vm, args, false)?;
+    let (object, index) = check_writable(vm, args)?;
     let (operand, _) = operand(vm, object, arg(args, 2))?;
     let operand = bits(kind_of(&object), operand);
     let old = access(vm, object, index, |old| Some(change(old, operand)))?;
@@ -141,7 +156,7 @@ fn modify(vm: &mut Vm, args: &[Value], change: fn(u64, u64) -> u64) -> Result {
 
 /// <https://tc39.es/ecma262/#sec-atomics.compareexchange>
 fn compare_exchange(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
-    let (object, index) = check(vm, args, false)?;
+    let (object, index) = check_writable(vm, args)?;
     let (expected, _) = operand(vm, object, arg(args, 2))?;
     let (new, _) = operand(vm, object, arg(args, 3))?;
     let kind = kind_of(&object);
@@ -158,7 +173,7 @@ fn load(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
 
 /// <https://tc39.es/ecma262/#sec-atomics.store>
 fn store(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
-    let (object, index) = check(vm, args, false)?;
+    let (object, index) = check_writable(vm, args)?;
     let (new, result) = operand(vm, object, arg(args, 2))?;
     let new = bits(kind_of(&object), new);
     access(vm, object, index, |_| Some(new))?;

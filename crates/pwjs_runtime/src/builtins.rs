@@ -208,13 +208,7 @@ impl Vm {
         });
         restrict(self, Value::from_cell(thrower), true).expect("nothing here can throw");
         self.realm.throw_type_error = Value::from_cell(thrower);
-        let (get, set) = (self.realm.throw_type_error, self.realm.throw_type_error);
-        for name in ["arguments", "caller"] {
-            let key = self.key_from_str(name);
-            let accessor = Value::from_cell(self.alloc(Accessor { get, set }));
-            let attributes = Attributes::ACCESSOR | Attributes::CONFIGURABLE;
-            self.define(self.realm.function_prototype, key, accessor, attributes);
-        }
+        self.install_reflection();
 
         let prototype = self.realm.number_prototype;
         self.define_methods(prototype, &number_format::METHODS);

@@ -185,8 +185,8 @@ pub(crate) struct WeakTable {
 impl WeakTable {
     pub fn trace_values(&self, tracer: &mut Tracer<'_>) {
         for (key, value) in self.entries.borrow().iter() {
-            if key.0.as_cell().is_some_and(|key| tracer.is_marked(key)) {
-                value.trace(tracer);
+            if let (Some(key), Some(value)) = (key.0.as_cell(), value.as_cell()) {
+                tracer.mark_ephemeron(key, value);
             }
         }
     }

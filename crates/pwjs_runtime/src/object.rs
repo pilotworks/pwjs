@@ -298,7 +298,6 @@ impl Object {
                 | ObjectKind::Native(_)
                 | ObjectKind::Closure(_)
                 | ObjectKind::Bound(_)
-                | ObjectKind::Error(_)
         );
         Self {
             structure: Cell::new(structure),
@@ -401,11 +400,6 @@ impl Vm {
 
     fn complete_in_realm(&mut self, object: Gc<Object>) {
         object.is_incomplete.set(false);
-        if let ObjectKind::Error(data) = &object.kind {
-            let stack = self.new_string_from(&data.stack());
-            self.define(object, self.names.stack, stack, Attributes::HIDDEN);
-            return;
-        }
         if let ObjectKind::Bound(bound) = &object.kind {
             let attributes = Attributes::CONFIGURABLE;
             self.define(object, self.names.length, bound.length, attributes);
@@ -433,15 +427,6 @@ impl Vm {
         let attributes = Attributes::CONFIGURABLE;
         self.define(object, self.names.length, length, attributes);
         self.define(object, self.names.name, name, attributes);
-        if has_prototype && object.as_function().is_some_and(|f| !f.code.strict) {
-            // These hide the ones of `Function.prototype`, which throw. Some engines
-            // give them a value while the function runs, but the spec does not ask
-            // for that.
-            for name in ["arguments", "caller"] {
-                let key = self.key_from_str(name);
-                self.define(object, key, Value::UNDEFINED, Attributes::NONE);
-            }
-        }
         let flow = object.as_function().map(|function| function.code.flow);
         if let Some(flow @ (Flow::Generator | Flow::AsyncGenerator)) = flow {
             // The prototype of the generators, which are not instances of the function.
@@ -480,7 +465,11 @@ impl Vm {
             && let Some(index) = numeric_index(key)
         {
             let value = self.typed_get(array, index)?;
-            let attributes = Attributes::DEFAULT;
+            let attributes = if array.is_immutable() {
+                Attributes::ENUMERABLE
+            } else {
+                Attributes::DEFAULT
+            };
             return Some(Slot { value, attributes });
         }
         match key {
@@ -1009,6 +998,9 @@ impl Vm {
         if getter.is_undefined() {
             return Ok(Value::UNDEFINED);
         }
+        if getter == self.realm.throw_type_error {
+            return self.read_restricted(slot.value, receiver);
+        }
         self.call(getter, receiver, &[])
     }
 
@@ -1077,6 +1069,9 @@ impl Vm {
             if let ObjectKind::TypedArray(array) = &holder.kind
                 && let Some(index) = numeric_index(key)
             {
+                if array.is_immutable() {
+                    return Ok(false);
+                }
                 if object == Some(holder) {
                     self.typed_set(array, index, value)?;
                     return Ok(true);

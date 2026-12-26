@@ -2,24 +2,10 @@
 # description. Tests that need syntax which the parser reports as unsupported do not
 # have to be here.
 
-path test/staging: not part of the standard yet
-
-
-feature await-dictionary: not part of the standard yet
-feature error-stack-accessor: not part of the standard yet
-feature immutable-arraybuffer: not part of the standard yet
-feature Iterator.prototype.join: not part of the standard yet
 feature import-bytes: not part of the standard yet
 feature import-defer: not part of the standard yet
 feature import-text: not part of the standard yet
 feature source-phase-imports: not part of the standard yet
 feature source-phase-imports-module-source: not part of the standard yet
-feature iterator-chunking: not part of the standard yet
-feature iterator-includes: not part of the standard yet
-feature joint-iteration: not part of the standard yet
-feature regexp-buffer-boundaries: not part of the standard yet
-
-# Builtins that do not exist yet
-path test/built-ins/AbstractModuleSource/: after M6
+path test/built-ins/AbstractModuleSource/: not part of the standard yet
 path test/built-ins/ShadowRealm/: not part of the standard yet
-feature IsHTMLDDA: only browsers have such an object

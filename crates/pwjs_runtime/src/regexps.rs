@@ -239,6 +239,11 @@ impl Vm {
         if Some(object.structure.get()) != self.realm.regexp_structure || program.flags.sticky {
             return None;
         }
+        // Reading it converts it, unless it is set first.
+        let last_index = self.own_property(object, self.names.last_index)?.value;
+        if !program.flags.global && !last_index.is_number() {
+            return None;
+        }
         let prototype = self.proto(Proto::RegExp);
         for index in 0..self.realm.regexp_methods.len() {
             let (key, value) = self.realm.regexp_methods[index];

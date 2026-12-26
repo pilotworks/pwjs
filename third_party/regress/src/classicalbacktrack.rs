@@ -785,6 +785,24 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         };
                         next_or_bt!(matches)
                     }
+                    Insn::FinalLineEnd => {
+                        let mut end = pos;
+                        let matches = match input.next_right(&mut end) {
+                            None => true,
+                            Some(c) if Input::CharProps::is_line_terminator(c) => {
+                                match input.next_right(&mut end) {
+                                    None => true,
+                                    Some(next) => {
+                                        c.as_u32() == 0x0D
+                                            && next.as_u32() == 0x0A
+                                            && input.peek_right(end).is_none()
+                                    }
+                                }
+                            }
+                            _ => false,
+                        };
+                        next_or_bt!(matches)
+                    }
                     Insn::EndOfLine { multiline } => {
                         let multiline = *multiline;
                         let matches = match input.peek_right(pos) {

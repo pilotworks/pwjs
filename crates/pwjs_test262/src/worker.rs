@@ -14,15 +14,16 @@ use crate::runner::Outcome;
 
 /// What test262 expects from the host, as far as it is possible in JS.
 const HOST: &str = "
-var $262 = (function host(global) {
-    var { agent, createRealm, evalScript, detachArrayBuffer } = global;
+(function host(global) {
+    var { agent, createRealm, evalScript, detachArrayBuffer, IsHTMLDDA } = global;
     // Nothing else is left on the global object.
     delete global.createRealm;
     delete global.evalScript;
     delete global.detachArrayBuffer;
     delete global.unsupported;
     delete global.agent;
-    return {
+    delete global.IsHTMLDDA;
+    var $262 = {
         global,
         gc: function () {},
         createRealm: () => host(createRealm()),
@@ -30,6 +31,9 @@ var $262 = (function host(global) {
         evalScript,
         detachArrayBuffer,
     };
+    if (IsHTMLDDA !== undefined) $262.IsHTMLDDA = IsHTMLDDA;
+    Object.defineProperty(global, '$262', { value: $262, writable: true, configurable: true });
+    return $262;
 })(globalThis);
 ";
 
@@ -70,6 +74,9 @@ fn run_test(
         sink.borrow_mut().get_or_insert_with(|| line.to_owned());
     });
     runtime.define_test_functions();
+    if source.contains("IsHTMLDDA") {
+        runtime.define_html_dda();
+    }
     runtime.set_can_block(!metadata.has_flag("CanBlockIsFalse"));
     let _agents = Agents::new(&mut runtime);
     runtime.eval(HOST).expect("the host script is valid");

@@ -47,7 +47,7 @@ impl Vm {
             "asin": f64::asin,
             "asinh": |n| if n == 0.0 || n.is_infinite() { n } else { n.asinh() },
             "atan": f64::atan,
-            "atanh": f64::atanh,
+            "atanh": |n| (0.5 * (2.0 * n.abs() / (1.0 - n.abs())).ln_1p()).copysign(n),
             "cbrt": f64::cbrt,
             "ceil": f64::ceil,
             "clz32": |n| f64::from(f64_to_int32(n).leading_zeros()),

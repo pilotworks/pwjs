@@ -189,6 +189,12 @@ impl Runtime {
         self.vm.define_test_functions();
     }
 
+    /// Defines an object like `document.all`, which turns the JIT off. Only test262 needs that.
+    #[doc(hidden)]
+    pub fn define_html_dda(&mut self) {
+        self.vm.define_html_dda();
+    }
+
     /// Defines a global function that calls `call` with its arguments.
     pub fn define_function(
         &mut self,

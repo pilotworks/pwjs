@@ -19,6 +19,7 @@ fn make_anchor(anchor_type: ir::AnchorType, multiline: bool) -> Insn {
     match anchor_type {
         ir::AnchorType::StartOfLine => Insn::StartOfLine { multiline },
         ir::AnchorType::EndOfLine => Insn::EndOfLine { multiline },
+        ir::AnchorType::FinalLineEnd => Insn::FinalLineEnd,
     }
 }
 

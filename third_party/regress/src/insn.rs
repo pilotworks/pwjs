@@ -38,6 +38,8 @@ pub enum Insn {
     Char(u32),
 
     /// Match the start of a line (if multiline); emitted by '^'
+    /// Match at the end of the input, or before a line terminator there.
+    FinalLineEnd,
     StartOfLine {
         multiline: bool,
     },

@@ -16,6 +16,7 @@ use crate::cells::{Environment, JsString};
 use crate::code::Source;
 use crate::convert::to_boolean;
 use crate::error::{ErrorKind, Throw};
+use crate::jit::Intrinsic;
 use crate::object::{Function, NativeFunction, Object, ObjectKind};
 use crate::property::{Attributes, PropertyKey};
 use crate::stack::Frame;
@@ -171,6 +172,24 @@ impl Vm {
             }),
         ];
         self.define_methods(self.realm.global_object, &methods);
+    }
+
+    /// Defines the global `IsHTMLDDA`, a function that is like `document.all` in browsers.
+    /// Machine code does not know about such objects, so there is none from now on. Call this
+    /// before running code.
+    /// <https://tc39.es/ecma262/#sec-IsHTMLDDA-internal-slot>
+    pub fn define_html_dda(&mut self) {
+        self.set_jit_compiler(None, 0);
+        let function = self.new_native(NativeFunction {
+            name: "IsHTMLDDA".to_owned(),
+            length: 0,
+            is_constructor: false,
+            intrinsic: std::cell::Cell::new(Some(Intrinsic::HtmlDda)),
+            call: Box::new(|_, _, _| Ok(Value::NULL)),
+        });
+        let key = self.key_from_str("IsHTMLDDA");
+        let global = self.realm.global_object;
+        self.define(global, key, Value::from_cell(function), Attributes::HIDDEN);
     }
 
     /// Whether a scope with this object has the variable `key`.

@@ -783,7 +783,7 @@ impl Emitter<'_> {
                     Intrinsic::Floor => self.asm.round_down(dst, x),
                     Intrinsic::Sqrt => self.asm.fsqrt(dst, x),
                     Intrinsic::Trunc => self.asm.round_to_zero(dst, x),
-                    Intrinsic::ArrayPush | Intrinsic::CharCodeAt => {
+                    Intrinsic::ArrayPush | Intrinsic::CharCodeAt | Intrinsic::HtmlDda => {
                         unreachable!("these are operations of their own")
                     }
                     Intrinsic::Max | Intrinsic::Min => {

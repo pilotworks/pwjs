@@ -8,7 +8,7 @@ use pwjs_gc::Gc;
 
 use crate::bigints::{Numeric, compare_with_number, string_to_bigint};
 use crate::cells::{JsBigInt, JsString, Symbol};
-use crate::convert::{Hint, f64_to_int32, to_boolean};
+use crate::convert::{Hint, f64_to_int32, is_html_dda, to_boolean};
 use crate::error::{ErrorKind, Throw};
 use crate::object::Object;
 use crate::value::Value;
@@ -158,7 +158,8 @@ impl Vm {
     /// <https://tc39.es/ecma262/#sec-islooselyequal>
     pub(crate) fn loosely_equals(&mut self, a: Value, b: Value) -> Result<bool, Throw> {
         if is_nullish(a) || is_nullish(b) {
-            return Ok(is_nullish(a) && is_nullish(b));
+            let is_like = |value| is_nullish(value) || is_html_dda(value);
+            return Ok(is_like(a) && is_like(b));
         }
         let (a_string, b_string) = (a.downcast::<JsString>(), b.downcast::<JsString>());
         let same_type = (a_string.is_some() && b_string.is_some())

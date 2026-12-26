@@ -19,8 +19,8 @@ use crate::cells::JsString;
 use crate::code::Code;
 use crate::error::Throw;
 use crate::jit::Property;
-use crate::object::{Object, ObjectKind, accessor, push_slot};
-use crate::property::{Attributes, PropertyKey};
+use crate::object::{Object, ObjectKind, push_slot};
+use crate::property::{Attributes, PropertyKey, Slot};
 use crate::slots::InlineSlots;
 use crate::structure::Structure;
 use crate::typed_arrays::numeric_index;
@@ -519,11 +519,8 @@ impl Vm {
                     if !is_accessor {
                         return Ok(value);
                     }
-                    let getter = accessor(value).get;
-                    if getter.is_undefined() {
-                        return Ok(Value::UNDEFINED);
-                    }
-                    return self.call(getter, base, &[]);
+                    let attributes = Attributes::ACCESSOR;
+                    return self.slot_value(Slot { value, attributes }, base);
                 }
                 Some(Found::Absent { epoch }) if epoch == self.prototype_epoch => {
                     return Ok(Value::UNDEFINED);

@@ -360,6 +360,7 @@ impl Heap {
             pending: Vec::new(),
             weak: Vec::new(),
             ephemerons: Vec::new(),
+            waiting: HashMap::new(),
             verifies: false,
         };
         if collection == Collection::Major {
@@ -568,6 +569,8 @@ pub struct Tracer<'h> {
     pending: Vec<NonNull<Header>>,
     weak: Vec<(NonNull<Header>, ClearWeak)>,
     ephemerons: Vec<(NonNull<Header>, TraceEphemerons)>,
+    /// What to mark once something else leads to the key.
+    waiting: HashMap<NonNull<Header>, Vec<AnyGc>>,
     /// Whether everything should be marked already.
     verifies: bool,
 }
@@ -590,6 +593,15 @@ impl Tracer<'_> {
         header.age.set(Age::Reached);
         self.pending.push(cell.0);
         self.add_weak(cell.0);
+    }
+
+    /// Marks `value` if something else leads to `key`, now or later.
+    pub fn mark_ephemeron(&mut self, key: AnyGc, value: AnyGc) {
+        if self.is_marked(key) {
+            self.mark(value);
+        } else {
+            self.waiting.entry(key.0).or_default().push(value);
+        }
     }
 
     /// Notes a cell that will be kept, if it has weak pointers.
@@ -622,22 +634,23 @@ impl Tracer<'_> {
         while let Some(cell) = self.pending.pop() {
             // SAFETY: the cell is alive, and the function comes from its header.
             unsafe { (cell.as_ref().info.trace)(cell, self) };
+            if !self.waiting.is_empty()
+                && let Some(values) = self.waiting.remove(&cell)
+            {
+                values.into_iter().for_each(|value| self.mark(value));
+            }
         }
     }
 
-    /// Marks everything there is to mark. An ephemeron can lead to a cell that completes
-    /// another one, so this goes on until nothing changes.
+    /// Marks everything there is to mark. Each table is only looked at once, as the entries
+    /// whose key is not marked yet wait for that.
     fn trace_all(&mut self) {
         self.trace_pending();
-        loop {
-            for index in 0..self.ephemerons.len() {
-                let (cell, trace) = self.ephemerons[index];
-                // SAFETY: the cell is marked, and the function comes from its header.
-                unsafe { trace(cell, self) };
-            }
-            if self.pending.is_empty() {
-                return;
-            }
+        let mut index = 0;
+        while let Some(&(cell, trace)) = self.ephemerons.get(index) {
+            index += 1;
+            // SAFETY: the cell is marked, and the function comes from its header.
+            unsafe { trace(cell, self) };
             self.trace_pending();
         }
     }

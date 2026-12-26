@@ -85,7 +85,7 @@ pub fn backref<Input: InputIndexer, Dir: Direction>(
     orig_range: core::ops::Range<Input::Position>,
     pos: &mut Input::Position,
 ) -> bool {
-    input.subrange_eq(dir, pos, orig_range)
+    input.subrange_eq(dir, pos, orig_range) && !input.splits_surrogates(*pos)
 }
 
 pub fn backref_icase<Input: InputIndexer, Dir: Direction>(

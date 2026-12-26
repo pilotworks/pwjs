@@ -11,7 +11,7 @@ use crate::error::{Error, ErrorKind, Pending, Throw};
 use crate::interpreter::describe;
 use crate::iterators::Iterator;
 use crate::object::{ClosureCall, NativeClosure, Object, ObjectKind, is_callable};
-use crate::property::Attributes;
+use crate::property::{Attributes, PropertyKey};
 use crate::rooted::RootedVec;
 use crate::value::Value;
 use crate::vm::{Proto, Vm};
@@ -529,12 +529,18 @@ impl Vm {
         self.define_tag(prototype, "Promise");
         let class = self.define_class("Promise", 1, Box::new(constructor), prototype);
         self.realm.promise_class = Value::from_cell(class);
-        let methods: [(&str, u32, Builtin); 8] = [
+        let methods: [(&str, u32, Builtin); 10] = [
             ("all", 1, |vm, this, args| {
                 combine(vm, this, args, Combinator::All)
             }),
+            ("allKeyed", 1, |vm, this, args| {
+                combine_keyed(vm, this, args, Combinator::All)
+            }),
             ("allSettled", 1, |vm, this, args| {
                 combine(vm, this, args, Combinator::AllSettled)
+            }),
+            ("allSettledKeyed", 1, |vm, this, args| {
+                combine_keyed(vm, this, args, Combinator::AllSettled)
             }),
             ("any", 1, |vm, this, args| {
                 combine(vm, this, args, Combinator::Any)
@@ -764,15 +770,21 @@ enum Combinator {
     Race,
 }
 
+impl Capability {
+    fn functions(&self, vm: &mut Vm) -> (Value, Value) {
+        match self {
+            Self::Internal(promise) => vm.resolving_functions(*promise),
+            Self::General {
+                resolve, reject, ..
+            } => (*resolve, *reject),
+        }
+    }
+}
+
 /// `Promise.all` and the like: <https://tc39.es/ecma262/#sec-promise.all>
 fn combine(vm: &mut Vm, this: Value, args: &[Value], kind: Combinator) -> Result {
     let capability = vm.new_capability(this)?;
-    let (resolve, reject) = match capability {
-        Capability::Internal(promise) => vm.resolving_functions(promise),
-        Capability::General {
-            resolve, reject, ..
-        } => (resolve, reject),
-    };
+    let (resolve, reject) = capability.functions(vm);
     let result = combine_all(
         vm,
         this,
@@ -850,6 +862,66 @@ fn combine_all(
     Ok(promise)
 }
 
+/// <https://tc39.es/proposal-await-dictionary/#sec-promise.allkeyed>
+fn combine_keyed(vm: &mut Vm, this: Value, args: &[Value], kind: Combinator) -> Result {
+    let capability = vm.new_capability(this)?;
+    let functions = capability.functions(vm);
+    let result = combine_all_keyed(vm, this, arg(args, 0), kind, functions);
+    if result.is_err() {
+        let error = vm.take_exception()?;
+        vm.call(functions.1, Value::UNDEFINED, &[error])?;
+    }
+    Ok(capability.promise())
+}
+
+/// <https://tc39.es/proposal-await-dictionary/#sec-performpromiseallkeyed>
+fn combine_all_keyed(
+    vm: &mut Vm,
+    class: Value,
+    promises: Value,
+    kind: Combinator,
+    (resolve, reject): (Value, Value),
+) -> Result {
+    let key = vm.key_from_str("resolve");
+    let promise_resolve = vm.get_value(class, key)?;
+    if !is_callable(promise_resolve) {
+        return Err(vm.throw_not_callable(promise_resolve));
+    }
+    let Some(promises) = promises.downcast::<Object>() else {
+        let message = "the promises must be in an object";
+        return Err(vm.throw(ErrorKind::TypeError, message));
+    };
+    let results = vm.new_array(0);
+    let remaining = vm.new_object(None);
+    let keys = vm.new_array(0);
+    let one = Value::from_i32(1);
+    vm.define(remaining, vm.names.length, one, Attributes::DEFAULT);
+    // This tells `count_down` to create an object.
+    let keys_value = Value::from_cell(keys);
+    vm.define(remaining, vm.names.value, keys_value, Attributes::DEFAULT);
+    let shared = Shared {
+        results,
+        remaining,
+        resolve,
+        reject,
+    };
+    let all_keys = vm.property_keys(promises)?;
+    let mut count = 0;
+    for index in 0..all_keys.len() {
+        let key = all_keys.get(index);
+        let slot = vm.get_own_property(promises, key)?;
+        if !slot.is_some_and(|slot| slot.attributes.has(Attributes::ENUMERABLE)) {
+            continue;
+        }
+        let value = vm.get(promises, key)?;
+        let key = vm.key_to_value(key);
+        vm.append_element(keys, Some(key))?;
+        combine_one(vm, class, promise_resolve, value, count, kind, shared)?;
+        count += 1;
+    }
+    shared.count_down(vm, false)
+}
+
 fn iterator_object(iterator: Iterator) -> Value {
     iterator.object
 }
@@ -905,7 +977,21 @@ impl Shared {
             return Ok(Value::UNDEFINED);
         }
         // A copy, as this array is only for the engine.
-        let results = Value::from_cell(self.results);
+        let mut results = Value::from_cell(self.results);
+        let key = vm.names.value;
+        if let Some(keys) = vm.own_property(self.remaining, key) {
+            // <https://tc39.es/proposal-await-dictionary/#sec-createkeyedpromisecombinatorresultobject>
+            let keys = keys.value.downcast().expect("this is an array");
+            let object = vm.new_object(None);
+            for index in 0..vm.length_of(keys)? as u32 {
+                let index = PropertyKey::Index(index);
+                let key = vm.get(keys, index)?;
+                let key = vm.to_property_key(key)?;
+                let value = vm.get(self.results, index)?;
+                vm.define(object, key, value, Attributes::DEFAULT);
+            }
+            results = Value::from_cell(object);
+        }
         if !is_any {
             return vm.call(self.resolve, Value::UNDEFINED, &[results]);
         }

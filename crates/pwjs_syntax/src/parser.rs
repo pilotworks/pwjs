@@ -2341,7 +2341,12 @@ impl<'a> Parser<'a> {
             let kind = match self.current.kind {
                 T::LParen if calls => {
                     let args = self.with_in(Self::parse_arguments)?;
-                    let is_eval = !optional && expr.kind == ExprKind::Ident("eval");
+                    let is_eval =
+                        !optional && expr.without_parens().kind == ExprKind::Ident("eval");
+                    if is_eval {
+                        // `(eval)()` is the same.
+                        expr = *expr.without_parens();
+                    }
                     let callee = self.arena.alloc(expr);
                     ExprKind::Call {
                         callee,

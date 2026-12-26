@@ -158,6 +158,7 @@ fn try_match_state<Input: InputIndexer, Dir: Direction>(
             nextinsn_or_fail!(matches)
         }
 
+        Insn::FinalLineEnd => unimplemented!("this copy does not use this backend"),
         Insn::EndOfLine { multiline } => {
             let multiline = *multiline;
             let matches = match input.peek_right(s.pos) {

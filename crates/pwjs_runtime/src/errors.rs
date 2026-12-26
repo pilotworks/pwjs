@@ -6,10 +6,10 @@ use std::cell::RefCell;
 use pwjs_gc::Gc;
 
 use crate::builtins::{Builtin, Result, arg};
-use crate::cells::Symbol;
+use crate::cells::{Accessor, JsString, Symbol};
 use crate::code::Code;
 use crate::error::{Error, ErrorKind, Pending, Throw};
-use crate::object::{NativeCall, Object, ObjectKind};
+use crate::object::{NativeCall, NativeFunction, Object, ObjectKind};
 use crate::property::{Attributes, PropertyKey};
 use crate::resources::construct_suppressed;
 use crate::value::Value;
@@ -225,9 +225,56 @@ impl Vm {
         }
     }
 
+    /// <https://tc39.es/proposal-error-stack-accessor/#sec-error.prototype.stack>
+    fn install_error_stack(&mut self) {
+        let native = |vm: &mut Self, name: &str, length, call: NativeCall| {
+            let function = vm.new_native(NativeFunction {
+                name: name.to_owned(),
+                length,
+                is_constructor: false,
+                intrinsic: Default::default(),
+                call,
+            });
+            Value::from_cell(function)
+        };
+        let get = native(
+            self,
+            "get stack",
+            0,
+            Box::new(|vm, this, _| {
+                let Some(object) = this.downcast::<Object>() else {
+                    let message = "`stack` needs an object";
+                    return Err(vm.throw(ErrorKind::TypeError, message));
+                };
+                Ok(match &object.kind {
+                    ObjectKind::Error(data) => vm.new_string_from(&data.stack()),
+                    _ => Value::UNDEFINED,
+                })
+            }),
+        );
+        let home = self.realm.error_prototypes[0];
+        let set = native(
+            self,
+            "set stack",
+            1,
+            Box::new(move |vm, this, args| {
+                let value = arg(args, 0);
+                if this.downcast::<Object>().is_none() || value.downcast::<JsString>().is_none() {
+                    let message = "`stack` needs an object and a string";
+                    return Err(vm.throw(ErrorKind::TypeError, message));
+                }
+                vm.set_except_on(home, this, vm.names.stack, value)
+            }),
+        );
+        let accessor = Value::from_cell(self.alloc(Accessor { get, set }));
+        let attributes = Attributes::ACCESSOR | Attributes::CONFIGURABLE;
+        self.define(home, self.names.stack, accessor, attributes);
+    }
+
     pub(crate) fn install_errors(&mut self) {
         let methods: [(&str, u32, Builtin); 1] = [("toString", 0, error_to_string)];
         self.define_methods(self.realm.error_prototypes[0], &methods);
+        self.install_error_stack();
         let mut base = None;
         for (kind, prototype) in ErrorKind::CLASSES
             .into_iter()

@@ -9,7 +9,7 @@ use pwjs_syntax::ast::{Flow, FunctionKind};
 
 use crate::cells::{Accessor, Environment, JsBigInt, JsString, Symbol};
 use crate::code::{CallPath, Code, LoopState};
-use crate::convert::{number_to_string, to_boolean};
+use crate::convert::{is_html_dda, number_to_string, to_boolean};
 use crate::error::{ErrorKind, Pending, Throw};
 use crate::ic::{CallIc, Callee};
 use crate::iterators::Iterator;
@@ -1197,6 +1197,9 @@ impl Vm {
         } else if value.downcast::<JsString>().is_some() {
             names.string
         } else if value.downcast::<Object>().is_some_and(|o| o.is_callable()) {
+            if is_html_dda(value) {
+                return names.undefined;
+            }
             names.function
         } else if value.downcast::<Symbol>().is_some() {
             names.symbol
