@@ -579,9 +579,10 @@ impl Vm {
                     }
                 }
                 Op::LoadImportMeta | Op::ImportCall => {
+                    let phase = if op == Op::ImportCall { word!() } else { 0 };
                     // SAFETY: `frame` is the top of the stack, and the instruction is
                     // verified.
-                    check!(unsafe { self.module_op(op, frame, [a, b, c]) });
+                    check!(unsafe { self.module_op(op, frame, [a, b, c], phase) });
                 }
                 Op::NewRegExp => {
                     let source = code.constants[word!() as usize];

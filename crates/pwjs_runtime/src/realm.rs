@@ -15,6 +15,7 @@ use pwjs_gc::{Gc, Heap, Trace, Tracer};
 
 use crate::builtins::Result;
 use crate::globals::Globals;
+use crate::modules::ModuleKind;
 use crate::object::{NativeFunction, Object, ObjectKind};
 use crate::property::PropertyKey;
 use crate::regexps::LastMatch;
@@ -61,7 +62,9 @@ pub(crate) struct Realm {
     /// The prototype and constructor for each `ElementKind`.
     pub typed_arrays: Vec<(Gc<Object>, Gc<Object>)>,
     /// All modules by name, and whether they are JSON.
-    pub modules: HashMap<(String, bool), Gc<Object>>,
+    pub modules: HashMap<(String, ModuleKind), Gc<Object>>,
+    /// `%AbstractModuleSource%`, once something needed it.
+    pub abstract_module_source: Value,
     pub last_match: LastMatch,
     /// The functions of `self_hosted.js`, once something needed one.
     pub self_hosted: Value,
@@ -141,6 +144,7 @@ impl Realm {
             buffer_classes: [Value::UNDEFINED; 2],
             typed_arrays: Vec::new(),
             modules: HashMap::new(),
+            abstract_module_source: Value::UNDEFINED,
             last_match: LastMatch::None,
             self_hosted: Value::UNDEFINED,
             legacy_symbol: None,
@@ -203,6 +207,7 @@ unsafe impl Trace for Realm {
             modules,
             last_match,
             self_hosted,
+            abstract_module_source,
             legacy_symbol,
             eval_function,
             protos,
@@ -240,6 +245,7 @@ unsafe impl Trace for Realm {
             regexp_species,
             regexp_exec,
             self_hosted,
+            abstract_module_source,
             eval_function,
         ] {
             value.trace(tracer);

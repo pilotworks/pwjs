@@ -23,7 +23,7 @@ const MAX_TRACE: usize = 10;
 pub(crate) struct ErrorData {
     pub kind: ErrorKind,
     /// The name and message at the time the error was created.
-    header: String,
+    pub header: String,
     pub trace: RefCell<Vec<TraceEntry>>,
 }
 

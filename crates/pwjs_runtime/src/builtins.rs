@@ -263,6 +263,7 @@ impl Vm {
         self.install_atomics();
         self.install_weak_refs();
         self.install_resources();
+        self.install_shadow_realm();
         self.install_temporal();
         self.install_intl();
     }
@@ -887,6 +888,8 @@ pub(crate) fn object_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result 
             | ObjectKind::RawJson
             | ObjectKind::Module(_)
             | ObjectKind::Namespace(_)
+            | ObjectKind::ModuleSource(_)
+            | ObjectKind::ShadowRealm(_)
             | ObjectKind::ArrayBuffer(_)
             | ObjectKind::TypedArray(_)
             | ObjectKind::DataView(_)
@@ -941,6 +944,31 @@ fn function_apply(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     vm.call(this, arg(args, 0), &values.values())
 }
 
+impl Vm {
+    /// Returns the name and the length for a function that calls another one with
+    /// `arguments` more arguments.
+    /// <https://tc39.es/proposal-shadowrealm/#sec-copynameandlength>
+    pub(crate) fn name_and_length(
+        &mut self,
+        target: Gc<Object>,
+        arguments: usize,
+    ) -> Result<(Value, Value)> {
+        let mut length = 0.0;
+        if self.get_own_property(target, self.names.length)?.is_some() {
+            let value = self.get(target, self.names.length)?;
+            if let Some(n) = value.as_f64().filter(|n| !n.is_nan()) {
+                // Infinity stays as it is.
+                length = (n.trunc() - arguments as f64).max(0.0);
+            }
+        }
+        let mut name = self.get(target, self.names.name)?;
+        if name.downcast::<JsString>().is_none() {
+            name = self.new_string([]);
+        }
+        Ok((name, Value::from_f64(length)))
+    }
+}
+
 /// <https://tc39.es/ecma262/#sec-function.prototype.bind>
 fn function_bind(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     let Some(target) = this.downcast::<Object>().filter(|o| o.is_callable()) else {
@@ -948,26 +976,16 @@ fn function_bind(vm: &mut Vm, this: Value, args: &[Value]) -> Result {
     };
     let bound = args.get(1..).unwrap_or(&[]);
 
-    let mut length = 0.0;
     let prototype = vm.get_prototype_of(target)?;
-    if vm.get_own_property(target, vm.names.length)?.is_some() {
-        let value = vm.get(target, vm.names.length)?;
-        if let Some(n) = value.as_f64().filter(|n| !n.is_nan()) {
-            // Infinity stays as it is.
-            length = (n.trunc() - bound.len() as f64).max(0.0);
-        }
-    }
+    let (value, length) = vm.name_and_length(target, bound.len())?;
     let mut name: Vec<u16> = "bound ".encode_utf16().collect();
-    let value = vm.get(target, vm.names.name)?;
-    if value.downcast::<JsString>().is_some() {
-        vm.append_string(value, &mut name)?;
-    }
+    vm.append_string(value, &mut name)?;
     let bound = ObjectKind::Bound(BoundFunction {
         target,
         this: arg(args, 0),
         args: bound.into(),
         name: vm.new_string(name),
-        length: Value::from_f64(length),
+        length,
     });
     let structure = vm.root_structure(prototype);
     Ok(Value::from_cell(vm.alloc(Object::new(structure, bound))))

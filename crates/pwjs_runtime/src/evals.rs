@@ -102,6 +102,11 @@ impl Vm {
         site: &EvalSite,
         env: Option<Gc<Environment>>,
     ) -> Result<Gc<Object>> {
+        let code = self.parse_eval(text, site)?;
+        self.load_eval(code, env)
+    }
+
+    fn parse_eval(&mut self, text: Gc<JsString>, site: &EvalSite) -> Result<EvalCode> {
         let text = SourceString::from_units(text.units());
         let arena = Arena::new();
         let compile = || -> std::result::Result<CodeBlock, Failure> {
@@ -109,7 +114,14 @@ impl Vm {
             let (scopes, scope) = analyze_eval(&program, &site.scopes)?;
             Ok(compile_eval(&program, &scopes, scope)?)
         };
-        let code = compile().map_err(|failure| self.throw_failure(failure))?;
+        match compile() {
+            Ok(code) => Ok(EvalCode { code, text }),
+            Err(failure) => Err(self.throw_failure(failure)),
+        }
+    }
+
+    fn load_eval(&mut self, eval: EvalCode, env: Option<Gc<Environment>>) -> Result<Gc<Object>> {
+        let EvalCode { code, text } = eval;
         self.declare_globals(&code)?;
         let code = self.load_string(code, text);
         let structure = self.root_structure(Some(self.realm.function_prototype));
@@ -172,6 +184,10 @@ impl Vm {
             }),
         ];
         self.define_methods(self.realm.global_object, &methods);
+        let class = Value::from_cell(self.abstract_module_source());
+        let key = self.key_from_str("AbstractModuleSource");
+        let global = self.realm.global_object;
+        self.define(global, key, class, Attributes::HIDDEN);
     }
 
     /// Defines the global `IsHTMLDDA`, a function that is like `document.all` in browsers.
@@ -292,17 +308,35 @@ pub(crate) fn eval(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
     let Some(text) = arg(args, 0).downcast::<JsString>() else {
         return Ok(arg(args, 0));
     };
-    let site = EvalSite {
-        scopes: vec![OuterScope {
-            kind: ScopeKind::Script,
-            bindings: Vec::new(),
-            has_param_expressions: false,
-        }],
-        rules: Rules::default(),
-        strict: false,
-    };
-    let function = vm.compile_eval(text, &site, None)?;
-    vm.call(Value::from_cell(function), Value::UNDEFINED, &[])
+    let code = vm.parse_global_eval(text)?;
+    vm.run_global_eval(code)
+}
+
+/// Code for `eval` that was not loaded yet, so it does not belong to a realm.
+pub(crate) struct EvalCode {
+    code: CodeBlock,
+    text: SourceString,
+}
+
+impl Vm {
+    /// Compiles code for `eval` that only sees global variables.
+    pub(crate) fn parse_global_eval(&mut self, text: Gc<JsString>) -> Result<EvalCode> {
+        let site = EvalSite {
+            scopes: vec![OuterScope {
+                kind: ScopeKind::Script,
+                bindings: Vec::new(),
+                has_param_expressions: false,
+            }],
+            rules: Rules::default(),
+            strict: false,
+        };
+        self.parse_eval(text, &site)
+    }
+
+    pub(crate) fn run_global_eval(&mut self, code: EvalCode) -> Result {
+        let function = self.load_eval(code, None)?;
+        self.call(Value::from_cell(function), Value::UNDEFINED, &[])
+    }
 }
 
 /// <https://tc39.es/ecma262/#sec-createdynamicfunction>

@@ -151,8 +151,8 @@ ops! {
     /// name.
     LoadImport [Dst Src] [Const],
     LoadImportMeta [Dst] [],
-    /// The specifier and the options of an `import()`.
-    ImportCall [Dst Src Src] [],
+    /// The specifier and the options of an `import()`, and its `ImportPhase` as a number.
+    ImportCall [Dst Src Src] [Count],
 
     /// The constants are the pattern and the flags.
     NewRegExp [Dst] [Const Const],

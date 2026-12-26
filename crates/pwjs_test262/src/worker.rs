@@ -6,7 +6,7 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::rc::Rc;
 
-use pwjs::{Error, ErrorKind, FileLoader, Runtime};
+use pwjs::{Error, ErrorKind, FileLoader, ModuleLoader, Runtime};
 
 use crate::agents::Agents;
 use crate::metadata::Metadata;
@@ -15,7 +15,7 @@ use crate::runner::Outcome;
 /// What test262 expects from the host, as far as it is possible in JS.
 const HOST: &str = "
 (function host(global) {
-    var { agent, createRealm, evalScript, detachArrayBuffer, IsHTMLDDA } = global;
+    var { agent, createRealm, evalScript, detachArrayBuffer, IsHTMLDDA, AbstractModuleSource } = global;
     // Nothing else is left on the global object.
     delete global.createRealm;
     delete global.evalScript;
@@ -23,6 +23,7 @@ const HOST: &str = "
     delete global.unsupported;
     delete global.agent;
     delete global.IsHTMLDDA;
+    delete global.AbstractModuleSource;
     var $262 = {
         global,
         gc: function () {},
@@ -30,12 +31,43 @@ const HOST: &str = "
         agent,
         evalScript,
         detachArrayBuffer,
+        AbstractModuleSource,
     };
     if (IsHTMLDDA !== undefined) $262.IsHTMLDDA = IsHTMLDDA;
     Object.defineProperty(global, '$262', { value: $262, writable: true, configurable: true });
     return $262;
 })(globalThis);
 ";
+
+/// Finds files, and the special module that has a source.
+struct Loader(FileLoader);
+
+const WITH_SOURCE: &str = "<module source>";
+
+impl ModuleLoader for Loader {
+    fn resolve(&mut self, specifier: &str, referrer: &str) -> Result<String, String> {
+        if specifier == WITH_SOURCE {
+            return Ok(specifier.to_owned());
+        }
+        self.0.resolve(specifier, referrer)
+    }
+
+    fn load(&mut self, name: &str) -> Result<String, String> {
+        self.0.load(name)
+    }
+
+    fn load_bytes(&mut self, name: &str) -> Result<Vec<u8>, String> {
+        self.0.load_bytes(name)
+    }
+
+    fn source_class(&self, name: &str) -> Option<String> {
+        (name == WITH_SOURCE).then(|| "Test262ModuleSource".to_owned())
+    }
+
+    fn url(&self, name: &str) -> String {
+        self.0.url(name)
+    }
+}
 
 /// Reads tests from the standard input and writes the outcomes to the standard
 /// output.
@@ -66,7 +98,7 @@ fn run_test(
 ) -> Outcome {
     let metadata = Metadata::parse(source);
     let mut runtime = Runtime::new();
-    runtime.set_module_loader(FileLoader::new());
+    runtime.set_module_loader(Loader(FileLoader::new()));
     // Asynchronous tests report how they ended this way.
     let printed = Rc::new(RefCell::new(None));
     let sink = printed.clone();

@@ -363,6 +363,11 @@ impl<'a> Parser<'a> {
         is_word(&self.current, word)
     }
 
+    fn is_import_meta(&self) -> Result<bool> {
+        let mut lexer = self.lexer.clone();
+        Ok(lexer.next_token()?.kind == T::Dot && is_word(&lexer.next_token()?, "meta"))
+    }
+
     fn peek(&self) -> Result<Token<'a>> {
         Ok(self.lexer.clone().next_token()?)
     }
@@ -2435,7 +2440,7 @@ impl<'a> Parser<'a> {
         let callee_start = self.current.span.start;
         let callee = match self.current.kind {
             T::New => self.nested(Self::parse_new)?,
-            T::Import if self.peek()?.kind != T::Dot => {
+            T::Import if !self.is_import_meta()? => {
                 return Err(self.unexpected(Some("an expression")));
             }
             _ => self.parse_primary()?,

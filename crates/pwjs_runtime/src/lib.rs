@@ -54,6 +54,7 @@ mod regexps;
 mod resources;
 mod rooted;
 mod self_hosted;
+mod shadow_realm;
 mod shared;
 mod slots;
 mod stack;

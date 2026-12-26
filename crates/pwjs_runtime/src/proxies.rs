@@ -53,6 +53,10 @@ impl Vm {
         })
     }
 
+    pub(crate) fn proxy_target(&mut self, proxy: &ProxyData) -> Result<Gc<Object>> {
+        Ok(self.proxy_parts(proxy)?.0)
+    }
+
     fn proxy_trap(&mut self, proxy: &ProxyData, name: &str) -> Result<Trap> {
         let (target, handler) = self.proxy_parts(proxy)?;
         let handler = Value::from_cell(handler);

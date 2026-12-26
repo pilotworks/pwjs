@@ -1,11 +1,2 @@
 # Tests that are not run, by the start of their path, a flag or a feature in their
-# description. Tests that need syntax which the parser reports as unsupported do not
-# have to be here.
-
-feature import-bytes: not part of the standard yet
-feature import-defer: not part of the standard yet
-feature import-text: not part of the standard yet
-feature source-phase-imports: not part of the standard yet
-feature source-phase-imports-module-source: not part of the standard yet
-path test/built-ins/AbstractModuleSource/: not part of the standard yet
-path test/built-ins/ShadowRealm/: not part of the standard yet
+# description.

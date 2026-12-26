@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use pwjs_gc::Gc;
 use pwjs_syntax::ast::{Flow, FunctionKind};
@@ -87,6 +88,10 @@ pub(crate) enum ObjectKind {
     /// Never visible to scripts.
     Module(Box<Module>),
     Namespace(Box<Namespace>),
+    /// The source of a module, with the name of its kind.
+    ModuleSource(Rc<str>),
+    /// The number of the realm.
+    ShadowRealm(u16),
     ArrayBuffer(Box<ArrayBuffer>),
     TypedArray(TypedArray),
     DataView(View),
@@ -764,7 +769,7 @@ impl Vm {
     ) -> Result<Option<Slot>, Throw> {
         match &object.kind {
             ObjectKind::Proxy(proxy) => self.proxy_get_own_property(proxy, key),
-            ObjectKind::Namespace(namespace) if namespace.has(key) => {
+            ObjectKind::Namespace(namespace) if self.namespace_has(namespace, key)? => {
                 self.namespace_property(namespace, key)
             }
             _ => Ok(self.own_property(object, key)),
@@ -780,7 +785,7 @@ impl Vm {
     ) -> Result<bool, Throw> {
         match &object.kind {
             ObjectKind::Proxy(proxy) => self.proxy_define_property(proxy, key, descriptor),
-            ObjectKind::Namespace(namespace) if !key.is_symbol() => {
+            ObjectKind::Namespace(namespace) if !self.is_ordinary_key(namespace, key) => {
                 self.namespace_define(namespace, key, &descriptor)
             }
             ObjectKind::TypedArray(array) if let Some(index) = numeric_index(key) => {
@@ -802,7 +807,7 @@ impl Vm {
                 return self.proxy_has(proxy, key);
             }
             if let ObjectKind::Namespace(namespace) = &current.kind
-                && namespace.has(key)
+                && self.namespace_has(namespace, key)?
             {
                 return Ok(true);
             }
@@ -826,7 +831,7 @@ impl Vm {
     ) -> Result<bool, Throw> {
         match &object.kind {
             ObjectKind::Proxy(proxy) => self.proxy_delete(proxy, key),
-            ObjectKind::Namespace(namespace) if namespace.has(key) => Ok(false),
+            ObjectKind::Namespace(namespace) if self.namespace_has(namespace, key)? => Ok(false),
             _ => Ok(self.delete(object, key)),
         }
     }
@@ -838,6 +843,7 @@ impl Vm {
         match &object.kind {
             ObjectKind::Proxy(proxy) => self.proxy_keys(proxy),
             ObjectKind::Namespace(namespace) => {
+                self.run_deferred(namespace)?;
                 let keys = RootedVec::new(self);
                 keys.extend(namespace.names());
                 keys.extend(&self.own_keys(object).values());
@@ -941,7 +947,7 @@ impl Vm {
                 return self.proxy_get(proxy, key, receiver).map(Some);
             }
             if let ObjectKind::Namespace(namespace) = &current.kind
-                && namespace.has(key)
+                && self.namespace_has(namespace, key)?
             {
                 return self.namespace_get(namespace, key);
             }

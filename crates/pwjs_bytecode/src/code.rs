@@ -1,7 +1,7 @@
 use std::fmt::{self, Display, Formatter, Write};
 use std::ops::Range;
 
-use pwjs_syntax::ast::{Flow, FunctionKind, Rules};
+use pwjs_syntax::ast::{Flow, FunctionKind, ImportPhase, Rules};
 use pwjs_syntax::scope::OuterScope;
 
 use crate::op::{Op, Operand};
@@ -75,13 +75,14 @@ pub struct ModuleInfo {
 pub struct ModuleRequest {
     pub specifier: String,
     pub attributes: Vec<(String, String)>,
+    pub phase: ImportPhase,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Import {
     /// An index into the requests.
     pub request: u32,
-    /// `None` for all exports as an object.
+    /// `None` for all exports as an object, or the source, depending on the phase.
     pub name: Option<String>,
     /// The environment slot of the variable.
     pub slot: u32,

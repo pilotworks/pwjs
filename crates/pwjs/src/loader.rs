@@ -50,6 +50,10 @@ impl ModuleLoader for FileLoader {
         std::fs::read_to_string(name).map_err(|err| err.to_string())
     }
 
+    fn load_bytes(&mut self, name: &str) -> Result<Vec<u8>, String> {
+        std::fs::read(name).map_err(|err| err.to_string())
+    }
+
     fn url(&self, name: &str) -> String {
         let mut url = "file://".to_owned();
         for byte in name.bytes() {

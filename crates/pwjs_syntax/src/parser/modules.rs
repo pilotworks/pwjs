@@ -61,7 +61,18 @@ impl<'a> Parser<'a> {
     fn parse_import(&mut self) -> Result<&'a ImportDecl<'a>> {
         self.advance()?;
         let mut bindings = Vec::new();
-        if !self.at(T::String) {
+        let phase = self.import_phase()?;
+        if phase == ImportPhase::Source {
+            self.advance()?;
+            bindings.push(ImportBinding {
+                imported: None,
+                local: self.parse_binding()?,
+            });
+            self.expect_word("from")?;
+        } else if !self.at(T::String) {
+            if phase == ImportPhase::Defer {
+                self.advance()?;
+            }
             let mut is_done = false;
             if !matches!(self.current.kind, T::Star | T::LBrace) {
                 bindings.push(ImportBinding {
@@ -104,12 +115,35 @@ impl<'a> Parser<'a> {
             }
             self.expect_word("from")?;
         }
-        let from = self.parse_module_request()?;
+        let from = ModuleRequest {
+            phase,
+            ..self.parse_module_request()?
+        };
         self.expect_semicolon()?;
         Ok(self.arena.alloc(ImportDecl {
             from,
             bindings: self.arena.alloc_slice(&bindings),
         }))
+    }
+
+    /// Whether there is a word for a phase after `import`, which can also be the name of a
+    /// variable.
+    fn import_phase(&self) -> Result<ImportPhase> {
+        let mut lexer = self.lexer.clone();
+        if self.at_word("defer") && lexer.next_token()?.kind == T::Star {
+            return Ok(ImportPhase::Defer);
+        }
+        if self.at_word("source") {
+            let mut lexer = self.lexer.clone();
+            let next = lexer.next_token()?;
+            // `import source from "a"` imports the default export.
+            if next.kind == T::Identifier
+                && (!is_word(&next, "from") || is_word(&lexer.next_token()?, "from"))
+            {
+                return Ok(ImportPhase::Source);
+            }
+        }
+        Ok(ImportPhase::Evaluation)
     }
 
     fn expect_word(&mut self, word: &'static str) -> Result<()> {
@@ -174,6 +208,7 @@ impl<'a> Parser<'a> {
         Ok(ModuleRequest {
             specifier: name,
             attributes: self.arena.alloc_slice(&attributes),
+            phase: ImportPhase::Evaluation,
             span,
         })
     }
@@ -284,18 +319,29 @@ impl<'a> Parser<'a> {
         Ok(ExportDecl::DefaultValue { name, value })
     }
 
-    /// Parses `import(...)` or `import.meta`.
+    /// Parses `import(...)`, `import.defer(...)`, `import.source(...)` or `import.meta`.
     pub(super) fn parse_import_expression(&mut self) -> Result<ExprKind<'a>> {
         let start = self.advance()?.span;
+        let mut phase = ImportPhase::Evaluation;
         if self.eat(T::Dot)? {
-            if !self.at_word("meta") {
-                return Err(self.unexpected(Some("`meta`")));
+            if self.at_word("meta") {
+                self.advance()?;
+                if !self.is_module {
+                    return Err(error_at(start, ParseErrorKind::ModuleSyntaxInScript));
+                }
+                return Ok(ExprKind::ImportMeta);
             }
+            phase = if self.at_word("defer") {
+                ImportPhase::Defer
+            } else if self.at_word("source") {
+                ImportPhase::Source
+            } else {
+                return Err(self.unexpected(Some("`meta`, `defer` or `source`")));
+            };
             self.advance()?;
-            if !self.is_module {
-                return Err(error_at(start, ParseErrorKind::ModuleSyntaxInScript));
+            if !self.at(T::LParen) {
+                return Err(self.unexpected(Some("`(`")));
             }
-            return Ok(ExprKind::ImportMeta);
         }
         if !self.at(T::LParen) {
             return Err(error_at(start, ParseErrorKind::ModuleSyntaxInScript));
@@ -312,6 +358,6 @@ impl<'a> Parser<'a> {
             return Err(self.unexpected(Some("one or two arguments")));
         }
         self.advance()?;
-        Ok(ExprKind::ImportCall(self.arena.alloc_slice(&args)))
+        Ok(ExprKind::ImportCall(self.arena.alloc_slice(&args), phase))
     }
 }

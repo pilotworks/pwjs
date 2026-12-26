@@ -257,6 +257,7 @@ impl ModuleInfo {
         let request = code::ModuleRequest {
             specifier: from.specifier.to_owned(),
             attributes: from.attributes.iter().map(owned).collect(),
+            phase: from.phase,
         };
         let index = self.requests.iter().position(|other| *other == request);
         index.unwrap_or_else(|| {
@@ -3022,7 +3023,7 @@ impl<'a, 't> Compiler<'a, 't> {
             } => self.delegate(value, expr.span.start, dst)?,
             ExprKind::Yield { value, .. } => self.yield_(value, expr.span.start, dst)?,
             ExprKind::ImportMeta => self.builder.emit(Op::LoadImportMeta, &[dst]),
-            ExprKind::ImportCall(args) => {
+            ExprKind::ImportCall(args, phase) => {
                 let args_start = self.args(args)?;
                 let options = if args.len() == 2 {
                     args_start + 1
@@ -3031,7 +3032,7 @@ impl<'a, 't> Compiler<'a, 't> {
                     self.builder.emit(Op::LoadUndefined, &[options]);
                     options
                 };
-                let operands = [dst, args_start, options];
+                let operands = [dst, args_start, options, phase as u32];
                 self.builder
                     .emit_at(expr.span.start, Op::ImportCall, &operands);
             }
@@ -4107,7 +4108,7 @@ impl<'a, 't> Compiler<'a, 't> {
                 | ExprKind::TemplateObject(_)
                 | ExprKind::Function(_) => return false,
                 ExprKind::Template(template) => return any(template.substitutions),
-                ExprKind::SuperCall(args) | ExprKind::ImportCall(args) => return any(args),
+                ExprKind::SuperCall(args) | ExprKind::ImportCall(args, _) => return any(args),
                 ExprKind::Update { target: t, .. } => return target(t),
                 ExprKind::Sequence(exprs) => return any(exprs),
                 ExprKind::Object(properties) => {

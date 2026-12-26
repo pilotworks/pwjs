@@ -294,6 +294,8 @@ unsafe impl Trace for Object {
             | ObjectKind::Date(_)
             | ObjectKind::Temporal(_)
             | ObjectKind::RawJson
+            | ObjectKind::ModuleSource(_)
+            | ObjectKind::ShadowRealm(_)
             | ObjectKind::ArrayBuffer(_)
             | ObjectKind::Global
             // These come from the engine or the host API, which gives them no

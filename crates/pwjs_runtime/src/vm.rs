@@ -145,6 +145,7 @@ pub(crate) enum Proto {
     RegExpStringIterator,
     Set,
     SetIterator,
+    ShadowRealm,
     SharedArrayBuffer,
     SuppressedError,
     TemporalDuration,

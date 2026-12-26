@@ -1328,7 +1328,7 @@ impl<'a> Analyzer<'a> {
                 | ExprKind::String(_)
                 | ExprKind::ImportMeta
                 | ExprKind::TemplateObject(_) => return Ok(()),
-                ExprKind::ImportCall(args) => return self.visit_exprs(args),
+                ExprKind::ImportCall(args, _) => return self.visit_exprs(args),
                 ExprKind::Template(template) => return self.visit_exprs(template.substitutions),
                 ExprKind::Ident(name) => {
                     let span = expr.span;

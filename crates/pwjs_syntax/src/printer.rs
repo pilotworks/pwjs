@@ -58,7 +58,12 @@ impl Display for ModuleRequest<'_> {
 
 impl Display for ImportDecl<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "(import {}", self.from)?;
+        f.write_str(match self.from.phase {
+            ImportPhase::Evaluation => "(import ",
+            ImportPhase::Defer => "(import-defer ",
+            ImportPhase::Source => "(import-source ",
+        })?;
+        self.from.fmt(f)?;
         for binding in self.bindings {
             write!(
                 f,
@@ -439,8 +444,12 @@ fn fmt_unchained(expr: &Expr<'_>, f: &mut Formatter<'_>) -> fmt::Result {
         }
         ExprKind::NewTarget => f.write_str("new.target"),
         ExprKind::ImportMeta => f.write_str("import.meta"),
-        ExprKind::ImportCall(args) => {
-            f.write_str("(import")?;
+        ExprKind::ImportCall(args, phase) => {
+            f.write_str(match phase {
+                ImportPhase::Evaluation => "(import",
+                ImportPhase::Defer => "(import.defer",
+                ImportPhase::Source => "(import.source",
+            })?;
             spaced(f, args)?;
             f.write_char(')')
         }

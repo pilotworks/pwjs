@@ -50,11 +50,25 @@ pub struct Module<'a> {
 /// The variable for `export default` with a value that has no name.
 pub const DEFAULT_EXPORT: &str = "*default*";
 
+/// How far an import goes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ImportPhase {
+    #[default]
+    Evaluation,
+    /// The module only runs once something reads from its namespace.
+    /// <https://tc39.es/proposal-defer-import-eval/>
+    Defer,
+    /// The source of the module as an object.
+    /// <https://tc39.es/proposal-source-phase-imports/>
+    Source,
+}
+
 /// The module after `from`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ModuleRequest<'a> {
     pub specifier: &'a str,
     pub attributes: &'a [(&'a str, &'a str)],
+    pub phase: ImportPhase,
     pub span: Span,
 }
 
@@ -66,7 +80,7 @@ pub struct ImportDecl<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ImportBinding<'a> {
-    /// `None` for `* as local`.
+    /// `None` for `* as local`, and for the source of the module.
     pub imported: Option<&'a str>,
     pub local: Ident<'a>,
 }
@@ -624,7 +638,7 @@ pub enum ExprKind<'a> {
     /// The text without the `n` and separators.
     BigInt(&'a str),
     /// `import()` with one or two arguments.
-    ImportCall(&'a [Expr<'a>]),
+    ImportCall(&'a [Expr<'a>], ImportPhase),
     /// `import.meta`
     ImportMeta,
     /// Both are valid.
