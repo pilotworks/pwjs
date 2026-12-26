@@ -64,7 +64,7 @@ PWJS_GC_STRESS=1 cargo test -p pwjs
 PWJS_GC_STRESS=1 cargo test -p pwjs --release
 ```
 
-The debug build takes long, so CI runs these as three jobs side by side: release, debug, and the module `regexp_combinations` of `library.rs` in debug. Keep each test to a few minutes there, because one test uses only one core.
+The debug build takes long, so CI runs these as three jobs side by side on Linux: release, debug, and the module `regexp_combinations` of `library.rs` in debug. On macOS one job runs everything, as there are few machines. Keep each test to a few minutes there, because one test uses only one core.
 
 ## ASan
 
