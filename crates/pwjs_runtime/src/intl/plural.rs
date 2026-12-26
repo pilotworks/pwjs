@@ -5,7 +5,7 @@ use icu::locale::Locale;
 use icu::plurals::{PluralCategory, PluralRuleType, PluralRules as Rules, PluralRulesOptions};
 use icu::plurals::{PluralOperands, PluralRulesWithRanges};
 
-use super::locale::{canonical_locales, resolve_locale, string_array};
+use super::locale::{Tag, canonical_locales, is_available, is_manx, resolve_locale, string_array};
 use super::number::{Digits, Number, to_number};
 use super::{Class, Members, Properties, choice, coerce_options, read_locale_matcher, this_object};
 use crate::builtins::{Result, arg};
@@ -20,6 +20,7 @@ pub(super) struct PluralRules {
     notation: &'static str,
     compact_display: &'static str,
     digits: Digits,
+    is_manx: bool,
 }
 
 impl PluralRules {
@@ -33,8 +34,15 @@ impl PluralRules {
         let compact_display = choice(vm, options, "compactDisplay", &["short", "long"])?;
         let digits = Digits::read(vm, options, (0, 3), notation == "compact")?;
         let resolved = resolve_locale(&requested, &mut []);
+        let is_supported = |tag: &&Tag| is_manx(tag) || is_available(tag);
+        let is_manx = requested.iter().find(is_supported).is_some_and(is_manx);
         Ok(Self {
-            locale: resolved.name,
+            is_manx,
+            locale: if is_manx {
+                "gv".to_owned()
+            } else {
+                resolved.name
+            },
             data: resolved.data,
             kind: kind.unwrap_or("cardinal"),
             notation,
@@ -84,9 +92,37 @@ impl PluralRules {
     }
 
     fn select(&self, number: &Number) -> &'static str {
+        if self.is_manx {
+            return self.select_manx(number);
+        }
         let operands = self.operands(number);
         let category = operands.map(|operands| self.rules().category_for(operands));
         name(category.unwrap_or(PluralCategory::Other))
+    }
+}
+
+/// The rules of CLDR for Manx, which only has cardinal ones.
+/// <https://www.unicode.org/cldr/charts/latest/supplemental/language_plural_rules.html>
+const MANX: [&str; 5] = ["one", "two", "few", "many", "other"];
+
+impl PluralRules {
+    fn select_manx(&self, number: &Number) -> &'static str {
+        let Number::Finite(decimal) = number else {
+            return "other";
+        };
+        if self.kind == "ordinal" {
+            return "other";
+        }
+        let rounded = self.digits.round(decimal).absolute;
+        if *rounded.magnitude_range().start() < 0 {
+            return "many";
+        }
+        match (rounded.digit_at(1), rounded.digit_at(0)) {
+            (_, 1) => "one",
+            (_, 2) => "two",
+            (0 | 2 | 4 | 6 | 8, 0) => "few",
+            _ => "other",
+        }
     }
 }
 
@@ -117,7 +153,11 @@ pub(super) const MEMBERS: Members = Members {
             rules.digits.add_counts(vm, &result);
             let mut categories: Vec<_> = rules.rules().categories().collect();
             categories.sort_unstable_by_key(|category| *category as u8);
-            let names = string_array(vm, categories.into_iter().map(name));
+            let names = match (rules.is_manx, rules.kind) {
+                (true, "cardinal") => string_array(vm, MANX),
+                (true, _) => string_array(vm, ["other"]),
+                _ => string_array(vm, categories.into_iter().map(name)),
+            };
             result.push(vm, "pluralCategories", names);
             rules.digits.add_rounding(vm, &result);
             Ok(result.finish())
@@ -139,6 +179,10 @@ pub(super) const MEMBERS: Members = Members {
                 return range_error(vm, "a range cannot start or end with NaN");
             }
             let rules = PluralRules::of(&object);
+            if rules.is_manx {
+                // Without data for ranges, the end decides.
+                return Ok(vm.new_string_from(rules.select(&end)));
+            }
             let operands = rules.operands(&start).zip(rules.operands(&end));
             let category = operands.map(|(start, end)| {
                 let ranges = PluralRulesWithRanges::try_new((&rules.data).into(), rules.options());

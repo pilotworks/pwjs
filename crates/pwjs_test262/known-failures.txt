@@ -2,12 +2,3 @@
 # --update` adds new failures as `unclassified` and removes tests that pass by now.
 #
 # A test that fails in one mode only has `(strict)` or `(sloppy)` after its path.
-test/intl402/Collator/usage-de.js: ICU4X has no collation for searching, see D-09
-test/intl402/DisplayNames/prototype/of/type-language-valid.js: ICU4X has no languages with more than three letters, see D-09
-test/intl402/Intl/getCanonicalLocales/non-iana-canon.js: ICU4X has no languages with more than three letters, see D-09
-test/intl402/Locale/constructor-non-iana-canon.js: ICU4X has no languages with more than three letters, see D-09
-test/intl402/Locale/prototype/getCollations/language-subtag-with-more-than-three-letters.js: ICU4X has no languages with more than three letters, see D-09
-test/intl402/Locale/prototype/getNumberingSystems/language-subtag-with-more-than-three-letters.js: ICU4X has no languages with more than three letters, see D-09
-test/intl402/Locale/prototype/getTextInfo/language-subtag-with-more-than-three-letters.js: ICU4X has no languages with more than three letters, see D-09
-test/intl402/Locale/prototype/maximize/language-subtag-with-more-than-three-letters.js: ICU4X has no languages with more than three letters, see D-09
-test/intl402/PluralRules/prototype/resolvedOptions/plural-categories-order.js: ICU4X has no data for Manx, see D-09

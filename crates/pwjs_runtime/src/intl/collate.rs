@@ -64,7 +64,10 @@ impl Collator {
         ];
         let mut resolved = resolve_locale(&requested, &mut keywords);
         if usage == "search" {
-            super::locale::set_keyword(&mut resolved.data, "co", "search");
+            // In CLDR, the rules for searching in German start with those of phone books.
+            let is_german = resolved.data.id.language.as_str() == "de";
+            let rules = if is_german { "phonebk" } else { "search" };
+            super::locale::set_keyword(&mut resolved.data, "co", rules);
         }
         let [collation, numeric, case_first] = keywords.map(|keyword| keyword.value);
         let sensitivities = ["base", "accent", "case", "variant"];

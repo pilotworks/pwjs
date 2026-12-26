@@ -5,10 +5,10 @@ use icu::experimental::dimension::currency::CurrencyType;
 use icu::experimental::dimension::currency::formatter::CurrencyFormatter;
 use icu::experimental::displaynames::multi::*;
 use icu::experimental::displaynames::{DisplayNamesOptions, LanguageDisplay, Style};
+use icu::locale::Locale;
 use icu::locale::subtags::{Region, Script};
-use icu::locale::{LanguageIdentifier, Locale};
 
-use super::locale::{canonical_locales, canonical_value, resolve_locale};
+use super::locale::{canonical_locales, canonical_value, parse_tag, resolve_locale};
 use super::number::CURRENCIES;
 use super::{Class, Members, Properties, choice, is_type, read_locale_matcher, this_object};
 use crate::builtins::{Result, arg};
@@ -102,10 +102,10 @@ impl DisplayNames {
                     && code.split('-').all(|part| part.len() > 1)
                     && !matches!(code.split('-').next()?.len(), 4 | 9..)
                     && !code.eq_ignore_ascii_case("root");
-                let id: LanguageIdentifier = code.parse().ok()?;
-                let mut locale = Locale::from(id);
-                icu::locale::LocaleCanonicalizer::new_extended().canonicalize(&mut locale);
-                is_plain.then(|| locale.to_string())
+                if !is_plain {
+                    return None;
+                }
+                parse_tag(code).map(|tag| tag.to_string())
             }
             "region" => code.parse().ok().map(|region: Region| region.to_string()),
             "script" => code.parse().ok().map(|script: Script| script.to_string()),

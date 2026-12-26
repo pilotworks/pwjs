@@ -110,7 +110,7 @@ classes! {
     DisplayNames DisplayNames, IntlDisplayNames;
     DurationFormat DurationFormat, IntlDurationFormat;
     ListFormat ListFormat, IntlListFormat;
-    Locale Locale, IntlLocale;
+    Locale Tag, IntlLocale;
     NumberFormat NumberFormat, IntlNumberFormat;
     PluralRules PluralRules, IntlPluralRules;
     RelativeTimeFormat RelativeTimeFormat, IntlRelativeTimeFormat;
@@ -204,8 +204,8 @@ impl Vm {
         ];
         self.define_methods(intl, &methods);
 
-        self.intl_class::<Locale>(intl, 1, new_locale, WithoutNew::Throws);
-        self.define_members(self.proto(Locale::PROTO), &LOCALE);
+        self.intl_class::<Tag>(intl, 1, new_locale, WithoutNew::Throws);
+        self.define_members(self.proto(Tag::PROTO), &LOCALE);
         self.install_formatter(
             intl,
             NumberFormat::new,
@@ -254,7 +254,12 @@ impl Vm {
         without_new: WithoutNew,
     ) {
         let class = self.intl_class(intl, 0, new, without_new);
-        self.define_supported_locales(class);
+        if T::PROTO as usize == Proto::IntlPluralRules as usize {
+            let method = supported_locales_of::<true>;
+            self.define_methods(class, &[("supportedLocalesOf", 1, method)]);
+        } else {
+            self.define_supported_locales(class);
+        }
         self.define_members(self.proto(T::PROTO), members);
     }
 
@@ -264,7 +269,10 @@ impl Vm {
     }
 
     fn define_supported_locales(&mut self, class: Gc<Object>) {
-        self.define_methods(class, &[("supportedLocalesOf", 1, supported_locales_of)]);
+        self.define_methods(
+            class,
+            &[("supportedLocalesOf", 1, supported_locales_of::<false>)],
+        );
     }
 
     fn intl_class<T: Class>(

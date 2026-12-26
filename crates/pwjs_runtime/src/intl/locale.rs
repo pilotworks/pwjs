@@ -73,16 +73,66 @@ pub(super) fn currency_digits(currency: &str) -> u8 {
     }
 }
 
+/// A locale that a script asks for. ICU4X has no languages with more than three letters, but
+/// they are valid, although none is registered.
+#[derive(Clone, PartialEq)]
+pub(super) struct Tag {
+    /// Has the language `und` if there is a long one.
+    locale: Locale,
+    long_language: Option<String>,
+}
+
+impl std::ops::Deref for Tag {
+    type Target = Locale;
+
+    fn deref(&self) -> &Locale {
+        &self.locale
+    }
+}
+
+impl std::fmt::Display for Tag {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.with_language(&self.locale.to_string()))
+    }
+}
+
+impl Tag {
+    /// Puts the long language into a text that starts with the locale.
+    fn with_language(&self, text: &str) -> String {
+        match (&self.long_language, text.strip_prefix("und")) {
+            (Some(language), Some(rest)) => format!("{language}{rest}"),
+            _ => text.to_owned(),
+        }
+    }
+
+    fn language(&self) -> String {
+        let short = self.locale.id.language.to_string();
+        self.long_language.clone().unwrap_or(short)
+    }
+}
+
+fn is_long_language(text: &str) -> bool {
+    matches!(text.len(), 5..=8) && text.bytes().all(|c| c.is_ascii_alphabetic())
+}
+
 /// Parses a language tag and brings it into its canonical form.
 /// <https://tc39.es/ecma402/#sec-isstructurallyvalidlanguagetag>
-fn parse_tag(tag: &str) -> Option<Locale> {
+pub(super) fn parse_tag(tag: &str) -> Option<Tag> {
     // ICU4X also accepts underscores, and an empty string for `und`.
     if tag.is_empty() || tag.contains('_') || !tag.is_ascii() {
         return None;
     }
-    let mut locale = Locale::try_from_str(tag).ok()?;
+    let (first, rest) = tag.split_at(tag.find('-').unwrap_or(tag.len()));
+    let long_language = is_long_language(first).then(|| first.to_ascii_lowercase());
+    let mut locale = match long_language {
+        Some(_) => Locale::try_from_str(&format!("und{rest}")).ok()?,
+        None => Locale::try_from_str(tag).ok()?,
+    };
     canonicalize(&mut locale);
-    Some(locale)
+    Some(Tag {
+        locale,
+        long_language,
+    })
 }
 
 fn canonicalize(locale: &mut Locale) {
@@ -122,13 +172,13 @@ fn canonicalize(locale: &mut Locale) {
 }
 
 /// <https://tc39.es/ecma402/#sec-canonicalizelocalelist>
-pub(super) fn canonical_locales(vm: &mut Vm, value: Value) -> Result<Vec<Locale>> {
+pub(super) fn canonical_locales(vm: &mut Vm, value: Value) -> Result<Vec<Tag>> {
     if value.is_undefined() {
         return Ok(Vec::new());
     }
     let locale_of = |value: Value| {
         let object = value.downcast::<Object>()?;
-        <Locale as Class>::get(&intl_object(&object)?.data).cloned()
+        <Tag as Class>::get(&intl_object(&object)?.data).cloned()
     };
     let parse = |vm: &mut Vm, value: Value| {
         let tag = vm.to_js_string(value)?.to_string_lossy();
@@ -179,13 +229,16 @@ pub(super) fn string_array(vm: &mut Vm, texts: impl IntoIterator<Item = impl AsR
     Value::from_cell(array)
 }
 
-pub(super) fn locale_array(vm: &mut Vm, locales: &[Locale]) -> Value {
-    string_array(vm, locales.iter().map(Locale::to_string))
+pub(super) fn locale_array(vm: &mut Vm, locales: &[Tag]) -> Value {
+    string_array(vm, locales.iter().map(Tag::to_string))
 }
 
 /// Returns the best available locale for one that a script asks for.
 /// <https://tc39.es/ecma402/#sec-lookupmatchinglocalebyprefix>
-fn best_available(locale: &Locale) -> Option<&'static str> {
+fn best_available(locale: &Tag) -> Option<&'static str> {
+    if locale.long_language.is_some() {
+        return None;
+    }
     let mut tag = locale.id.to_string();
     loop {
         if let Some(found) = AVAILABLE.get(tag.as_str()) {
@@ -199,12 +252,28 @@ fn best_available(locale: &Locale) -> Option<&'static str> {
     }
 }
 
+pub(super) fn is_available(locale: &Tag) -> bool {
+    best_available(locale).is_some()
+}
+
 /// <https://tc39.es/ecma402/#sec-supportedlocales>
-pub(super) fn supported_locales_of(vm: &mut Vm, _: Value, args: &[Value]) -> Result {
+/// Whether this is Manx, which ICU4X has no data for, unlike CLDR. Only the plural rules are
+/// here, see `plural.rs`.
+pub(super) fn is_manx(locale: &Tag) -> bool {
+    locale.id.language.as_str() == "gv"
+}
+
+pub(super) fn supported_locales_of<const HAS_MANX: bool>(
+    vm: &mut Vm,
+    _: Value,
+    args: &[Value],
+) -> Result {
     let mut locales = canonical_locales(vm, arg(args, 0))?;
     let options = coerce_options(vm, arg(args, 1))?;
     read_locale_matcher(vm, options)?;
-    locales.retain(|locale| best_available(locale).is_some());
+    let is_supported =
+        |locale: &Tag| best_available(locale).is_some() || (HAS_MANX && is_manx(locale));
+    locales.retain(is_supported);
     Ok(locale_array(vm, &locales))
 }
 
@@ -265,7 +334,7 @@ pub(super) struct Resolved {
 }
 
 /// <https://tc39.es/ecma402/#sec-resolvelocale>
-pub(super) fn resolve_locale(requested: &[Locale], keywords: &mut [Keyword<'_>]) -> Resolved {
+pub(super) fn resolve_locale(requested: &[Tag], keywords: &mut [Keyword<'_>]) -> Resolved {
     let found = requested
         .iter()
         .find_map(|locale| Some((best_available(locale)?, locale)));
@@ -365,7 +434,7 @@ fn time_zones() -> Vec<String> {
 // `Intl.Locale`
 
 /// <https://tc39.es/ecma402/#sec-Intl.Locale>
-pub(super) fn new_locale(vm: &mut Vm, args: &[Value]) -> Result<Locale> {
+pub(super) fn new_locale(vm: &mut Vm, args: &[Value]) -> Result<Tag> {
     let tag = arg(args, 0);
     let object = tag.downcast::<Object>();
     if object.is_none() && tag.downcast::<JsString>().is_none() {
@@ -373,21 +442,30 @@ pub(super) fn new_locale(vm: &mut Vm, args: &[Value]) -> Result<Locale> {
     }
     let inner = object.and_then(|object| {
         let data = &intl_object(&object)?.data;
-        <Locale as Class>::get(data).cloned()
+        <Tag as Class>::get(data).cloned()
     });
     let text = match &inner {
         Some(locale) => locale.to_string(),
         None => vm.to_js_string(tag)?.to_string_lossy(),
     };
     let options = coerce_options(vm, arg(args, 1))?;
-    let Some(mut locale) = parse_tag(&text) else {
+    let Some(tag) = parse_tag(&text) else {
         return range_error(vm, format!("`{text}` is not a language tag"));
     };
+    let Tag {
+        mut locale,
+        mut long_language,
+    } = tag;
     // <https://tc39.es/ecma402/#sec-updatelanguageid>
     let language = parse_option(vm, options, "language", |text| {
-        // `root` and four letters are only valid in ICU.
-        let is_valid = matches!(text.len(), 2..=3 | 5..=8);
-        text.parse().ok().filter(|_| is_valid)
+        if is_long_language(text) {
+            let unknown = icu::locale::subtags::Language::UNKNOWN;
+            return Some((unknown, Some(text.to_ascii_lowercase())));
+        }
+        // `root` is only valid in ICU.
+        let is_valid = matches!(text.len(), 2..=3);
+        let language = text.parse().ok().filter(|_| is_valid);
+        language.map(|language| (language, None))
     })?;
     let script = parse_option(vm, options, "script", |text| text.parse().ok())?;
     let region = parse_option(vm, options, "region", |text| text.parse().ok())?;
@@ -402,8 +480,9 @@ pub(super) fn new_locale(vm: &mut Vm, args: &[Value]) -> Result<Locale> {
         variants.dedup();
         (variants.len() == count).then_some(variants)
     })?;
-    if let Some(language) = language {
+    if let Some((language, long)) = language {
         locale.id.language = language;
+        long_language = long;
     }
     locale.id.script = script.or(locale.id.script);
     locale.id.region = region.or(locale.id.region);
@@ -454,7 +533,10 @@ pub(super) fn new_locale(vm: &mut Vm, args: &[Value]) -> Result<Locale> {
         }
     }
     canonicalize(&mut locale);
-    Ok(locale)
+    Ok(Tag {
+        locale,
+        long_language,
+    })
 }
 
 macro_rules! getters {
@@ -462,27 +544,30 @@ macro_rules! getters {
         &[$((
             $name,
             |vm: &mut Vm, this: Value, _: &[Value]| {
-                let object = this_object::<Locale>(vm, this)?;
-                let $locale = Locale::of(&object);
+                let object = this_object::<Tag>(vm, this)?;
+                let $locale = Tag::of(&object);
                 let text: Option<String> = $get;
                 Ok(vm.string_or_undefined(text.as_deref()))
             },
         ),)*
         ("numeric", |vm: &mut Vm, this: Value, _: &[Value]| {
-            let object = this_object::<Locale>(vm, this)?;
-            let value = keyword(Locale::of(&object), "kn");
+            let object = this_object::<Tag>(vm, this)?;
+            let value = keyword(Tag::of(&object), "kn");
             Ok(Value::from_bool(value.is_some_and(|value| value.is_empty())))
         })]
     };
 }
 
 fn likely(vm: &mut Vm, this: Value, change: fn(&LocaleExpander, &mut Locale)) -> Result {
-    let object = this_object::<Locale>(vm, this)?;
-    let mut locale = Locale::of(&object).clone();
-    let expander = LocaleExpander::new_extended();
-    change(&expander, &mut locale);
-    canonicalize(&mut locale);
-    let prototype = vm.proto(Locale::PROTO);
+    let object = this_object::<Tag>(vm, this)?;
+    let mut locale = Tag::of(&object).clone();
+    // Nothing is known about long languages.
+    if locale.long_language.is_none() {
+        let expander = LocaleExpander::new_extended();
+        change(&expander, &mut locale.locale);
+        canonicalize(&mut locale.locale);
+    }
+    let prototype = vm.proto(Tag::PROTO);
     Ok(super::new_intl_object(vm, prototype, locale))
 }
 
@@ -499,8 +584,8 @@ fn maximize(expander: &LocaleExpander, locale: &mut Locale) {
 
 /// Implements the methods that list what is common in a region.
 fn list(vm: &mut Vm, this: Value, name: &str, find: fn(&Locale) -> Vec<String>) -> Result {
-    let object = this_object::<Locale>(vm, this)?;
-    let locale = Locale::of(&object);
+    let object = this_object::<Tag>(vm, this)?;
+    let locale = Tag::of(&object);
     let values = match keyword(locale, name) {
         Some(value) => vec![value],
         _ => find(locale),
@@ -537,13 +622,13 @@ fn owned(values: &[&str]) -> Vec<String> {
 
 pub(super) const LOCALE: Members = Members {
     getters: getters! {
-        "baseName": |locale| Some(locale.id.to_string()),
+        "baseName": |locale| Some(locale.with_language(&locale.id.to_string())),
         "calendar": |locale| keyword(locale, "ca"),
         "caseFirst": |locale| keyword(locale, "kf"),
         "collation": |locale| keyword(locale, "co"),
         "firstDayOfWeek": |locale| keyword(locale, "fw"),
         "hourCycle": |locale| keyword(locale, "hc"),
-        "language": |locale| Some(locale.id.language.to_string()),
+        "language": |locale| Some(locale.language()),
         "numberingSystem": |locale| keyword(locale, "nu"),
         "region": |locale| locale.id.region.map(|region| region.to_string()),
         "script": |locale| locale.id.script.map(|script| script.to_string()),
@@ -623,14 +708,16 @@ pub(super) const LOCALE: Members = Members {
             })
         }),
         ("getTextInfo", 0, |vm, this, _| {
-            let object = this_object::<Locale>(vm, this)?;
+            let object = this_object::<Tag>(vm, this)?;
             let directions = LocaleDirectionality::new_extended();
-            let id = &Locale::of(&object).id;
+            let tag = Tag::of(&object);
+            let id = &tag.id;
             let has_none = |script: &str| matches!(script, "Zyyy" | "Zinh" | "Zzzz" | "Brai");
             let has_none = id.script.is_some_and(|script| has_none(script.as_str()));
             let direction = match &id.script {
+                None if tag.long_language.is_some() => None,
                 None => {
-                    let mut locale = Locale::of(&object).clone();
+                    let mut locale = tag.locale.clone();
                     maximize(&LocaleExpander::new_extended(), &mut locale);
                     directions.get(&locale.id)
                 }
@@ -644,8 +731,8 @@ pub(super) const LOCALE: Members = Members {
             Ok(vm.object_of(&[("direction", direction)]))
         }),
         ("getTimeZones", 0, |vm, this, _| {
-            let object = this_object::<Locale>(vm, this)?;
-            let Some(region) = Locale::of(&object).id.region else {
+            let object = this_object::<Tag>(vm, this)?;
+            let Some(region) = Tag::of(&object).id.region else {
                 return Ok(Value::UNDEFINED);
             };
             let mut zones: Vec<_> = ZONES_OF_REGIONS
@@ -657,8 +744,8 @@ pub(super) const LOCALE: Members = Members {
             Ok(string_array(vm, zones))
         }),
         ("getWeekInfo", 0, |vm, this, _| {
-            let object = this_object::<Locale>(vm, this)?;
-            let (first, weekend) = week_info(Locale::of(&object));
+            let object = this_object::<Tag>(vm, this)?;
+            let (first, weekend) = week_info(Tag::of(&object));
             let days: Vec<_> = weekend.iter().map(|day| Value::from_i32(*day)).collect();
             let array = vm.new_array(0);
             for (i, day) in days.into_iter().enumerate() {
@@ -687,8 +774,8 @@ pub(super) const LOCALE: Members = Members {
             })
         }),
         ("toString", 0, |vm, this, _| {
-            let object: Gc<Object> = this_object::<Locale>(vm, this)?;
-            let text = Locale::of(&object).to_string();
+            let object: Gc<Object> = this_object::<Tag>(vm, this)?;
+            let text = Tag::of(&object).to_string();
             Ok(vm.new_string_from(&text))
         }),
     ],
@@ -717,7 +804,8 @@ fn week_info(locale: &Locale) -> (i32, Vec<i32>) {
 fn special_language(vm: &mut Vm, locales: Value, special: &[&str]) -> Result<Option<Locale>> {
     let requested = canonical_locales(vm, locales)?;
     let first = requested.into_iter().next();
-    Ok(first.filter(|locale| special.contains(&locale.id.language.as_str())))
+    let first = first.filter(|locale| special.contains(&locale.id.language.as_str()));
+    Ok(first.map(|tag| tag.locale))
 }
 
 /// Returns `None` if the usual rules apply.
