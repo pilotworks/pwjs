@@ -52,6 +52,8 @@ The run fails in two cases, and so does CI:
 
 When a feature is added, remove it from `skip.txt` and from `MISSING_GLOBALS` in `worker.rs`. When updating to a newer test262, change `revision.txt` in the same commit as the lists, and nothing else.
 
+A few tests list what upper and lower case are for every character of one version of Unicode, which is 17 now. pwjs takes that from the standard library of Rust, so a newer compiler can make `string-upper-lower-mapping.js` fail. CI runs test262 with Rust 1.98.0 for that reason.
+
 ## GC stress
 
 Run the GC before every allocation, or before every Nth when the suite is large. Run both debug and release, because the compiler keeps pointers on the stack differently in each:

@@ -70,12 +70,16 @@ jobs:
 
   test262:
     runs-on: ubuntu-latest
+    env:
+      # Upper and lower case come from the standard library of Rust. This version has Unicode 17,
+      # like the tests. Change it together with `revision.txt`.
+      RUST: "1.98.0"
     steps:
       - uses: actions/checkout@v4
       - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install $RUST --profile minimal
+          rustup default $RUST
       - name: Get test262
         run: |
           git init -q test262
