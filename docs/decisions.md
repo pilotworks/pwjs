@@ -21,6 +21,7 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 | D-15 | No lazy parsing | Accepted |
 | D-16 | `Temporal`: `temporal` | Accepted |
 | D-17 | Shared memory behind a lock | Accepted |
+| D-18 | Tail calls drop frames late | Accepted |
 
 ## D-01: Write it in Rust
 
@@ -128,3 +129,9 @@ The copy is outside of the workspace, so its code does not follow the rules for 
 **Why:** scripts in several threads can access the same bytes at the same time, also with elements of different sizes. In Rust that needs atomic accesses of one size, or it is undefined behavior. A `Mutex` for each buffer needs no `unsafe`, and gives scripts more than the memory model of the spec promises.
 **Cost:** each access to a `SharedArrayBuffer` takes a lock, and threads that use one buffer wait for each other. Other buffers are not affected.
 **Revisit when:** a program does much work on shared memory, or typed arrays get their own machine code.
+
+## D-18: Tail calls drop frames late
+
+**Why:** the specification demands that a tail call in strict code needs no stack. V8 leaves that out, partly because stack traces lose functions, and JSC reuses the frame at each such call. Here a tail call is like any other, and once JS functions fill three quarters of the stack, the interpreter removes the frames that only pass on a result. The instruction after the call tells which ones those are. So neither tier needs instructions for it, calls stay as fast as they were, and stack traces are complete unless the stack got that deep. The GC ignores the registers of such frames, so they keep nothing alive in the meantime.
+**Cost:** a loop of tail calls touches up to 3 MB of stack. Calls through native functions, such as `f.call()`, bound functions and proxies, and calls into another realm still use the native stack. An endless recursion of tail calls in strict code runs forever instead of throwing.
+**Revisit when:** programs need tail calls through `call` or `apply`.

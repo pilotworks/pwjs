@@ -239,6 +239,12 @@ A loop stays in tier 2 if it calls functions that are too big or that contain re
 - `Intl.DateTimeFormat` takes the CLDR pattern for the closest set of fields from ICU4X, changes the widths to what the options say, and formats with that.
 - `Intl` is a feature of the crate, which `no_intl.rs` replaces when it is off.
 
+## Tail calls
+
+- Nothing marks a tail call. `Frame::only_passes_result` looks at the instruction after a call: if that returns the result, no handler covers the call, and the code is strict, then the frame is not needed anymore.
+- `Stack::limit` is where calls between JS functions stop to look for such frames. The interpreter then moves the other frames together with `Stack::drop_finished`, up to the last frame that native code created, as Rust code may refer to those below. Machine code leaves to the interpreter for that.
+- Frames can therefore move at any call, but only those that the innermost interpreter loop runs. Nothing outside of the stack may hold on to them.
+
 ## Decorators
 
 - A class with decorators or an `accessor` puts what the compiler knows about its elements into an array, in a variable that scripts cannot name. `applyDecorators` in `self_hosted.js` goes through it, defines the methods, and returns the class. The functions that create fields read the initializers from the same array.

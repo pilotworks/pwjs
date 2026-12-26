@@ -101,7 +101,7 @@ impl Vm {
             rejections,
             pending: exception,
             random_state: _,
-            top_frame: _,
+            top_frame,
         } = self;
         let trace_roots = |tracer: &mut Tracer<'_>| {
             pending.trace(tracer);
@@ -114,7 +114,7 @@ impl Vm {
             if let Some(base) = stack_base {
                 tracer.mark_native_stack(*base);
             }
-            stack.trace(*stack_top, tracer);
+            stack.trace(*top_frame, *stack_top, tracer);
             root_lists.trace(tracer);
             type_names.all().trace(tracer);
             names.all().trace(tracer);

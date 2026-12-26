@@ -18,7 +18,9 @@
 
 use std::ptr::NonNull;
 
+use pwjs_bytecode::{Handler, Instruction, Op};
 use pwjs_gc::{Gc, Tracer};
+use pwjs_syntax::ast::Flow;
 
 use crate::code::Code;
 use crate::object::Object;
@@ -27,6 +29,13 @@ use crate::value::Value;
 /// Room for about 45,000 calls of a small function.
 const STACK_WORDS: usize = 1 << 19;
 const HEADER_WORDS: usize = 8;
+
+/// Calls between JS functions beyond this look for frames to drop first, see
+/// [`Stack::drop_finished`]. The rest is there so that native functions can still call others
+/// at any time.
+const FIRST_LIMIT: usize = STACK_WORDS / 4 * 3;
+/// How much the stack can grow before it is worth another look.
+const LIMIT_STEP: usize = STACK_WORDS / 16;
 
 const ARGUMENT_COUNT: usize = 1;
 const NEW_TARGET: usize = 2;
@@ -44,8 +53,8 @@ const FROM_NATIVE: u64 = 1 << 32;
 pub(crate) struct Stack {
     /// Keeps the element type, so that it cannot differ from what was allocated.
     words: NonNull<[u64]>,
-    /// Right after the last word.
-    pub end: NonNull<u64>,
+    /// Up to where JS functions can call each other without further checks.
+    pub limit: NonNull<u64>,
 }
 
 /// Points to register 0 of a frame.
@@ -76,14 +85,15 @@ impl Stack {
         // Zeroed memory is only backed by real pages once touched.
         let words = vec![0_u64; STACK_WORDS].into_boxed_slice();
         let words = NonNull::from(Box::leak(words));
-        // SAFETY: that is the length.
-        let end = unsafe { words.cast::<u64>().add(words.len()) };
-        Self { words, end }
+        // SAFETY: that is in bounds.
+        let limit = unsafe { words.cast::<u64>().add(FIRST_LIMIT) };
+        Self { words, limit }
     }
 
     /// Whether there are `words` words from register 0 of `frame` on.
     pub fn has_room(&self, frame: Frame, words: usize) -> bool {
-        (self.end.addr().get() - frame.0.addr().get()) / size_of::<u64>() >= words
+        let end = self.bottom().addr().get() + self.words.len() * size_of::<u64>();
+        (end - frame.0.addr().get()) / size_of::<u64>() >= words
     }
 
     /// Returns the position for the first frame.
@@ -92,8 +102,8 @@ impl Stack {
     }
 
     /// Creates a frame at `at`. `return_to` is `None` for a call by native code.
-    /// Returns `None` if the stack is
-    /// full.
+    /// Returns `None` if the stack is full, or if a JS function would go beyond
+    /// [`Self::limit`].
     ///
     /// # Safety
     ///
@@ -115,8 +125,16 @@ impl Stack {
             &[]
         };
         // SAFETY: both point into the stack, or right after it.
-        let used = unsafe { at.offset_from(self.bottom()) } as usize;
-        if used + HEADER_WORDS + registers + extra.len() > self.words.len() {
+        let (used, limit) = unsafe {
+            let used = at.offset_from(self.bottom()) as usize;
+            (used, self.limit.offset_from(self.bottom()) as usize)
+        };
+        let limit = if return_to.is_some() {
+            limit
+        } else {
+            self.words.len()
+        };
+        if used + HEADER_WORDS + registers + extra.len() > limit {
             return None;
         }
         // SAFETY: that is in bounds, as just checked.
@@ -190,20 +208,105 @@ impl Stack {
         Some(frame)
     }
 
-    /// Traces all frames below `top`.
+    /// Traces all frames below `top`, where `top_frame` ends. Leaves out the registers of
+    /// frames that only pass on a result, so that a loop of tail calls does not keep
+    /// everything alive that it ever used.
     ///
     /// Registers hold values, and the headers either values or numbers that do
     /// not look like the address of a cell. So there is no need to tell them
     /// apart.
-    pub fn trace(&self, top: NonNull<u64>, tracer: &mut Tracer<'_>) {
-        let mut word = self.bottom();
-        while word < top {
-            // SAFETY: `top` is in the stack or right after it.
+    pub fn trace(&self, top_frame: Option<Frame>, top: NonNull<u64>, tracer: &mut Tracer<'_>) {
+        let mut trace = |from: NonNull<u64>, to: NonNull<u64>| {
+            let mut word = from;
+            while word < to {
+                // SAFETY: both are in the stack or right after it.
+                unsafe {
+                    tracer.mark_word(word.read() as usize);
+                    word = word.add(1);
+                }
+            }
+        };
+        // Everything from here on is done.
+        let mut to = top;
+        let (mut frame, mut callee) = (top_frame, None);
+        while let Some(current) = frame {
+            // SAFETY: the frames are on the stack, each with its caller before it.
             unsafe {
-                tracer.mark_word(word.read() as usize);
-                word = word.add(1);
+                if callee.is_some_and(|callee| current.only_passes_result(callee)) {
+                    trace(current.end(), to);
+                    to = current.0;
+                }
+                (frame, callee) = (current.caller(), Some(current));
             }
         }
+        trace(self.bottom(), to);
+    }
+
+    /// Whether the frame for a call from a JS function would fit below [`Self::limit`].
+    pub fn has_room_for(&self, at: NonNull<u64>, code: &Code, args: usize) -> bool {
+        let words = HEADER_WORDS + code.registers as usize + args;
+        (self.limit.addr().get().saturating_sub(at.addr().get())) / size_of::<u64>() >= words
+    }
+
+    /// Removes the frames that only pass on the result of a tail call, and returns where
+    /// `top` is now. The function in `top` is about to call `code` with `args` arguments. The
+    /// limit then allows that, unless the stack is really full.
+    ///
+    /// Doing this only once in a while instead of at each tail call keeps calls as fast as
+    /// others, and stack traces complete in most cases.
+    /// <https://tc39.es/ecma262/#sec-preparefortailcall>
+    ///
+    /// # Safety
+    ///
+    /// `top` must be the top of the stack. Nothing except for the stack itself may refer to
+    /// it, or to the frames below it up to the one that native code created.
+    pub unsafe fn drop_finished(&mut self, top: Frame, code: &Code, args: usize) -> Frame {
+        // The frames of functions that called each other, without the first one, from the top
+        // on. That one belongs to native code, so it has to stay.
+        let mut frames = vec![top];
+        let mut frame = top;
+        // SAFETY: the frames are on the stack, and each but the first has a caller.
+        unsafe {
+            while frame.return_to().is_some() {
+                frame = frame.caller().expect("the frame has a caller");
+                frames.push(frame);
+            }
+        }
+        let mut kept = frames.pop().expect("there is at least `top`");
+        // The return address and destination of the frames that were left out.
+        let mut return_word = None;
+        while let Some(frame) = frames.pop() {
+            // SAFETY: the frames are on the stack. They only move down, to right after the last
+            // one that was kept, so those above are still intact.
+            unsafe {
+                let word = return_word.unwrap_or_else(|| frame.0.sub(RETURN).read());
+                if frames
+                    .last()
+                    .is_some_and(|callee| frame.only_passes_result(*callee))
+                {
+                    return_word = Some(word);
+                    continue;
+                }
+                return_word = None;
+                let start = frame.0.sub(HEADER_WORDS);
+                let length = frame.end().offset_from(start) as usize;
+                let to = kept.end();
+                to.copy_from(start, length);
+                let moved = Frame(to.add(HEADER_WORDS));
+                moved.set_header(RETURN, word);
+                let caller = kept.0.as_ptr().expose_provenance();
+                moved.set_header(CALLER, caller as u64);
+                kept = moved;
+            }
+        }
+        // SAFETY: the new top is on the stack, and the limit is in bounds.
+        unsafe {
+            let used = kept.end().offset_from(self.bottom()) as usize;
+            let needed = used + HEADER_WORDS + code.registers as usize + args;
+            let limit = (needed + LIMIT_STEP).clamp(FIRST_LIMIT, STACK_WORDS);
+            self.limit = self.bottom().add(limit);
+        }
+        kept
     }
 }
 
@@ -371,6 +474,49 @@ impl Frame {
                 self.get(code.registers + (index - code.params))
             }
         }
+    }
+
+    /// Whether the function does nothing else than to return what `callee` returns, which
+    /// makes that call a tail call. The specification only has those in strict code.
+    /// <https://tc39.es/ecma262/#sec-isintailposition>
+    ///
+    /// Handlers and iterators to close have instructions in between or a handler, so there is
+    /// no need for the compiler to mark the calls.
+    ///
+    /// # Safety
+    ///
+    /// Both frames must be on the stack, and this one the caller of the other.
+    pub unsafe fn only_passes_result(self, callee: Frame) -> bool {
+        // SAFETY: as the caller promises.
+        let (code, return_to, constructs, call) = unsafe {
+            (
+                self.code(),
+                callee.return_to(),
+                self.constructs(),
+                self.saved_pc(),
+            )
+        };
+        let Some(ReturnTo { mut pc, dst }) = return_to else {
+            return false;
+        };
+        if !code.strict || constructs || code.kind.is_none() || code.flow != Flow::Normal {
+            return false;
+        }
+        let covers = |handler: &Handler| (handler.start..handler.end).contains(&call);
+        // The branches of a conditional expression jump to a common end.
+        for _ in 0..8 {
+            let Some(next) = Instruction::decode(&code.words, pc) else {
+                return false;
+            };
+            match next.op {
+                Op::Jump => pc = next.words[0],
+                Op::Return => {
+                    return u32::from(next.narrow[0]) == dst && !code.handlers.iter().any(covers);
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Returns the address right after the frame.

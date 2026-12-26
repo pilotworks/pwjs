@@ -83,7 +83,7 @@ Standardization status and V8/JSC support change quickly for this group. Check t
 
 | Topic | V8 | JSC | pwjs plan |
 |---|---|---|---|
-| Proper tail calls in strict mode | no | yes | follow the spec, revisit if it hinders debugging |
+| Proper tail calls in strict mode | no | yes | yes, between JS functions of one realm. Frames go away only once the stack fills up, see D-18 |
 | `error.stack` format | V8 style | JSC style | V8 style, because many tools parse it. Has no entries for native functions |
 | `Error.captureStackTrace` | yes | yes | yes |
 | Assigning to a pattern with members as targets, from `null` | evaluates the targets first | not checked | throws first, as in the spec |

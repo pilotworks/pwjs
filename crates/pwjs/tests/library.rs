@@ -53,6 +53,7 @@ scripts! {
     regexp_shortcuts,
     source_text,
     strict_globals,
+    tail_calls,
     typed_arrays,
     using,
 }

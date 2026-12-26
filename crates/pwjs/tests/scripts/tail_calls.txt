@@ -1,0 +1,17 @@
+1800030000
+true false
+1065,2
+5000
+1,3,6
+RangeError
+RangeError
+RangeError
+RangeError
+RangeError
+the end
+caught
+last
+natives
+500000
+RangeError 1800030000 no overflow
+1

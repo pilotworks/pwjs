@@ -438,7 +438,7 @@ const ELEMENTS: usize = Gc::<Object>::VALUE_OFFSET + offset_of!(Object, elements
 pub(crate) static HELPERS: Helpers = Helpers {
     vm_stack_top: offset_of!(Vm, stack_top),
     vm_top_frame: offset_of!(Vm, top_frame),
-    vm_stack_end: offset_of!(Vm, stack) + offset_of!(Stack, end),
+    vm_stack_end: offset_of!(Vm, stack) + offset_of!(Stack, limit),
     vm_interrupt: offset_of!(Vm, interrupt_address),
     object_tag: Gc::<Object>::VALUE_OFFSET + offset_of!(Object, kind),
     function_tag: ObjectKind::FUNCTION,
@@ -921,7 +921,13 @@ unsafe extern "C" fn call(
             if address == 0 || (constructs && !function.code.is_constructor()) {
                 return CallResult::new(CallResult::EXIT);
             }
+            // The interpreter makes room, or throws the error.
             // SAFETY: the frame is on the stack.
+            let end = unsafe { frame.end() };
+            if !vm.stack.has_room_for(end, &function.code, args.len()) {
+                return CallResult::new(CallResult::EXIT);
+            }
+            // SAFETY: as above.
             unsafe { frame.save_pc(position) };
             let (this, new_target) = if constructs {
                 match vm.new_instance_cached(object, ic) {
@@ -945,7 +951,7 @@ unsafe extern "C" fn call(
             // SAFETY: `frame` is the top of the stack.
             let pushed = unsafe { vm.stack.push(frame.end(), call, Some(frame), return_to) };
             let Some(pushed) = pushed else {
-                // The interpreter throws the error.
+                // As above.
                 return CallResult::new(CallResult::EXIT);
             };
             // SAFETY: just pushed.

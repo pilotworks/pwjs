@@ -52,6 +52,33 @@ impl Vm {
         result
     }
 
+    /// Drops the frames that are done with everything but a tail call. Returns where the top
+    /// frame is now, and the arguments of `call`, which may be in it.
+    ///
+    /// # Safety
+    ///
+    /// As for `Stack::drop_finished`.
+    #[cold]
+    #[inline(never)]
+    unsafe fn make_room<'a>(&mut self, top: Frame, call: &Call<'a>) -> (Frame, &'a [Value]) {
+        let (args, count) = (call.args.as_ptr(), call.args.len());
+        // SAFETY: as the caller promises.
+        unsafe {
+            let (first, end) = (top.registers().cast::<Value>().cast_const(), top.end());
+            let is_in_frame = (first..end.as_ptr().cast::<Value>().cast_const()).contains(&args);
+            let index = is_in_frame.then(|| args.offset_from(first) as u32);
+            let top = self.stack.drop_finished(top, &call.code, count);
+            self.top_frame = Some(top);
+            self.stack_top = top.end();
+            let args = match index {
+                // The registers moved with the frame.
+                Some(index) => top.slice(index, count as u32),
+                None => call.args,
+            };
+            (top, args)
+        }
+    }
+
     fn run(&mut self, call: Call<'_>) -> Result<Value, Throw> {
         // SAFETY: `stack_top` is always the end of the last frame.
         let first = unsafe { self.stack.push(self.stack_top, call, self.top_frame, None) };
@@ -301,14 +328,22 @@ impl Vm {
             // Continues in a new frame for a JS function.
             macro_rules! enter {
                 ($call:expr) => {{
-                    let call: Call<'_> = $call;
+                    let mut call: Call<'_> = $call;
                     check!(self.check_interrupt());
                     let return_to = Some(ReturnTo { pc, dst: a });
                     // SAFETY: `frame` is the top of the stack.
-                    let pushed = unsafe {
+                    let mut pushed = unsafe {
                         frame.save_pc(start);
                         self.stack.push(frame.end(), call, Some(frame), return_to)
                     };
+                    if pushed.is_none() {
+                        // SAFETY: as above. All references to these frames are in `call` and
+                        // the variables here, which this updates.
+                        unsafe {
+                            (frame, call.args) = self.make_room(frame, &call);
+                            pushed = self.stack.push(frame.end(), call, Some(frame), return_to);
+                        }
+                    }
                     let Some(pushed) = pushed else {
                         check!(Err(self.throw_stack_overflow()))
                     };
@@ -667,6 +702,21 @@ impl Vm {
                 }
                 Op::CallEval => {
                     let (count, site) = (word!(), word!());
+                    let callee = get!(b);
+                    if callee != self.realm.eval_function {
+                        // Another function with that name.
+                        if count == u32::MAX {
+                            // As for `CallSpread`.
+                            let array = object(get!(b + 2));
+                            let args = array.elements.borrow();
+                            call!(callee, get!(b + 1), args.dense_values());
+                        } else {
+                            // SAFETY: as for `CallMethod`.
+                            let registers = unsafe { frame.slice(b + 1, count + 1) };
+                            call!(callee, registers[0], &registers[1..]);
+                        }
+                        continue;
+                    }
                     // SAFETY: as above.
                     let result = unsafe { self.call_eval(frame, [b, c], count, site) };
                     set!(a, check!(result));
@@ -1111,8 +1161,7 @@ impl Vm {
         let first = callee + 2;
         // SAFETY: `CodeBlock::verify` checked the registers, including `this` and the
         // arguments.
-        let (callee, this, env) =
-            unsafe { (frame.get(callee), frame.get(callee + 1), frame.get(env)) };
+        let env = unsafe { frame.get(env) };
         // SAFETY: the frame is on the stack.
         let code = unsafe { frame.code() };
         let (array, elements);
@@ -1126,9 +1175,6 @@ impl Vm {
             // SAFETY: as above, and as for `Call`.
             unsafe { frame.slice(first, count) }
         };
-        if callee != self.realm.eval_function {
-            return self.call(callee, this, args);
-        }
         let argument = args.first().copied().unwrap_or(Value::UNDEFINED);
         let Some(text) = argument.downcast::<JsString>() else {
             return Ok(argument);
