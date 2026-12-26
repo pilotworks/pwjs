@@ -1,0 +1,24 @@
+closed 3
+[[1,"a"],[2,"b"]]
+[[1,2],[0,3]]
+"TypeError"
+closed 5
+[{"x":1,"y":1},{"x":2,"y":2}]
+closed 5
+[[1,2],[3,4],[5]]
+closed 4
+[[1,2,3],[2,3,4]]
+[[1,2]]
+closed 5
+closed 3
+[true,false,"1--x"]
+[true,[2,3],false,"TypeError","TypeError","TypeError"]
+[2,4]
+[42,"TypeError","TypeError","SyntaxError","TypeError",40,"undefined","",2]
+[false,"Error: one"]
+["mine",1]
+[false,false,true]
+[[true,2,{"b":1}],null,"TypeError"]
+201
+{"a":1,"b":[2]}
+{"a":{"status":"fulfilled","value":1},"b":{"status":"rejected","reason":"no"}}

@@ -1,5 +1,6 @@
 //! Scripts that use one part of the standard library each. What they print must be the same
-//! as in Node.
+//! as in Node, unless they say otherwise. V8 also gives each sloppy function own properties
+//! `arguments` and `caller`, which `proxy` would show.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -45,6 +46,7 @@ scripts! {
     object_literals,
     optimizer,
     polymorphism,
+    proposals,
     ropes,
     temporal,
     proxy,

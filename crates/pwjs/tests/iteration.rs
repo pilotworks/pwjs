@@ -681,7 +681,7 @@ fn iterators() {
         ),
         (
             "return Object.getOwnPropertyNames(function (a = 1) { }).join();",
-            r#""length,name,arguments,caller,prototype""#,
+            r#""length,name,prototype""#,
         ),
         (
             "var a = 0; var r = []; for (var [x, y] of Object.entries({ p: 1, q: 2 })) { r.push(x + y); } return r;",

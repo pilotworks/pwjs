@@ -193,3 +193,63 @@ fn modules_run_once_and_survive_gc() {
     }
     assert_eq!(*lines.borrow(), ["once", "1 main", "1 main", "1 main"]);
 }
+
+/// <https://tc39.es/proposal-defer-import-eval/>
+#[test]
+fn deferred_modules_run_when_something_needs_them() {
+    let modules = [
+        (
+            "a",
+            "print('a'); export const x = 1; export const then = 2;",
+        ),
+        ("b", "print('b'); throw new RangeError('no');"),
+        ("c", "print('c'); await 0; export const y = 3;"),
+        ("d", "import 'c'; print('d'); export const z = 4;"),
+    ];
+    let main = "
+        import defer * as a from 'a';
+        import defer * as b from 'b';
+        import defer * as d from 'd';
+        print('main', a.then, a[Symbol.toStringTag]);
+        print(a.x, a.x);
+        for (let i = 0; i < 2; i++) try { b.x } catch (error) { print(error.message) }
+        print(d.z);
+        const again = await import.defer('a');
+        print(again === a);
+    ";
+    let expected = [
+        "c", // It waits, so it cannot run later.
+        "main undefined Deferred Module",
+        "a",
+        "1 1",
+        "b",
+        "no",
+        "no",
+        "d",
+        "4",
+        "true",
+    ];
+    assert_prints(&modules, main, &expected);
+}
+
+/// <https://tc39.es/proposal-import-text/> and <https://tc39.es/proposal-import-bytes/>
+#[test]
+fn texts_and_bytes() {
+    let main = "
+        import text from 'data' with { type: 'text' };
+        import bytes from 'data' with { type: 'bytes' };
+        import json from 'data' with { type: 'json' };
+        print(text, bytes, bytes.buffer.immutable, json.length);
+    ";
+    assert_prints(&[("data", "[7]")], main, &["[7] 91,55,93 true 1"]);
+}
+
+/// <https://tc39.es/proposal-source-phase-imports/>
+#[test]
+fn sources() {
+    let modules = [("a", "print('never')")];
+    let main = "import source a from 'a';";
+    assert_fails(&modules, main, ErrorKind::SyntaxError, "no source object");
+    let main = "import source from 'b'; print(source);";
+    assert_prints(&[("b", "export default 1")], main, &["1"]);
+}

@@ -1,4 +1,4 @@
-construct,get,apply,has,set,getOwnPropertyDescriptor,defineProperty,deleteProperty,ownKeys,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getPrototypeOf,getPrototypeOf,setPrototypeOf,isExtensible,defineProperty,ownKeys,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getOwnPropertyDescriptor,get,get,get,apply,get,preventExtensions,ownKeys,getOwnPropertyDescriptor,defineProperty
+construct,get,apply,has,set,getOwnPropertyDescriptor,defineProperty,deleteProperty,ownKeys,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getPrototypeOf,getPrototypeOf,setPrototypeOf,isExtensible,defineProperty,ownKeys,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getOwnPropertyDescriptor,getOwnPropertyDescriptor,get,get,get,apply,get,preventExtensions,ownKeys,getOwnPropertyDescriptor,defineProperty
 true [1,2,3] [1,2,3] 2,4,6 3 [object Array]
 4 [1,2,3,4]
 TypeError

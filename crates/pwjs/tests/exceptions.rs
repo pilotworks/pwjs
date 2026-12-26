@@ -277,9 +277,10 @@ new Thing().e.stack";
             "function f(n) { return n ? f(n - 1) : new Error } var s = f(50).stack, n = 0; for (var i = 0; i < s.length; i++) if (s[i] == '\\n') n++; return n",
             "10",
         ),
+        // Assigning creates a property like any other, unlike in V8.
         (
             "var e = new Error('a'); e.message = 'b'; e.stack = e.stack; return e.stack[7] + Object.keys(e).length",
-            "a0",
+            "a1",
         ),
         (
             "var o = {}; Error.captureStackTrace(o); return typeof o.stack",

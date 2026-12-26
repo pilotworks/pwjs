@@ -231,6 +231,11 @@ A loop stays in tier 2 if it calls functions that are too big or that contain re
 - A module is compiled to one coroutine. Its code creates the environment and the functions, and then stops at `StartModule`. That much runs while linking, so that modules in a cycle can call each other's functions. Evaluating makes the coroutine go on, and a top-level `await` stops it like in any async function.
 - All variables at the top level of a module are in its environment on the heap. An import is a variable of the importing module that holds an `ImportBinding`, which points to the slot in the other module. `LoadImport` follows it at each use, so imports are live.
 - `modules.rs` follows the algorithms of the spec for linking and evaluating, including the order in which modules that wait continue.
+- A request has a phase. A deferred module is linked with the others, and only the modules with `await` that it needs run right away. Its namespace evaluates it before it answers the first question about an export. The source of a module comes from `ModuleLoader::source_class`, for kinds of modules that the host implements.
+
+## ShadowRealm
+
+- Each one is a realm like those for tests, see `realm.rs`. Only primitive values and functions go from one realm to the other. `wrap_for` in `shadow_realm.rs` is the only way through, and makes a closure that converts the arguments and the result of each call in the same way.
 
 ## `Temporal` and `Intl`
 

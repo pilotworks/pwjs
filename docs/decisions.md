@@ -71,6 +71,8 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 - a reference to a name that several groups share matches all of them in a row, as at most one has a value;
 - with `v` and `i`, set operations and complements work on sets with all case variants;
 - with `v`, the longest string of a class matches first also for `\p{…}` alone, the empty string counts, a negated class that may contain strings is an error, and strings work in a lookbehind;
+- without `u` and `v`, `\u{…}` and pairs of surrogates have no special meaning, and a reference to a group does not match half of a pair;
+- `\A`, `\z` and `\Z`;
 - without `u` and `v`, a character outside of ASCII is no variant of one in it, and one whose uppercase form is longer has no variants.
 
 The copy is outside of the workspace, so its code does not follow the rules for the other crates.
@@ -81,7 +83,8 @@ The copy is outside of the workspace, so its code does not follow the rules for 
 **Why:** `Intl` (ECMA-402) needs patterns, names and rules for hundreds of locales. ICU4X has them in Rust, without `unsafe` on our side, and `Temporal` already uses its calendars. `intl/` implements the options, the choice of a locale and the splitting into parts.
 **What ICU4X does not have:** `intl/units.txt` and `intl/names.txt` contain the patterns of units and the names of calendars and date fields, and `intl/dates.txt` the number of digits in numeric dates. They are data of CLDR (Unicode License v3), read from the ICU in Node 24. `intl/zones.txt` is from `zone.tab` of the time zone database. `intl/locales.txt` lists the locales for which ICU4X has data.
 **Cost:** almost 16 MB. The release build of `crates/pwjs/examples/embed.rs` for ARM64 macOS has 20.9 MB, and 5.1 MB without `Intl` (`--no-default-features --features jit`). The feature `intl` of the crate `pwjs` is on by default. Without it, `no_intl.rs` gives `Date`, `Number`, `String` and `Temporal` methods that always use American English.
-**Known gaps:** languages with more than three letters, parts of the day other than AM and PM outside of English, names of currencies for themselves (`US dollar` instead of `US Dollar`), and collations for searching. ICU4X has newer data than Node 24, so some formats differ.
+**What is here instead of in ICU4X:** `Tag` in `intl/locale.rs` for languages with more than three letters, and the plural rules for Manx. Searching in German uses the rules of phone books, which is where the ones of CLDR start.
+**Known gaps:** parts of the day other than AM and PM outside of English, names of currencies for themselves (`US dollar` instead of `US Dollar`), and the collations for searching in other languages. ICU4X has newer data than Node 24, so some formats differ.
 **Revisit when:** the size matters to an embedder.
 
 ## D-10: Unicode data for identifiers
