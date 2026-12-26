@@ -141,5 +141,6 @@ Each update adds a row, including the commit of the test262 suite because the nu
 | 2026-12-25 | `Temporal`, `Intl`, several realms and `Atomics.waitAsync`, `cef09a9`; the same with `PWJS_JIT=0` and `1` | `3bdf15a6` | 103,970 | 98,904 (95.1%) | 43 | 224 | 4,799 |
 | 2026-12-25 | decorators and runtimes in several threads, `bb69f5a`; the same with `PWJS_JIT=0` and `1` | `3bdf15a6` | 103,970 | 99,184 (95.4%) | 43 | 0 | 4,743 |
 | 2026-12-26 | fixes for `eval`, RegExp and strict globals, `51749ab`; the same with `PWJS_JIT=0` and `1` | `3bdf15a6` | 103,970 | 99,209 (95.4%) | 18 | 0 | 4,743 |
+| 2026-12-26 | tail calls, `c44ae86`; the same with `PWJS_JIT=0` and `1` | `3bdf15a6` | 103,970 | 99,244 (95.5%) | 18 | 0 | 4,708 |
 
 Report the pass rate over all tests, skipped ones included, so that skipping tests does not improve the number.
