@@ -85,6 +85,10 @@ impl Vm {
             kept_alive,
             registries,
             module_loader: _,
+            // Only modules, which the realms keep.
+            loads: _,
+            graphs,
+            last_graph: _,
             started_module_env,
             async_modules: _,
             identity: _,
@@ -130,6 +134,7 @@ impl Vm {
             waiters.iter().for_each(|waiter| waiter.trace(tracer));
             kept_alive.trace(tracer);
             started_module_env.trace(tracer);
+            graphs.values().for_each(|graph| graph.trace(tracer));
             for (_, symbol) in symbols.all() {
                 symbol.trace(tracer);
             }

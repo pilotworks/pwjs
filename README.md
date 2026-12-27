@@ -36,6 +36,7 @@ Source → Lexer/Parser → AST + scope → Register bytecode
 |---|---|
 | [Architecture](docs/architecture.md) | Crates, values, objects, bytecode, frames, ICs, JIT |
 | [Host objects](docs/host-objects.md) | Classes and objects of programs that embed the engine |
+| [Embedding](docs/embedding.md) | Scripts, modules that load later, bytes and strings of the host |
 | [Memory and unsafe](docs/memory.md) | GC, roots, write barriers, rules for writing `unsafe` |
 | [Design decisions](docs/decisions.md) | What was chosen, why, and when to revisit it |
 | [Roadmap](docs/roadmap.md) | Milestones and their completion criteria |

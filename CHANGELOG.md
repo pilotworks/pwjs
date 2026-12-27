@@ -8,7 +8,7 @@ The first version for others to try. Expect bugs, and changes to the API.
 
 - The language and its standard library, including `Intl`, `Temporal`, decorators and the proposals that test262 covers. All 103,970 runs of its tests pass on ARM64 macOS and x86-64 Linux, see [parity](docs/parity.md).
 - 32 popular npm packages print the same as in Node, among them TypeScript, Babel, Prettier, React, Vue and Zod. See `compat/run.py`.
-- Embedding in Rust programs: values, functions, modules from anywhere, limits for memory and time, several runtimes that share memory. Hosts can define classes, and objects with data of their own, see [host objects](docs/host-objects.md). See `crates/pwjs/examples/embed.rs`.
+- Embedding in Rust programs: values, functions, modules from anywhere, limits for memory and time, several runtimes that share memory. Hosts can define classes, and objects with data of their own, see [host objects](docs/host-objects.md). Programs with an event loop can load modules without blocking, see [embedding](docs/embedding.md). See `crates/pwjs/examples/embed.rs`.
 - An interpreter for every platform, and on ARM64 a baseline JIT and an optimizing one for loops.
 
 **What to know before using it**

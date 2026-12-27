@@ -145,3 +145,15 @@ The copy is outside of the workspace, so its code does not follow the rules for 
 **Why:** the collector cannot see into Rust types of the host, so it has to ask them which objects they refer to. If they had normal pointers, a wrong answer would lead to freed memory, and implementing `HostData` would have to be `unsafe`. With references that become empty, a wrong answer only loses an object. Tracing all these objects in each minor collection also makes a write barrier unnecessary, which the host could forget as well.
 **Cost:** each `WeakObject` is a small allocation, and each collection looks at all of them. The host has to handle a reference that is empty. With 100,000 old host objects that report one object each, a minor collection took about 15 ms on an Apple Silicon Mac on 2026-12-26, in the version after `19bc786`.
 **Revisit when:** minor collections take long in a program with many host objects. The barrier could then be part of a cell type for the fields of the data.
+
+## D-20: The host hands in sources of modules by itself
+
+**Why:** a host with an event loop must not block while it loads a module. `ModuleLoader` could return a Rust future, but then the engine would need an executor, or the host one that fits. With a `ModuleLoad` that the host keeps and answers with `Context::finish_load`, it can use threads, callbacks or futures. Loaders that have the source at once stay as simple as before.
+**Cost:** a host that forgets a `ModuleLoad` leaves its imports waiting forever, and nothing reports that.
+**Revisit when:** hosts need to cancel loads.
+
+## D-21: Only strings that are not valid Unicode are `Value::Utf16`
+
+**Why:** the text in a DOM can have lone surrogates, so they must not get lost. If all strings were UTF-16, or a type of their own, nearly every host function would have to convert them for a case that hardly ever happens.
+**Cost:** code that only matches `Value::String` takes the rare strings for something else. `Value::as_text` and `Value::to_utf16` handle both.
+**Revisit when:** hosts often get this wrong, or converting to UTF-8 at the border shows up in profiles.

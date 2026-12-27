@@ -5,13 +5,18 @@ use std::cell::Cell;
 use std::fmt;
 use std::rc::Rc;
 
+use pwjs_bytecode::{CodeBlock, compile_script};
 use pwjs_gc::StackBase;
-use pwjs_syntax::stack;
+use pwjs_syntax::scope::analyze_scopes;
+use pwjs_syntax::{Arena, parse_script, stack};
 
 use crate::cells::{JsBigInt, JsString, Symbol};
+use crate::code::Source;
 use crate::convert::number_to_string;
 use crate::error::{Error, ErrorKind, Pending, Throw};
+use crate::evals::Failure;
 use crate::host_objects::HostKey;
+use crate::host_text::{Utf16, from_js_string};
 use crate::object::{NativeFunction, Object};
 use crate::property::Attributes;
 use crate::rooted::RootedVec;
@@ -29,8 +34,11 @@ pub enum HostValue {
     Number(f64),
     /// In base 10.
     BigInt(String),
-    /// Halves of surrogate pairs are replaced with U+FFFD.
+    /// Strings that are valid Unicode, which nearly all are. [`Self::as_text`] also takes the
+    /// others.
     String(String),
+    /// Any other string.
+    Utf16(Utf16),
     Symbol(HostSymbol),
     Function(HostObject),
     /// Any other object.
@@ -106,6 +114,7 @@ impl fmt::Display for HostValue {
             Self::Bool(b) => b.fmt(f),
             Self::Number(n) => f.write_str(&number_to_string(*n)),
             Self::BigInt(digits) | Self::String(digits) => f.write_str(digits),
+            Self::Utf16(text) => text.fmt(f),
             Self::Symbol(symbol) => {
                 write!(f, "Symbol({})", symbol.description().unwrap_or_default())
             }
@@ -314,6 +323,28 @@ impl Context<'_> {
         Ok(value.to_string())
     }
 
+    /// Runs a script right now, also while another one is running, and returns its completion
+    /// value. This is like a new `<script>` in a page: `let`, `const` and `class` at the top
+    /// level are global, and `name` is in stack traces and what `import()` is relative to.
+    ///
+    /// Microtasks only run once the outermost script or [`Vm::enter`] ends.
+    pub fn eval_script(&mut self, source: &str, name: &str) -> HostResult {
+        self.run(|vm| {
+            let arena = Arena::new();
+            let compile = || -> Result<CodeBlock, Failure> {
+                let program = parse_script(&arena, source)?;
+                let scopes = analyze_scopes(&program)?;
+                Ok(compile_script(&program, &scopes)?)
+            };
+            let code = compile().map_err(|failure| {
+                let failure = failure.at(source, name);
+                vm.throw_failure(failure)
+            })?;
+            debug_assert_eq!(code.verify(), Ok(()));
+            vm.run_verified(code, Source::new(name, source))
+        })
+    }
+
     pub(crate) fn run(&mut self, f: impl FnOnce(&mut Vm) -> Result<Value, Throw>) -> HostResult {
         match f(self.vm) {
             Ok(value) => Ok(self.vm.host_value(value)),
@@ -443,7 +474,7 @@ impl Vm {
         } else if value.is_null() {
             HostValue::Null
         } else if let Some(string) = value.downcast::<JsString>() {
-            HostValue::String(string.to_string_lossy())
+            from_js_string(&string)
         } else if let Some(bigint) = value.downcast::<JsBigInt>() {
             HostValue::BigInt(bigint.to_decimal())
         } else if let Some(symbol) = value.downcast::<Symbol>() {
@@ -468,6 +499,7 @@ impl Vm {
             HostValue::Bool(b) => Value::from_bool(*b),
             HostValue::Number(n) => Value::from_f64(*n),
             HostValue::String(text) => self.new_string_from(text),
+            HostValue::Utf16(text) => self.new_string(text.units()),
             HostValue::BigInt(digits) => {
                 let number = digits.parse().unwrap_or_default();
                 Value::from_cell(self.alloc(JsBigInt(number)))

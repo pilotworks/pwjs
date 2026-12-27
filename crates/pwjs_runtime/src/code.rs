@@ -25,6 +25,8 @@ pub(crate) struct Source {
     name: String,
     /// The script or module that an `import()` in here is relative to.
     referrer: Rc<str>,
+    /// The number of the module in its realm, if this is one.
+    module: Cell<Option<usize>>,
     text: SourceString,
     /// Where each line starts. Built when a position is needed.
     lines: OnceCell<Vec<usize>>,
@@ -35,9 +37,14 @@ impl Source {
         Self {
             name: name.to_owned(),
             referrer: name.into(),
+            module: Cell::new(None),
             text: text.into(),
             lines: OnceCell::new(),
         }
+    }
+
+    pub fn set_module(&self, index: usize) {
+        self.module.set(Some(index));
     }
 
     fn text(&self) -> &str {
@@ -205,6 +212,11 @@ impl Code {
     pub fn position(&self, pc: u32) -> Option<(usize, usize)> {
         let index = self.positions.binary_search_by_key(&pc, |p| p.0).ok()?;
         Some(self.source.position(self.positions[index].1 as usize))
+    }
+
+    /// Returns the number of the module that this belongs to.
+    pub fn module(&self) -> Option<usize> {
+        self.source.module.get()
     }
 
     pub fn referrer(&self) -> Rc<str> {

@@ -167,6 +167,8 @@ pub enum WellKnownSymbol {
 #[non_exhaustive]
 pub enum HostKey<'a> {
     Name(Cow<'a, str>),
+    /// A name that can have lone surrogates.
+    Utf16(Cow<'a, [u16]>),
     Symbol(HostSymbol),
     WellKnown(WellKnownSymbol),
 }
@@ -186,6 +188,18 @@ impl<'a> From<&'a String> for HostKey<'a> {
 impl From<String> for HostKey<'_> {
     fn from(name: String) -> Self {
         Self::Name(name.into())
+    }
+}
+
+impl<'a> From<&'a [u16]> for HostKey<'a> {
+    fn from(name: &'a [u16]) -> Self {
+        Self::Utf16(name.into())
+    }
+}
+
+impl From<Vec<u16>> for HostKey<'_> {
+    fn from(name: Vec<u16>) -> Self {
+        Self::Utf16(name.into())
     }
 }
 
@@ -211,6 +225,7 @@ impl HostKey<'_> {
     fn into_owned(self) -> HostKey<'static> {
         match self {
             Self::Name(name) => HostKey::Name(name.into_owned().into()),
+            Self::Utf16(name) => HostKey::Utf16(name.into_owned().into()),
             Self::Symbol(symbol) => HostKey::Symbol(symbol),
             Self::WellKnown(symbol) => HostKey::WellKnown(symbol),
         }
@@ -519,6 +534,7 @@ impl Vm {
     pub(crate) fn host_key(&mut self, key: &HostKey<'_>) -> PropertyKey {
         match key {
             HostKey::Name(name) => self.key_from_str(name),
+            HostKey::Utf16(name) => self.key(name),
             HostKey::Symbol(symbol) => {
                 let symbol = self.unwrap(&symbol.handle).downcast();
                 PropertyKey::Symbol(symbol.expect("the handle is one for a symbol"))
@@ -598,7 +614,7 @@ impl Vm {
         self.link_class(function, prototype);
         for (key, is_static, member) in class.members {
             let object = if is_static { function } else { prototype };
-            let is_symbol = !matches!(key, HostKey::Name(_));
+            let is_symbol = !matches!(key, HostKey::Name(_) | HostKey::Utf16(_));
             let is_enumerable = class.is_enumerable && !is_symbol;
             let enumerable = Attributes::when(is_enumerable, Attributes::ENUMERABLE);
             let key = self.host_key(&key);

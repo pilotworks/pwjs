@@ -210,6 +210,18 @@ impl Vm {
         Ok(array)
     }
 
+    /// Creates a `Uint8Array` for a whole buffer.
+    pub(crate) fn byte_view(&mut self, buffer: Gc<Object>) -> Gc<Object> {
+        let (prototype, _) = self.realm.typed_arrays[ElementKind::Uint8 as usize];
+        let length = crate::buffers::buffer(&buffer).and_then(|buffer| buffer.length());
+        let view = View {
+            buffer,
+            offset: 0,
+            length,
+        };
+        self.wrap_view(prototype, ElementKind::Uint8, view)
+    }
+
     /// Creates an array of the same class as `like`, without asking for its species.
     fn same_typed_array(&mut self, like: &TypedArray, length: usize) -> Result<Gc<Object>> {
         let (prototype, _) = self.realm.typed_arrays[like.kind as usize];

@@ -360,6 +360,11 @@ impl Vm {
     /// Creates an immutable buffer.
     /// <https://tc39.es/proposal-immutable-arraybuffer/#sec-allocateimmutablearraybuffer>
     pub(crate) fn new_immutable_buffer(&mut self, bytes: Vec<u8>) -> Result<Gc<Object>> {
+        self.buffer_with(bytes, true)
+    }
+
+    /// Creates a buffer for memory that exists already.
+    pub(crate) fn buffer_with(&mut self, bytes: Vec<u8>, is_immutable: bool) -> Result<Gc<Object>> {
         if bytes.len() as u64 > MAX_BYTES {
             return Err(self.throw(ErrorKind::RangeError, "the buffer is too big"));
         }
@@ -367,7 +372,7 @@ impl Vm {
         let buffer = ArrayBuffer {
             contents: Contents::Own(RefCell::new(Some(bytes))),
             max_length: None,
-            is_immutable: true,
+            is_immutable,
         };
         let structure = self.root_structure(Some(self.proto(Proto::ArrayBuffer)));
         let kind = ObjectKind::ArrayBuffer(Box::new(buffer));

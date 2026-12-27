@@ -1,14 +1,19 @@
 //! Modules: <https://tc39.es/ecma262/#sec-modules>
 //!
-//! A module is an object that scripts never see. All of them stay in [`Vm::modules`] for as
-//! long as the VM exists, so native code here can keep them in vectors.
+//! A module is an object that scripts never see. All of them stay in `Realm::all_modules` for
+//! as long as the VM exists, so native code here can keep them in vectors.
+//!
+//! Loading a module with everything that it needs is a [`Graph`]. It has a promise, which is
+//! settled right away unless the host hands in some of the sources later.
 //!
 //! The code of a module is a coroutine. Linking runs it up to the point where the functions
 //! exist, and evaluating makes it go on from there.
 
 use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::rc::Rc;
+use std::sync::atomic::{self, AtomicU64};
 
 use pwjs_bytecode::{CodeBlock, ModuleInfo, ModuleRequest, Op, compile_module};
 use pwjs_gc::{Gc, Trace, Tracer};
@@ -38,6 +43,16 @@ pub trait ModuleLoader {
     /// `referrer`. The error is a message.
     fn resolve(&mut self, specifier: &str, referrer: &str) -> std::result::Result<String, String>;
 
+    /// Whether the source of a module comes later, from [`Context::finish_load`]. The runtime
+    /// asks this once for each module that something needs, unless loading it failed before.
+    /// If it is false, as it is by default, [`Self::load`] or [`Self::load_bytes`] has to
+    /// return the source at once.
+    ///
+    /// [`Context::finish_load`]: crate::Context::finish_load
+    fn load_later(&mut self, _load: &ModuleLoad) -> bool {
+        false
+    }
+
     /// Returns the source text. Only called once for each name.
     fn load(&mut self, name: &str) -> std::result::Result<String, String>;
 
@@ -60,11 +75,87 @@ pub trait ModuleLoader {
 
 /// What the text of a module is, which depends on the import attribute `type`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum ModuleKind {
+#[non_exhaustive]
+pub enum ModuleKind {
     Js,
     Json,
     Text,
     Bytes,
+}
+
+/// The realm, the name and the kind of a module.
+pub(crate) type LoadKey = (u16, String, ModuleKind);
+
+/// A module that the runtime waits for. It can go to another thread and back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleLoad {
+    /// Not the same for any two, also in different runtimes.
+    id: u64,
+    key: LoadKey,
+}
+
+impl ModuleLoad {
+    /// Returns the name that [`ModuleLoader::resolve`] gave the module.
+    pub fn name(&self) -> &str {
+        &self.key.1
+    }
+
+    pub fn kind(&self) -> ModuleKind {
+        self.key.2
+    }
+}
+
+/// What waits for one module.
+pub(crate) struct Waiting {
+    id: u64,
+    waiters: Vec<Waiter>,
+}
+
+struct Waiter {
+    graph: u64,
+    /// The module and the number of the request in it. `None` for the first one of the graph.
+    request: Option<(Gc<Object>, usize)>,
+}
+
+/// A module that is being loaded, with everything that it needs.
+/// <https://tc39.es/ecma262/#graphloadingstate-record>
+pub(crate) struct Graph {
+    /// For the first module.
+    promise: Gc<Object>,
+    /// The promise of the `import()` that this is for. It is rejected without a detour if the
+    /// first module cannot be loaded.
+    import: Option<Gc<Object>>,
+    first: Option<Gc<Object>>,
+    /// Whether to load what the first module needs.
+    is_deep: bool,
+    /// How many modules are missing.
+    missing: usize,
+    visited: HashSet<usize>,
+}
+
+// SAFETY: reports all cells.
+unsafe impl Trace for Graph {
+    fn trace(&self, tracer: &mut Tracer<'_>) {
+        self.promise.trace(tracer);
+        self.import.trace(tracer);
+        self.first.trace(tracer);
+    }
+}
+
+/// Where a graph starts.
+pub(crate) enum First<'a> {
+    Module(Gc<Object>),
+    /// The unique name of a module.
+    Name(&'a str),
+    Request {
+        referrer: &'a str,
+        request: &'a ModuleRequest,
+    },
+}
+
+enum Found {
+    Module(Gc<Object>),
+    Later(LoadKey),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +187,8 @@ pub(crate) struct Module {
     coroutine: Cell<Option<Gc<Object>>>,
     /// The module for each request, once all of them are there.
     loaded: RefCell<Vec<Gc<Object>>>,
+    /// The same as long as some are missing.
+    arrived: RefCell<Vec<Option<Gc<Object>>>>,
     namespace: Cell<Option<Gc<Object>>>,
     deferred_namespace: Cell<Option<Gc<Object>>>,
     /// The object for the source, if this kind of module has one.
@@ -121,6 +214,9 @@ unsafe impl Trace for Module {
         self.env.get().trace(tracer);
         self.error.get().trace(tracer);
         self.loaded.borrow().trace(tracer);
+        for module in self.arrived.borrow().iter() {
+            module.trace(tracer);
+        }
         self.async_parents.borrow().trace(tracer);
         for object in [
             self.coroutine.get(),
@@ -208,8 +304,21 @@ impl Vm {
     }
 
     fn run_module_and_jobs(&mut self, source: &str, name: &str) -> Result<()> {
-        let module = self.compile_module(source, name)?;
-        self.load_requested(module)?;
+        let module = self.compile_module(source, name, true)?;
+        let loading = self.load_graph(First::Module(module))?;
+        match self.promise_result(loading) {
+            Some(Ok(_)) => {}
+            result => {
+                self.perform_then(loading, Handler::None, Handler::Ignore, None);
+                return Err(match result {
+                    Some(Err(error)) => self.throw_value(error),
+                    _ => {
+                        let message = "the module imports others that are still loading";
+                        self.throw(ErrorKind::TypeError, message)
+                    }
+                });
+            }
+        }
         self.link(module)?;
         let promise = self.evaluate(module)?;
         // The error is reported below.
@@ -225,7 +334,13 @@ impl Vm {
         }
     }
 
-    fn compile_module(&mut self, text: &str, name: &str) -> Result<Gc<Object>> {
+    /// `is_shared` is whether other modules can import this by its name.
+    pub(crate) fn compile_module(
+        &mut self,
+        text: &str,
+        name: &str,
+        is_shared: bool,
+    ) -> Result<Gc<Object>> {
         let arena = Arena::new();
         let compile = || -> std::result::Result<(CodeBlock, bool), Failure> {
             let module = parse_module(&arena, text)?;
@@ -244,16 +359,20 @@ impl Vm {
         let code = self.without_gc(|vm| vm.load(code, &source));
         let function = ObjectKind::Function(Function::new(code, None));
         let function = self.alloc(Object::new(self.null_structure, function));
-        Ok(self.add_module(name, *info, Some(function), has_await, ModuleKind::Js))
+        let object = self.new_module(name, *info, Some(function), has_await);
+        source.set_module(self.realm.all_modules.len() - 1);
+        if is_shared {
+            self.share_module(object, ModuleKind::Js);
+        }
+        Ok(object)
     }
 
-    fn add_module(
+    fn new_module(
         &mut self,
         name: &str,
         info: ModuleInfo,
         function: Option<Gc<Object>>,
         has_await: bool,
-        kind: ModuleKind,
     ) -> Gc<Object> {
         let module = Module {
             name: name.into(),
@@ -263,6 +382,7 @@ impl Vm {
             env: Cell::new(None),
             coroutine: Cell::new(None),
             loaded: RefCell::default(),
+            arrived: RefCell::default(),
             namespace: Cell::new(None),
             deferred_namespace: Cell::new(None),
             source: Cell::new(None),
@@ -279,8 +399,14 @@ impl Vm {
         };
         let module = ObjectKind::Module(Box::new(module));
         let object = self.alloc(Object::new(self.null_structure, module));
-        self.realm.modules.insert((name.to_owned(), kind), object);
+        self.realm.all_modules.push(object);
         object
+    }
+
+    /// Lets others import a module by its name.
+    fn share_module(&mut self, object: Gc<Object>, kind: ModuleKind) {
+        let name = module(&object).name.to_string();
+        self.realm.modules.insert((name, kind), object);
     }
 
     /// Creates a module whose default export is the value of a text or bytes.
@@ -306,21 +432,23 @@ impl Vm {
             slots: 1,
             ..ModuleInfo::default()
         };
-        let object = self.add_module(name, info, None, false, kind);
+        let object = self.new_module(name, info, None, false);
+        self.share_module(object, kind);
         module(&object).env.set(Some(env));
         module(&object).status.set(Status::Evaluated);
         Ok(object)
     }
 
+    /// Finds the module that a request means, or starts to load it.
     /// <https://tc39.es/ecma262/#sec-HostLoadImportedModule>
     ///
     /// `attribute_error` is the kind of error for attributes that are not supported.
-    fn load_module(
+    fn request_module(
         &mut self,
         referrer: &str,
         request: &ModuleRequest,
         attribute_error: ErrorKind,
-    ) -> Result<Gc<Object>> {
+    ) -> Result<Found> {
         let mut kind = ModuleKind::Js;
         for (key, value) in &request.attributes {
             kind = match (key.as_str(), value.as_str()) {
@@ -333,63 +461,250 @@ impl Vm {
                 }
             };
         }
-        let Some(mut loader) = self.module_loader.take() else {
-            let message = "there is no loader for modules";
-            return Err(self.throw(ErrorKind::TypeError, message));
-        };
-        let result = loader.resolve(&request.specifier, referrer).map(|name| {
-            let key = (name, kind);
-            match self.realm.modules.get(&key) {
-                Some(module) => (key.0, Ok(*module)),
-                None => {
-                    let class = loader.source_class(&key.0);
-                    let contents = match (kind, &class) {
-                        (_, Some(_)) => Ok(Vec::new()),
-                        (ModuleKind::Bytes, None) => loader.load_bytes(&key.0),
-                        _ => loader.load(&key.0).map(String::into_bytes),
-                    };
-                    (key.0, Err(contents.map(|contents| (contents, class))))
-                }
-            }
-        });
-        self.module_loader = Some(loader);
-        let fail = |vm: &mut Self, message: String| {
-            let message = format!("cannot load module {:?}: {message}", request.specifier);
-            vm.throw(ErrorKind::TypeError, message)
-        };
-        match result {
-            Ok((_, Ok(module))) => Ok(module),
-            Ok((name, Err(Ok((_, Some(class)))))) => self.module_with_source(&name, kind, &class),
-            Ok((name, Err(Ok((text, None))))) if kind == ModuleKind::Js => {
-                let text = String::from_utf8(text).expect("it was text before");
-                self.compile_module(&text, &name)
-            }
-            Ok((name, Err(Ok((bytes, None))))) => self.value_module(&name, kind, bytes),
-            Ok((_, Err(Err(message)))) | Err(message) => Err(fail(self, message)),
+        let specifier = &request.specifier;
+        match self.with_loader(|loader| loader.resolve(specifier, referrer))? {
+            Ok(name) => self.find_module(&name, kind, specifier),
+            Err(message) => Err(self.throw_not_loaded(specifier, &message)),
         }
     }
 
-    /// Loads everything that a module depends on.
+    /// `specifier` is for messages.
+    fn find_module(&mut self, name: &str, kind: ModuleKind, specifier: &str) -> Result<Found> {
+        if let Some(module) = self.realm.modules.get(&(name.to_owned(), kind)) {
+            return Ok(Found::Module(*module));
+        }
+        let key = (self.realm.id, name.to_owned(), kind);
+        if self.loads.contains_key(&key) {
+            return Ok(Found::Later(key));
+        }
+        if let Some(class) = self.with_loader(|loader| loader.source_class(name))? {
+            let module = self.module_with_source(name, kind, &class)?;
+            return Ok(Found::Module(module));
+        }
+        static LAST_ID: AtomicU64 = AtomicU64::new(0);
+        let id = LAST_ID.fetch_add(1, atomic::Ordering::Relaxed);
+        let load = ModuleLoad { id, key };
+        if self.with_loader(|loader| loader.load_later(&load))? {
+            let waiters = Vec::new();
+            self.loads.insert(load.key.clone(), Waiting { id, waiters });
+            return Ok(Found::Later(load.key));
+        }
+        let contents = self.with_loader(|loader| match kind {
+            ModuleKind::Bytes => loader.load_bytes(name),
+            _ => loader.load(name).map(String::into_bytes),
+        })?;
+        match contents {
+            Ok(bytes) => self.module_from(name, kind, bytes).map(Found::Module),
+            Err(message) => Err(self.throw_not_loaded(specifier, &message)),
+        }
+    }
+
+    fn with_loader<R>(&mut self, f: impl FnOnce(&mut dyn ModuleLoader) -> R) -> Result<R> {
+        match &mut self.module_loader {
+            Some(loader) => Ok(f(&mut **loader)),
+            None => Err(self.throw(ErrorKind::TypeError, "there is no loader for modules")),
+        }
+    }
+
+    fn throw_not_loaded(&mut self, specifier: &str, message: &str) -> Throw {
+        let message = format!("cannot load module {specifier:?}: {message}");
+        self.throw(ErrorKind::TypeError, message)
+    }
+
+    fn module_from(&mut self, name: &str, kind: ModuleKind, bytes: Vec<u8>) -> Result<Gc<Object>> {
+        if kind == ModuleKind::Js {
+            self.compile_module(&String::from_utf8_lossy(&bytes), name, true)
+        } else {
+            self.value_module(name, kind, bytes)
+        }
+    }
+
+    /// Goes on with everything that waits for a module. Does nothing if the load is not the
+    /// current one for its module. Only fails with errors that scripts cannot catch.
+    /// <https://tc39.es/ecma262/#sec-FinishLoadingImportedModule>
+    pub(crate) fn finish_load(
+        &mut self,
+        load: &ModuleLoad,
+        contents: std::result::Result<Vec<u8>, String>,
+    ) -> Result<()> {
+        if self
+            .loads
+            .get(&load.key)
+            .is_none_or(|own| own.id != load.id)
+        {
+            return Ok(());
+        }
+        let waiting = self.loads.remove(&load.key).expect("just found");
+        let (realm, name, kind) = &load.key;
+        self.in_realm(*realm, |vm| {
+            // The host can have run it with `eval_module` in the meantime.
+            let existing = vm.realm.modules.get(&(name.clone(), *kind)).copied();
+            let result = match (existing, contents) {
+                (Some(module), _) => Ok(module),
+                (None, Ok(bytes)) => vm.module_from(name, *kind, bytes),
+                (None, Err(message)) => Err(vm.throw_not_loaded(name, &message)),
+            };
+            let result = match result {
+                Ok(module) => Ok(module),
+                Err(Throw) => Err(vm.take_exception()?),
+            };
+            for Waiter { graph, request } in waiting.waiters {
+                if let (Ok(required), Some((object, index))) = (result, request) {
+                    // Also if the graph failed, as others can need the same module.
+                    arrive(object, index, required);
+                }
+                let Some(state) = vm.graphs.get_mut(&graph) else {
+                    continue;
+                };
+                state.missing -= 1;
+                match (result, request) {
+                    (Err(error), _) => vm.fail_graph(graph, error),
+                    (Ok(module), None) => vm.start_graph(graph, module)?,
+                    (Ok(required), Some((object, index))) => {
+                        let phase = module(&object).info.requests[index].phase;
+                        let start = (phase != ImportPhase::Source).then_some(required);
+                        vm.extend_graph(graph, start)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Loads a module and everything that it depends on. Returns a promise
+    /// for the module, which scripts must not see. Only fails with errors that scripts cannot
+    /// catch.
     /// <https://tc39.es/ecma262/#sec-LoadRequestedModules>
-    fn load_requested(&mut self, start: Gc<Object>) -> Result<()> {
-        let mut open = vec![start];
-        while let Some(object) = open.pop() {
-            let module = module(&object);
-            if module.loaded.borrow().len() == module.info.requests.len() {
-                continue;
+    pub(crate) fn load_graph(&mut self, first: First<'_>) -> Result<Gc<Object>> {
+        self.load_for_import(first, true, None)
+    }
+
+    /// If the first module cannot be loaded, this rejects `import` instead, if there is one.
+    fn load_for_import(
+        &mut self,
+        first: First<'_>,
+        is_deep: bool,
+        import: Option<Gc<Object>>,
+    ) -> Result<Gc<Object>> {
+        let promise = self.new_promise();
+        self.last_graph += 1;
+        let id = self.last_graph;
+        let graph = Graph {
+            promise,
+            import,
+            first: None,
+            is_deep,
+            missing: 0,
+            visited: HashSet::new(),
+        };
+        self.graphs.insert(id, graph);
+        let found = match first {
+            First::Module(module) => Ok(Found::Module(module)),
+            First::Name(name) => self.find_module(name, ModuleKind::Js, name),
+            First::Request { referrer, request } => {
+                self.request_module(referrer, request, ErrorKind::TypeError)
             }
-            let mut loaded = Vec::new();
-            for request in &module.info.requests {
-                let error = ErrorKind::SyntaxError;
-                loaded.push(self.load_module(&module.name, request, error)?);
+        };
+        match found {
+            Ok(Found::Module(module)) => self.start_graph(id, module)?,
+            Ok(Found::Later(key)) => self.wait_for(&key, id, None),
+            Err(Throw) => {
+                let error = self.take_exception()?;
+                self.fail_graph(id, error);
             }
-            let with_requests = loaded.iter().zip(&module.info.requests);
-            let needed = with_requests.filter(|(_, request)| request.phase != ImportPhase::Source);
-            open.extend(needed.map(|(module, _)| *module).rev());
-            // The write barrier goes here.
-            module.loaded.replace(loaded);
+        }
+        Ok(promise)
+    }
+
+    fn wait_for(&mut self, key: &LoadKey, graph: u64, request: Option<(Gc<Object>, usize)>) {
+        let waiting = self.loads.get_mut(key).expect("the module is loading");
+        waiting.waiters.push(Waiter { graph, request });
+        let graph = self.graphs.get_mut(&graph).expect("it is not done");
+        graph.missing += 1;
+    }
+
+    fn start_graph(&mut self, id: u64, first: Gc<Object>) -> Result<()> {
+        let graph = self.graphs.get_mut(&id).expect("it is not done");
+        graph.first = Some(first);
+        let start = graph.is_deep.then_some(first);
+        self.extend_graph(id, start)
+    }
+
+    /// Loads everything that `start` needs, and settles the promise if nothing is missing.
+    fn extend_graph(&mut self, id: u64, start: Option<Gc<Object>>) -> Result<()> {
+        if let Some(start) = start
+            && self.load_requested(id, start).is_err()
+        {
+            let error = self.take_exception()?;
+            self.fail_graph(id, error);
+            return Ok(());
+        }
+        if self.graphs[&id].missing == 0 {
+            let graph = self.graphs.remove(&id).expect("just used");
+            let first = graph.first.expect("it is not missing");
+            self.resolve_promise(graph.promise, Value::from_cell(first));
         }
         Ok(())
+    }
+
+    fn fail_graph(&mut self, id: u64, error: Value) {
+        if let Some(graph) = self.graphs.remove(&id) {
+            let import = graph.import.filter(|_| graph.first.is_none());
+            self.reject_promise(import.unwrap_or(graph.promise), error);
+        }
+    }
+
+    /// <https://tc39.es/ecma262/#sec-InnerModuleLoading>
+    fn load_requested(&mut self, id: u64, start: Gc<Object>) -> Result<()> {
+        let mut open = vec![start];
+        while let Some(object) = open.pop() {
+            let own = module(&object);
+            let graph = self.graphs.get_mut(&id).expect("it is not done");
+            // Nothing is missing below a module that is linked.
+            if own.status.get() != Status::Unlinked
+                || !graph.visited.insert((&raw const *own).addr())
+            {
+                continue;
+            }
+            let mut needed = Vec::new();
+            for (index, request) in own.info.requests.iter().enumerate() {
+                let known = own.loaded.borrow().get(index).copied();
+                let known = known.or_else(|| *own.arrived.borrow().get(index)?);
+                let found = match known {
+                    Some(module) => Found::Module(module),
+                    None => self.request_module(&own.name, request, ErrorKind::SyntaxError)?,
+                };
+                match found {
+                    Found::Module(required) => {
+                        if known.is_none() {
+                            arrive(object, index, required);
+                        }
+                        if request.phase != ImportPhase::Source {
+                            needed.push(required);
+                        }
+                    }
+                    Found::Later(key) => self.wait_for(&key, id, Some((object, index))),
+                }
+            }
+            open.extend(needed.into_iter().rev());
+        }
+        Ok(())
+    }
+}
+
+/// Stores the module for a request.
+fn arrive(object: Gc<Object>, index: usize, required: Gc<Object>) {
+    let own = module(&object);
+    if !own.loaded.borrow().is_empty() {
+        // Another graph was waiting for the same.
+        return;
+    }
+    let mut arrived = own.arrived.borrow_mut();
+    arrived.resize(own.info.requests.len(), None);
+    // The write barrier goes here.
+    arrived[index] = Some(required);
+    if arrived.iter().all(Option::is_some) {
+        own.loaded.replace(arrived.drain(..).flatten().collect());
     }
 }
 
@@ -590,7 +905,8 @@ impl Vm {
         kind: ModuleKind,
         class: &str,
     ) -> Result<Gc<Object>> {
-        let object = self.add_module(name, ModuleInfo::default(), None, false, kind);
+        let object = self.new_module(name, ModuleInfo::default(), None, false);
+        self.share_module(object, kind);
         let env = self.alloc(Environment::new(None, 0));
         module(&object).env.set(Some(env));
         module(&object).status.set(Status::Evaluated);
@@ -612,7 +928,7 @@ impl Vm {
 
 impl Vm {
     /// <https://tc39.es/ecma262/#sec-moduledeclarationlinking>
-    fn link(&mut self, object: Gc<Object>) -> Result<()> {
+    pub(crate) fn link(&mut self, object: Gc<Object>) -> Result<()> {
         let mut stack = Vec::new();
         let result = self.link_inner(object, &mut stack, 0);
         if result.is_err() {
@@ -709,7 +1025,7 @@ impl Vm {
     /// Returns a promise for the end of the evaluation. Only fails with errors that scripts
     /// cannot catch.
     /// <https://tc39.es/ecma262/#sec-moduleevaluation>
-    fn evaluate(&mut self, object: Gc<Object>) -> Result<Gc<Object>> {
+    pub(crate) fn evaluate(&mut self, object: Gc<Object>) -> Result<Gc<Object>> {
         let mut object = object;
         let status = module(&object).status.get();
         if matches!(status, Status::EvaluatingAsync | Status::Evaluated) {
@@ -1074,9 +1390,13 @@ impl Vm {
         phase: u32,
     ) -> Result<()> {
         // SAFETY: the frame is on the stack.
-        let referrer = unsafe { frame.code() }.referrer();
+        let code = unsafe { frame.code() };
+        let referrer = code.referrer();
         let result = match op {
-            Op::LoadImportMeta => self.import_meta(&referrer),
+            Op::LoadImportMeta => {
+                let index = code.module().expect("only modules have `import.meta`");
+                self.import_meta(self.realm.all_modules[index])
+            }
             Op::ImportCall => {
                 // SAFETY: as above, and `CodeBlock::verify` checked the registers.
                 let (specifier, options) = unsafe { (frame.get(specifier), frame.get(options)) };
@@ -1095,9 +1415,8 @@ impl Vm {
     }
 
     /// <https://tc39.es/ecma262/#sec-meta-properties-runtime-semantics-evaluation>
-    fn import_meta(&mut self, name: &str) -> Value {
-        let key = (name.to_owned(), ModuleKind::Js);
-        let object = self.realm.modules[&key];
+    fn import_meta(&mut self, object: Gc<Object>) -> Value {
+        let name = &*module(&object).name;
         if let Some(meta) = module(&object).meta.get() {
             return Value::from_cell(meta);
         }
@@ -1125,33 +1444,42 @@ impl Vm {
     ) -> Result {
         let promise = self.new_promise();
         let result = Value::from_cell(promise);
-        let loaded = self.import_request(specifier, options).and_then(|request| {
-            let object = self.load_module(referrer, &request, ErrorKind::TypeError)?;
-            if phase != ImportPhase::Source {
-                self.load_requested(object)?;
-            } else if module(&object).source.get().is_none() {
-                return Err(self.throw_no_source(object, ErrorKind::SyntaxError));
+        let request = match self.import_request(specifier, options) {
+            Ok(request) => request,
+            Err(Throw) => {
+                let error = self.take_exception()?;
+                self.reject_promise(promise, error);
+                return Ok(result);
             }
-            Ok(object)
-        });
-        let Ok(module) = loaded else {
-            let error = self.take_exception()?;
-            self.reject_promise(promise, error);
-            return Ok(result);
         };
+        let first = First::Request {
+            referrer,
+            request: &request,
+        };
+        let loading = self.load_for_import(first, phase != ImportPhase::Source, Some(promise))?;
+        // <https://tc39.es/ecma262/#sec-ContinueDynamicImport>
         if phase == ImportPhase::Source {
-            let source = self.whole_module(module, phase).expect("just checked");
-            self.resolve_promise(promise, source);
+            let run = self.new_closure("", 1, &[result], |vm, values, _, args| {
+                let promise = captured(values, 0);
+                let module = args[0].downcast().expect("the graph has one");
+                match vm.whole_module(module, ImportPhase::Source) {
+                    Some(source) => vm.resolve_promise(promise, source),
+                    None => {
+                        let Throw = vm.throw_no_source(module, ErrorKind::SyntaxError);
+                        let error = vm.take_exception()?;
+                        vm.reject_promise(promise, error);
+                    }
+                }
+                Ok(Value::UNDEFINED)
+            });
+            self.then_or_reject(loading, run, promise);
             return Ok(result);
         }
-        // <https://tc39.es/ecma262/#sec-ContinueDynamicImport>
-        let ready = self.new_promise();
-        self.resolve_promise(ready, Value::UNDEFINED);
         let is_deferred = Value::from_bool(phase == ImportPhase::Defer);
-        let values = [Value::from_cell(module), result, is_deferred];
-        let run = self.new_closure("", 0, &values, |vm, values, _, _| {
-            let (module, promise) = (captured(values, 0), captured(values, 1));
-            let is_deferred = values[2].get();
+        let run = self.new_closure("", 1, &[result, is_deferred], |vm, values, _, args| {
+            let promise = captured(values, 0);
+            let is_deferred = values[1].get();
+            let module: Gc<Object> = args[0].downcast().expect("the graph has one");
             if vm.link(module).is_err() {
                 let error = vm.take_exception()?;
                 vm.reject_promise(promise, error);
@@ -1210,8 +1538,19 @@ impl Vm {
             }
             Ok(Value::UNDEFINED)
         });
-        self.perform_then(ready, Handler::Function(run), Handler::None, None);
+        self.then_or_reject(loading, run, promise);
         Ok(result)
+    }
+
+    /// Calls `run` with the result of a promise. An error goes to `target` instead.
+    fn then_or_reject(&mut self, promise: Gc<Object>, run: Value, target: Gc<Object>) {
+        let values = [Value::from_cell(target)];
+        let failed = self.new_closure("", 1, &values, |vm, values, _, args| {
+            vm.reject_promise(captured(values, 0), args[0]);
+            Ok(Value::UNDEFINED)
+        });
+        let (run, failed) = (Handler::Function(run), Handler::Function(failed));
+        self.perform_then(promise, run, failed, None);
     }
 
     /// Like `import()` in the running script or module, but in the current realm.

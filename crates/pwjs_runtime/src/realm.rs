@@ -61,7 +61,9 @@ pub(crate) struct Realm {
     pub buffer_classes: [Value; 2],
     /// The prototype and constructor for each `ElementKind`.
     pub typed_arrays: Vec<(Gc<Object>, Gc<Object>)>,
-    /// All modules by name, and whether they are JSON.
+    /// Every module, by the number that its code has.
+    pub all_modules: Vec<Gc<Object>>,
+    /// The modules that others can import, by name and kind.
     pub modules: HashMap<(String, ModuleKind), Gc<Object>>,
     /// `%AbstractModuleSource%`, once something needed it.
     pub abstract_module_source: Value,
@@ -143,6 +145,7 @@ impl Realm {
             regexp_exec: Value::UNDEFINED,
             buffer_classes: [Value::UNDEFINED; 2],
             typed_arrays: Vec::new(),
+            all_modules: Vec::new(),
             modules: HashMap::new(),
             abstract_module_source: Value::UNDEFINED,
             last_match: LastMatch::None,
@@ -204,7 +207,8 @@ unsafe impl Trace for Realm {
             regexp_exec,
             buffer_classes,
             typed_arrays,
-            modules,
+            all_modules,
+            modules: _,
             last_match,
             self_hosted,
             abstract_module_source,
@@ -255,7 +259,7 @@ unsafe impl Trace for Realm {
             prototype.trace(tracer);
             class.trace(tracer);
         }
-        modules.values().for_each(|module| module.trace(tracer));
+        all_modules.trace(tracer);
         last_match.trace(tracer);
         protos[..].trace(tracer);
         error_prototypes[..].trace(tracer);

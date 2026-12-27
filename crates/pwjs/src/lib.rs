@@ -42,9 +42,10 @@ use pwjs_syntax::{Arena, ParseErrorKind, Span, parse_script};
 
 pub use loader::FileLoader;
 pub use pwjs_runtime::{
-    ClassBuilder, Context, Error, ErrorKind, Exception, HostData, HostKey as Key,
-    HostObject as Object, HostSymbol as Symbol, HostValue as Value, Interrupt, ModuleLoader,
-    NewTarget, PropertyFlags, SharedBuffer, Tracer, WeakObject, WellKnownSymbol,
+    BytesInfo, ClassBuilder, Context, Error, ErrorKind, Exception, HostData, HostKey as Key,
+    HostModule as Module, HostObject as Object, HostSymbol as Symbol, HostValue as Value,
+    Interrupt, ModuleKind, ModuleLoad, ModuleLoader, NewTarget, PropertyFlags, SharedBuffer,
+    Tracer, Utf16, WeakObject, WellKnownSymbol,
 };
 
 /// Owns the engine state. Belongs to a single thread.
@@ -113,7 +114,8 @@ impl Runtime {
     /// Evaluates `source` as a module, with everything that it imports. Other modules can
     /// import it by `name`, and its own imports are relative to that.
     ///
-    /// Fails if the module waits for something that does not happen.
+    /// Fails if the module waits for something that does not happen, such as a source that
+    /// comes later. [`Context::load_module_source`] is for programs with an event loop.
     pub fn eval_module(&mut self, source: &str, name: &str) -> Result<(), Error> {
         self.vm.run_module(source, name)
     }

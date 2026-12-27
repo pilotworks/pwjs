@@ -16,7 +16,7 @@ use crate::error::{Error, Pending, Throw};
 use crate::host_objects::WeakObjects;
 use crate::jit::Compiler;
 use crate::limits::Interrupt;
-use crate::modules::ModuleLoader;
+use crate::modules::{Graph, LoadKey, ModuleLoader, Waiting};
 use crate::object::{Function, NativeFunction, Object, ObjectKind};
 use crate::promises::Jobs;
 use crate::property::{Attributes, Names, PropertyKey};
@@ -62,6 +62,11 @@ pub struct Vm {
     /// All `FinalizationRegistry` objects that are still alive.
     pub(crate) registries: Vec<Gc<Object>>,
     pub(crate) module_loader: Option<Box<dyn ModuleLoader>>,
+    /// The modules whose source the host hands in later.
+    pub(crate) loads: HashMap<LoadKey, Waiting>,
+    /// What is being loaded, by number.
+    pub(crate) graphs: HashMap<u64, Graph>,
+    pub(crate) last_graph: u64,
     /// The environment of the module that was just started.
     pub(crate) started_module_env: Option<Gc<Environment>>,
     /// Counts the modules that had to wait for something.
@@ -265,6 +270,9 @@ impl Vm {
             kept_alive: Vec::new(),
             registries: Vec::new(),
             module_loader: None,
+            loads: HashMap::new(),
+            graphs: HashMap::new(),
+            last_graph: 0,
             started_module_env: None,
             async_modules: 0,
             identity: Rc::new(()),
@@ -389,7 +397,7 @@ impl Vm {
         self.run_with_jobs(|vm| vm.run_verified(code, source))
     }
 
-    fn run_verified(&mut self, code: CodeBlock, source: Source) -> Result<Value, Throw> {
+    pub(crate) fn run_verified(&mut self, code: CodeBlock, source: Source) -> Result<Value, Throw> {
         self.declare_globals(&code)?;
         // Constants and nested functions are in vectors until this is done.
         let code = self.without_gc(|vm| vm.load(code, &Rc::new(source)));

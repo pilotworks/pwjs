@@ -235,14 +235,14 @@ fn weak_references_do_not_keep_their_target() {
 
 #[test]
 fn buffers_count_as_garbage() {
-    // 300 MB in all. A few buffers that the stack still refers to get old.
-    assert_stays_below(
-        "for (i = 0; i < 3000; i++) x = new Uint8Array(1e5)",
-        20_000_000,
-    );
+    // 300 MB in all. Buffers that the stack still refers to in a collection get old, and stay
+    // until the next major one. So there can be 16 MB of old ones and 8 MB of new ones, and what
+    // the last allocation is over that.
+    const LIMIT: usize = 26_000_000;
+    assert_stays_below("for (i = 0; i < 3000; i++) x = new Uint8Array(1e5)", LIMIT);
     assert_stays_below(
         "for (i = 0; i < 300; i++) { x = new ArrayBuffer(8, { maxByteLength: 1e6 }); x.resize(1e6) }",
-        20_000_000,
+        LIMIT,
     );
 }
 

@@ -274,6 +274,6 @@ let result = runtime.enter(|cx| cx.call(&function, (), &[1.into()]))?;
 - The host holds JS values as `Value`. Numbers and strings are copies. An object is a handle that keeps it alive, and never a `Gc<T>`. Using a value with another runtime panics.
 - `Runtime::enter` and host functions give access to a `Context`, which reads properties and calls functions. Microtasks run at the end of `enter`, `eval` and `eval_module`.
 - The host can define classes, and objects that carry data of its own, which take part in garbage collection. See [host objects](host-objects.md).
-- The host provides a `ModuleLoader`. `FileLoader` is one for files.
+- The host provides a `ModuleLoader`. `FileLoader` is one for files. Loading a module is a `Graph` that counts what is missing, so a loader can also hand in sources later, see [embedding](embedding.md).
 
 See `crates/pwjs/examples/embed.rs` for a complete program.
