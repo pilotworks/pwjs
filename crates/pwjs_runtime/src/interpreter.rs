@@ -3,19 +3,19 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use pwjs_bytecode::{Handler, Instruction, Op};
+use pwjs_bytecode::{Handler, Instruction, Op, Operand};
 use pwjs_gc::{AnyGc, Gc};
 use pwjs_syntax::ast::{Flow, FunctionKind};
 
 use crate::cells::{Accessor, Environment, JsBigInt, JsString, Symbol};
-use crate::code::{CallPath, Code, LoopState};
+use crate::code::{CallPath, Code, LoopState, UnitState};
 use crate::convert::{is_html_dda, number_to_string, to_boolean};
 use crate::error::{ErrorKind, Pending, Throw};
 use crate::ic::{CallIc, Callee};
 use crate::iterators::Iterator;
 use crate::jit::{
-    Class, Compiler, Enter, HELPERS, Kind, LoopCallee, LoopFunction, LoopRequest, Property,
-    Request, THROWN,
+    Class, Compiler, Enter, Failure, HELPERS, Kind, LoopCallee, LoopFunction, LoopRequest,
+    OtherFunction, Property, Request, THROWN, Unit,
 };
 use crate::object::{Function, MappedArguments, Object, ObjectKind, accessor};
 use crate::operators::{is_nullish, strict_equals};
@@ -124,7 +124,7 @@ impl Vm {
             && code.realm == 0
             && code.jit.code.get().is_none()
         {
-            compile_machine_code(code, compiler, self.jit_give_up_at.is_some());
+            compile_machine_code(code, compiler, self.jit_rounds);
         }
     }
 
@@ -142,7 +142,11 @@ impl Vm {
         // of the frame, and the cells that they lead to.
         unsafe {
             let enter = std::mem::transmute::<usize, Enter>(enter);
-            enter(frame.registers(), entry, &raw mut *self) as u32
+            let result = enter(frame.registers(), entry, &raw mut *self);
+            if result >> 32 != 0 {
+                self.unit_failed((result >> 32) as usize - 1);
+            }
+            result as u32
         }
     }
 
@@ -1488,19 +1492,16 @@ fn index_of(key: Value) -> Option<u32> {
 }
 
 /// How many rounds a loop runs in baseline code before it gets optimized.
-const ROUNDS_BEFORE_OPTIMIZING: u32 = 1000;
-const ROUNDS_WHEN_TESTING: u32 = 2;
+pub(crate) const ROUNDS_BEFORE_OPTIMIZING: u32 = 1000;
+/// How many calls are worth as much as a round of a loop. In programs that do not run for long,
+/// compiling functions earlier takes more time than it saves.
+const CALLS_PER_ROUND: u32 = 10;
 /// How many wrong guesses about a loop are fine, and for how many versions of it.
 const MAX_FAILURES: u32 = 50;
 const MAX_VERSIONS: usize = 4;
 
-fn jit_request<'a>(code: &'a Code, ics: &'a [usize], is_test: bool) -> Request<'a> {
+fn jit_request<'a>(code: &'a Code, ics: &'a [usize], rounds: u32) -> Request<'a> {
     let counters = code.jit.loop_counters.get_or_init(|| {
-        let rounds = if is_test {
-            ROUNDS_WHEN_TESTING
-        } else {
-            ROUNDS_BEFORE_OPTIMIZING
-        };
         let counter = Cell::new(rounds);
         vec![counter; code.words.len()].into()
     });
@@ -1516,6 +1517,11 @@ fn jit_request<'a>(code: &'a Code, ics: &'a [usize], is_test: bool) -> Request<'
         keys: code.keys.as_ptr().expose_provenance(),
         handlers: &code.handlers,
         closures: code.functions.as_ptr().expose_provenance(),
+        call_counter: if can_be_unit(code) && code.kind.is_some() {
+            code.jit.call_counter.as_ptr().expose_provenance()
+        } else {
+            0
+        },
         used_params: if code.uses_arguments { code.params } else { 0 },
     }
 }
@@ -1527,12 +1533,17 @@ fn ic_addresses(code: &Code) -> Vec<usize> {
 
 #[cold]
 #[inline(never)]
-fn compile_machine_code(code: &Code, compiler: Compiler, is_test: bool) {
-    let compiled = (compiler.compile)(&jit_request(code, &ic_addresses(code), is_test));
+fn compile_machine_code(code: &Code, compiler: Compiler, rounds: u32) {
+    code.jit
+        .call_counter
+        .set(rounds.saturating_mul(CALLS_PER_ROUND));
+    let compiled = (compiler.compile)(&jit_request(code, &ic_addresses(code), rounds));
     // Only this function sets it.
     let _ = code.jit.code.set(compiled);
     if let Some(Some(compiled)) = code.jit.code.get() {
-        code.jit.entries.set(compiled.entries.as_ptr());
+        let entries = compiled.entries.iter().copied().map(Cell::new);
+        let table = code.jit.entry_table.get_or_init(|| entries.collect());
+        code.jit.entries.set(table.as_ptr().cast());
         if !code.uses_arguments {
             code.jit.direct.set(compiled.entries[0]);
         }
@@ -1554,11 +1565,44 @@ struct FunctionInLoop {
     path: CallPath,
 }
 
-/// Collects a loop's function, and those that it calls and that are small enough. Adds the
-/// cells that the results refer to.
-fn functions_in_loop(
+/// Whether the optimizing compiler can work on parts of the function other than loops.
+fn can_be_unit(code: &Code) -> bool {
+    code.realm == 0 && code.flow == Flow::Normal && !code.uses_arguments && code.evals.is_empty()
+}
+
+/// Returns the positions of the instructions that can come after `start`, without those of
+/// handlers.
+fn positions_after(code: &Code, start: u32) -> Vec<u32> {
+    let mut seen = vec![false; code.words.len()];
+    let mut open = vec![start];
+    while let Some(position) = open.pop() {
+        let Some(i) = Instruction::decode(&code.words, position) else {
+            continue;
+        };
+        if std::mem::replace(&mut seen[position as usize], true) {
+            continue;
+        }
+        for (kind, word) in i.op.word_operands().iter().zip(i.words) {
+            if *kind == Operand::Target {
+                open.push(word);
+            }
+        }
+        if !matches!(
+            i.op,
+            Op::Jump | Op::Loop | Op::Return | Op::ReturnUndefined | Op::Throw
+        ) {
+            open.push(i.end);
+        }
+    }
+    let positions = (0..).zip(seen).filter(|(_, seen)| *seen);
+    positions.map(|(position, _)| position).collect()
+}
+
+/// Collects the function at the top of optimized code, and those that it calls and that are
+/// small enough. Adds the cells that the results refer to.
+fn functions_in(
     code: Gc<Code>,
-    (start, end): (u32, u32),
+    positions: &[u32],
     prototype_epoch: u32,
     cells: &mut Vec<AnyGc>,
 ) -> Vec<FunctionInLoop> {
@@ -1587,13 +1631,12 @@ fn functions_in_loop(
     while index < functions.len() {
         let caller = functions[index].code;
         let decode = |offset| Instruction::decode(&caller.words, offset);
-        let (start, end) = if index == 0 {
-            (start, end)
+        let all: Vec<_> = if index == 0 {
+            positions.iter().copied().filter_map(decode).collect()
         } else {
-            (0, u32::MAX)
+            std::iter::successors(decode(0), |previous| decode(previous.end)).collect()
         };
-        let instructions = std::iter::successors(decode(start), |previous| decode(previous.end));
-        for i in instructions.take_while(|i| i.offset <= end) {
+        for i in all {
             if matches!(i.op, Op::GetNamed | Op::SetNamed | Op::DefineNamed) {
                 let guess = caller.ics[i.words[1] as usize].guess(prototype_epoch, cells);
                 functions[index].properties.push((i.offset, guess));
@@ -1629,6 +1672,15 @@ fn functions_in_loop(
                     let class = constructs.then(|| guess_class(ic, cells));
                     let can_construct = !constructs || callee.is_constructor();
                     if class == Some(None) || !can_construct || !fits(&functions, &callee) {
+                        if !constructs && !callee.uses_arguments {
+                            cells.push(callee.into());
+                            let callee = LoopCallee::Other(OtherFunction {
+                                code: Value::from_cell(callee).to_bits(),
+                                params: callee.params,
+                                registers: callee.registers,
+                            });
+                            functions[index].calls.push((i.offset, callee));
+                        }
                         continue;
                     }
                     let index = add(&mut functions, index, i.offset, callee, cells);
@@ -1723,6 +1775,24 @@ impl Vm {
             counter.set(counter.get() - 1);
             return start;
         }
+        // Once a loop took more than code for loops can do, it stays that way.
+        if code
+            .jit
+            .units
+            .borrow()
+            .iter()
+            .any(|unit| unit.start == start)
+        {
+            // SAFETY: as the caller promises.
+            return match unsafe { self.unit(code, frame, start) } {
+                // SAFETY: the address is from this code.
+                Some(address) => unsafe { self.run_machine_code(&code, frame, address) },
+                None => {
+                    counter.set(u32::MAX);
+                    start
+                }
+            };
+        }
         // SAFETY: as the caller promises.
         let registers = unsafe { frame.slice(0, code.registers) };
         let fits = |state: &LoopState| {
@@ -1768,22 +1838,18 @@ impl Vm {
                 let object_structure = self.root_structure(Some(self.realm.object_prototype));
                 let mut cells = vec![object_structure.into()];
                 let epoch = self.prototype_epoch;
-                let functions = functions_in_loop(code, (start, end), epoch, &mut cells);
+                let decode = |offset| Instruction::decode(&code.words, offset);
+                let positions = std::iter::successors(decode(start), |i| decode(i.end));
+                let positions = positions.map(|i| i.offset).take_while(|at| *at <= end);
+                let positions: Vec<_> = positions.collect();
+                let functions = functions_in(code, &positions, epoch, &mut cells);
                 let failed = failed.iter().filter_map(|(path, failure)| {
                     let index = functions.iter().position(|f| f.path == *path)?;
                     Some((index, *failure))
                 });
                 let failed: Vec<_> = failed.collect();
-                let parts = functions.iter().map(|function| LoopFunction {
-                    request: jit_request(&function.code, &function.ics, false),
-                    code: Value::from_cell(function.code).to_bits(),
-                    params: function.code.params,
-                    registers: function.code.registers,
-                    calls: &function.calls,
-                    properties: &function.properties,
-                });
                 let compiled = (compiler.compile_loop)(&LoopRequest {
-                    functions: &parts.collect::<Vec<_>>(),
+                    functions: &loop_functions(&functions, self.jit_rounds),
                     start,
                     end,
                     kinds: &kinds,
@@ -1791,12 +1857,23 @@ impl Vm {
                     object_structure: AnyGc::from(object_structure).addr() as u64,
                     array_iterator_next: self.realm.array_iterator_next.to_bits(),
                     give_up_at: self.jit_give_up_at,
+                    unit: None,
                 });
                 if let Some(at) = &mut self.jit_give_up_at {
                     *at += 1;
                 }
+                if self.logs_jit {
+                    let name = &code.name;
+                    let result = compiled.as_ref().map_or("failed", |_| "optimized");
+                    eprintln!("loop at {start} to {end} in {name:?}, version {count}: {result}");
+                }
                 let Some(compiled) = compiled else {
-                    return give_up();
+                    // SAFETY: as the caller promises.
+                    return match unsafe { self.compile_unit(code, frame, start) } {
+                        // SAFETY: the address is from this code.
+                        Some(address) => unsafe { self.run_machine_code(&code, frame, address) },
+                        None => give_up(),
+                    };
                 };
                 let state = Rc::new(LoopState {
                     kinds,
@@ -1831,6 +1908,184 @@ impl Vm {
         }
         exit.position
     }
+}
+
+impl Vm {
+    /// Returns the address of optimized code for a function that was just called.
+    ///
+    /// # Safety
+    ///
+    /// `frame` must be the top of the stack and belong to `code`.
+    pub(crate) unsafe fn optimize_function(
+        &mut self,
+        code: Gc<Code>,
+        frame: Frame,
+    ) -> Option<usize> {
+        // SAFETY: as the caller promises.
+        let address = unsafe { self.unit(code, frame, 0) };
+        if address.is_none() {
+            code.jit.call_counter.set(u32::MAX);
+        }
+        address
+    }
+
+    /// Returns the address of the unit that starts at a position, or compiles one if there is
+    /// none that works well.
+    ///
+    /// # Safety
+    ///
+    /// `frame` must be the top of the stack and belong to `code`, and be about to go on at
+    /// `start`.
+    unsafe fn unit(&mut self, code: Gc<Code>, frame: Frame, start: u32) -> Option<usize> {
+        let units = code.jit.units.borrow();
+        let found = units.iter().rev().find(|unit| unit.start == start);
+        if let Some(unit) = found
+            && unit.failures.get() <= MAX_FAILURES
+        {
+            return Some(unit.code.entries[0].1);
+        }
+        drop(units);
+        // SAFETY: as the caller promises.
+        unsafe { self.compile_unit(code, frame, start) }
+    }
+
+    /// # Safety
+    ///
+    /// As for [`Self::unit`].
+    unsafe fn compile_unit(&mut self, code: Gc<Code>, frame: Frame, start: u32) -> Option<usize> {
+        let (compiler, _) = self.jit_compiler?;
+        if !can_be_unit(&code) {
+            return None;
+        }
+        // SAFETY: as the caller promises.
+        let registers = unsafe { frame.slice(0, code.registers) };
+        let mut kinds: Box<[_]> = registers.iter().map(|value| Kind::of(*value)).collect();
+        let mut failed = Vec::new();
+        let mut count = 0;
+        for unit in code.jit.units.borrow().iter() {
+            if unit.start == start {
+                count += 1;
+                failed.extend(unit.failed.borrow().iter().cloned());
+                for (kind, old) in kinds.iter_mut().zip(&*unit.kinds.borrow()) {
+                    *kind = kind.join(*old);
+                }
+            }
+        }
+        if count >= MAX_VERSIONS {
+            return None;
+        }
+        let object_structure = self.root_structure(Some(self.realm.object_prototype));
+        let mut cells = vec![object_structure.into()];
+        let positions = positions_after(&code, start);
+        let functions = functions_in(code, &positions, self.prototype_epoch, &mut cells);
+        let failed = failed.iter().filter_map(|(path, failure): &(CallPath, _)| {
+            let index = functions.iter().position(|f| f.path == *path)?;
+            Some((index, *failure))
+        });
+        let failed: Vec<_> = failed.collect();
+        self.jit_last_unit += 1;
+        let number = self.jit_last_unit;
+        let start_time = std::time::Instant::now();
+        let compiled = (compiler.compile_unit)(&LoopRequest {
+            functions: &loop_functions(&functions, self.jit_rounds),
+            start,
+            end: u32::MAX,
+            kinds: &kinds,
+            failed: &failed,
+            object_structure: AnyGc::from(object_structure).addr() as u64,
+            array_iterator_next: self.realm.array_iterator_next.to_bits(),
+            give_up_at: self.jit_give_up_at,
+            unit: Some(Unit {
+                positions: &positions,
+                number,
+            }),
+        });
+        if let Some(at) = &mut self.jit_give_up_at {
+            *at += 1;
+        }
+        if self.logs_jit {
+            let name = &code.name;
+            let result = compiled.as_ref().map_or("failed", |_| "optimized");
+            let time = start_time.elapsed();
+            eprintln!("unit from {start} in {name:?}, version {count}: {result} in {time:?}");
+        }
+        let compiled = compiled?;
+        code.jit.install(&compiled);
+        let address = compiled.entries[0].1;
+        code.jit.units.borrow_mut().push(Rc::new(UnitState {
+            number,
+            start,
+            kinds: RefCell::new(kinds),
+            code: compiled,
+            cells: cells.into(),
+            paths: functions.into_iter().map(|f| f.path).collect(),
+            failures: Cell::new(0),
+            failed: RefCell::default(),
+        }));
+        Some(address)
+    }
+
+    /// Remembers that the last unit that ran made a wrong guess.
+    #[cold]
+    fn unit_failed(&mut self, index: usize) {
+        let mut frame = self.top_frame;
+        // The function can be one that is a part of the unit.
+        while let Some(current) = frame {
+            // SAFETY: the frame and its callers are on the stack.
+            let (code, caller) = unsafe { (current.code(), current.caller()) };
+            let units = code.jit.units.borrow();
+            let found = units
+                .iter()
+                .find(|unit| unit.number == self.jit_failed_unit);
+            let Some(unit) = found.cloned() else {
+                frame = caller;
+                continue;
+            };
+            drop(units);
+            let (function, failure) = unit.code.failures[index];
+            if failure.position == Failure::ENTRY {
+                // SAFETY: as above.
+                let registers = unsafe { current.slice(0, code.registers) };
+                for (kind, value) in unit.kinds.borrow_mut().iter_mut().zip(registers) {
+                    *kind = kind.join(Kind::of(*value));
+                }
+            } else {
+                let failure = (unit.paths[function].clone(), failure);
+                let mut failed = unit.failed.borrow_mut();
+                if !failed.contains(&failure) {
+                    failed.push(failure);
+                }
+            }
+            unit.failures.set(unit.failures.get() + 1);
+            if self.logs_jit && unit.failures.get() == MAX_FAILURES + 1 {
+                let (start, name) = (unit.start, &code.name);
+                let i = Instruction::decode(&code.words, failure.position);
+                let op = i.filter(|_| function == 0).map(|i| i.op);
+                eprintln!("unit from {start} in {name:?} was wrong too often, last at {op:?}");
+            }
+            if unit.failures.get() == MAX_FAILURES + 1 {
+                code.jit.uninstall(&unit.code);
+                if unit.start == 0 {
+                    // The next call gets another version.
+                    code.jit.call_counter.set(0);
+                }
+            }
+            return;
+        }
+        unreachable!("the unit belongs to a function that is running");
+    }
+}
+
+fn loop_functions(functions: &[FunctionInLoop], rounds: u32) -> Vec<LoopFunction<'_>> {
+    let parts = functions.iter().map(|function| LoopFunction {
+        request: jit_request(&function.code, &function.ics, rounds),
+        code: Value::from_cell(function.code).to_bits(),
+        params: function.code.params,
+        registers: function.code.registers,
+        calls: &function.calls,
+        properties: &function.properties,
+    });
+    parts.collect()
 }
 
 fn key_of(code: &Code, constant: u32) -> PropertyKey {

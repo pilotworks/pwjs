@@ -1,0 +1,14 @@
+recursion 6765
+calls as arguments 21
+values across calls 2147483669.991211 NaN
+types 1505,3005.5,n44996,n59996
+exceptions 50.5,1029.5,3230.5,at 605,6410.5,8014.5,9590.5,11194.5
+interpreter objecttruefalse1500a1498 objecttruetrue1.501-0.5
+constructors 1130520 TypeError 0
+objects 1130250
+callees 17,17,15,15,16,16,r412,r412,30,30
+loops 10440
+stack 5000 RangeError 5
+arguments 3402750
+native 0,3,6,9,12 3,1,2
+digits 608834175963287.2 608834175963287.8 5e-324

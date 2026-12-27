@@ -58,6 +58,7 @@ scripts! {
     strict_globals,
     tail_calls,
     typed_arrays,
+    whole_functions,
     using,
 }
 

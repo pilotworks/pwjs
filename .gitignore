@@ -4,3 +4,5 @@
 /compat/node_modules
 /compat/out
 /compat/package-lock.json
+/fuzz/found
+__pycache__

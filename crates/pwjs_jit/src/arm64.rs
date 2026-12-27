@@ -388,18 +388,7 @@ impl Assembler {
         self.or32(dst, src, src);
     }
 
-    /// Creates a stack frame, and saves the registers from 19 to 24 in it.
-    pub fn save_registers(&mut self) {
-        self.code
-            .extend([0xA9BC_7BFD, 0xA901_53F3, 0xA902_5BF5, 0xA903_63F7]);
-    }
-
-    pub fn restore_registers(&mut self) {
-        self.code
-            .extend([0xA943_63F7, 0xA942_5BF5, 0xA941_53F3, 0xA8C4_7BFD]);
-    }
-
-    /// Like [`Self::save_registers`], for all registers that belong to the caller.
+    /// Saves all registers that belong to the caller.
     pub fn save_all_registers(&mut self) {
         self.code.extend([
             0xA9B5_7BFD, // stp x29, x30, [sp, #-176]!

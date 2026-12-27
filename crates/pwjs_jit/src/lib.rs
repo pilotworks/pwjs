@@ -19,6 +19,7 @@ mod optimizing;
 pub const COMPILER: Option<Compiler> = Some(Compiler {
     compile: baseline::compile,
     compile_loop: optimizing::compile,
+    compile_unit: optimizing::compile_unit,
 });
 #[cfg(not(all(target_arch = "aarch64", target_os = "macos")))]
 pub const COMPILER: Option<Compiler> = None;

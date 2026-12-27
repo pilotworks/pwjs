@@ -12,9 +12,9 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 | M5 | Generators, Promises, async | Done |
 | M6 | Modules, RegExp, Proxy, TypedArray | Done |
 | M7 | Fast interpreter | Done |
-| M8 | Baseline JIT | In progress: complete on ARM64, x86-64 is missing |
+| M8 | Baseline JIT | In progress: complete on macOS with ARM64, x86-64 and Linux are missing |
 | M9 | Generational GC | Done |
-| M10 | Optimizing JIT | Done on ARM64, for loops |
+| M10 | Optimizing JIT | Done on macOS with ARM64 |
 
 **The first usable version is the end of M6.** From M7 on, the work is performance.
 
@@ -103,7 +103,7 @@ Milestones are done in order. A milestone is complete when all of its criteria a
 
 - SSA IR, type speculation, inlining, deopt.
 
-**Done when:** a mode that forces a deopt at every guard still gives correct results, and differential fuzzing between tiers has no known mismatch left.
+**Done when:** a mode that forces a deopt at every guard still gives correct results, and differential fuzzing between tiers has no known mismatch left. `fuzz/run.py` does the fuzzing, see [testing](testing.md#fuzzing).
 
 ## Main risks
 

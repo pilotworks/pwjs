@@ -195,6 +195,17 @@ pub enum Op {
     AddStrings,
     /// Calls the function of the engine at this index in the program.
     CallNative(usize),
+    /// Calls another function, and goes on once that returns. The number is an index into
+    /// `Graph::calls`. Gets the callee, the arguments, and what to save.
+    Call(usize),
+    /// Leaves an instruction to the interpreter, and goes on afterwards.
+    Interpret,
+    /// The unit goes on here, at this position, after other code ran.
+    Resume(u32),
+    /// Leaves if the value is `undefined`.
+    CheckDefined,
+    /// Leaves if the stack has too little room for the functions that are a part of the unit.
+    CheckStack,
     /// Leaves the loop if the script has to stop.
     CheckInterrupt,
     /// For testing: leaves the loop when it runs for the last time.
@@ -220,6 +231,11 @@ impl Op {
             | Self::CloseArrayIterator
             | Self::StoreEnv(_)
             | Self::StoreGlobal(_)
+            | Self::Call(_)
+            | Self::Interpret
+            | Self::Resume(_)
+            | Self::CheckDefined
+            | Self::CheckStack
             | Self::CheckInterrupt
             | Self::CountDown => Repr::None,
             Self::Int(_)
@@ -324,9 +340,23 @@ impl Op {
                 | Self::StoreGlobal(_)
                 | Self::AddStrings
                 | Self::CallNative(_)
+                | Self::Call(_)
+                | Self::Interpret
+                | Self::Resume(_)
+                | Self::CheckStack
                 | Self::CheckInterrupt
                 | Self::CountDown
         )
+    }
+
+    /// Whether other code runs here, so that all values are lost afterwards.
+    pub fn is_barrier(self) -> bool {
+        matches!(self, Self::Call(_) | Self::Interpret | Self::Resume(_))
+    }
+
+    /// Whether the value is created wherever something needs it.
+    pub fn is_constant(self) -> bool {
+        matches!(self, Self::Constant(_) | Self::Int(_))
     }
 }
 
@@ -350,6 +380,27 @@ pub enum End {
         no: BlockId,
     },
     Leave(usize),
+    /// Goes on with `next`. But if the last instruction left the unit, the interpreter does
+    /// that one and comes back at `resume`.
+    Resumable {
+        next: BlockId,
+        resume: BlockId,
+    },
+    /// Returns from the function of a unit. If the interpreter has to do that, it goes on at
+    /// the exit.
+    Return {
+        value: Id,
+        exit: usize,
+    },
+}
+
+/// A call of a function that is not a part of the unit.
+#[derive(Debug, Clone)]
+pub struct Call {
+    /// The index of the instruction in the program.
+    pub node: usize,
+    /// The registers for the last arguments of the operation.
+    pub saved: Vec<u16>,
 }
 
 #[derive(Debug, Clone)]
@@ -399,6 +450,7 @@ pub struct Graph {
     pub loops: Vec<Loop>,
     pub snapshots: Vec<Snapshot>,
     pub exits: Vec<Exit>,
+    pub calls: Vec<Call>,
     /// By operation: whether this creates or changes an object that only snapshots use. Such
     /// an object is only created when the loop is left.
     pub is_virtual: Vec<bool>,
@@ -477,7 +529,8 @@ impl Graph {
         match self.blocks[block].end {
             End::Jump(next) => [Some(next), None],
             End::Branch { yes, no, .. } => [Some(yes), Some(no)],
-            End::Leave(_) => [None, None],
+            End::Resumable { next, resume } => [Some(next), Some(resume)],
+            End::Leave(_) | End::Return { .. } => [None, None],
         }
     }
 

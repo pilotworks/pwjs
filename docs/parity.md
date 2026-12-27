@@ -116,9 +116,9 @@ The contents of `error.stack` are not standardized, so test262 cannot judge them
 | Value | pointer tagging | NaN-boxing | NaN-boxing | M1 | ✅ |
 | Hidden class | Map | Structure | Structure | M2 | ✅ |
 | Inline cache | yes | yes | yes | M7 | ✅ |
-| Baseline JIT | Sparkplug | Baseline | yes, only on ARM64 so far | M8 | 🟡 |
+| Baseline JIT | Sparkplug | Baseline | yes, only on macOS with ARM64 so far | M8 | 🟡 |
 | Mid-tier JIT | Maglev | DFG | no | | ⛔ |
-| Optimizing JIT | TurboFan | FTL | yes, only for loops so far | M10 | 🟡 |
+| Optimizing JIT | TurboFan | FTL | yes, only on macOS with ARM64 so far | M10 | 🟡 |
 | Generational GC | yes, moving | yes, non-moving | yes, non-moving | M9 | ✅ |
 | Concurrent GC | yes | yes | unscheduled | | ⬜ |
 | Background-thread JIT | yes | yes | unscheduled | | ⬜ |

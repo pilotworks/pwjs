@@ -7,7 +7,7 @@ use std::ops::Range;
 use pwjs_bytecode::{Instruction, Op, Operand};
 use pwjs_runtime::Value;
 use pwjs_runtime::jit::{
-    Class, Failure, Intrinsic, Kind, LoopCallee, LoopFunction, LoopRequest, Property,
+    Class, Failure, Intrinsic, Kind, LoopCallee, LoopFunction, LoopRequest, OtherFunction, Property,
 };
 
 use super::live::{Live, live_registers};
@@ -15,6 +15,7 @@ use crate::baseline::HEADER_WORDS;
 
 /// Bigger loops are not worth the time.
 const MAX_INSTRUCTIONS: usize = 600;
+const MAX_INSTRUCTIONS_IN_UNIT: usize = 1200;
 /// All registers must have a small offset.
 const MAX_REGISTERS: usize = 4000;
 
@@ -58,6 +59,13 @@ pub enum Step {
     /// Nothing that this compiler can do. That is fine if no code gets there, such as in the
     /// handler of an exception.
     Unsupported,
+    // The next ones are only for units.
+    /// Call a function that is not a part of the unit.
+    Call,
+    /// Let the interpreter do it, and go on afterwards.
+    Interpret,
+    /// Return from the function of the unit.
+    Finish,
     /// Leave the loop. This never happened before, or it ends the loop anyway.
     Leave { is_expected: bool },
 }
@@ -83,6 +91,8 @@ pub struct Site {
 pub struct Program<'a> {
     pub request: &'a LoopRequest<'a>,
     pub nodes: Vec<Node>,
+    /// The index of the instruction to start with.
+    pub first: usize,
     pub sites: Vec<Site>,
     /// How many registers there are, with those of all functions.
     pub count: usize,
@@ -91,6 +101,14 @@ pub struct Program<'a> {
     /// The types before each instruction. `None` if nothing leads there.
     pub types: Vec<Option<Vec<Type>>>,
     pub live: Vec<Live>,
+    /// The code cells of functions that must not become a part of a unit.
+    banned: &'a [u64],
+}
+
+/// Finds what belongs to an instruction in a list that is sorted by position.
+fn find_at<T: Copy>(list: &[(u32, T)], position: u32) -> Option<T> {
+    let at = list.binary_search_by_key(&position, |(other, _)| *other);
+    Some(list[at.ok()?].1)
 }
 
 pub fn is_call(op: Op) -> bool {
@@ -203,46 +221,170 @@ pub fn arguments(i: &Instruction) -> Range<u16> {
 }
 
 impl<'a> Program<'a> {
-    pub fn new(request: &'a LoopRequest<'a>) -> Option<Self> {
+    /// Returns the code cells of functions if the problem is that they became a part of a unit.
+    pub fn new(request: &'a LoopRequest<'a>, banned: &'a [u64]) -> Result<Self, Vec<u64>> {
         let functions = request.functions.len();
         let mut program = Self {
             request,
             nodes: Vec::new(),
+            first: 0,
+            banned,
             sites: vec![Site::default(); functions],
             count: request.kinds.len(),
             index: HashMap::new(),
             types: Vec::new(),
-            live: request.functions.iter().map(live_registers).collect(),
+            live: Vec::new(),
         };
-        program.add_function(0, request.start, request.end)?;
+        let words = request.functions[0].request.words;
+        let decode = |offset| Instruction::decode(words, offset);
+        let instructions: Vec<_> = match request.unit {
+            Some(unit) => unit.positions.iter().copied().filter_map(decode).collect(),
+            None => std::iter::successors(decode(request.start), |i| decode(i.end))
+                .take_while(|i| i.offset <= request.end)
+                .collect(),
+        };
+        program.add_function(0, instructions).ok_or_else(Vec::new)?;
         for (index, node) in program.nodes.iter().enumerate() {
             // An instruction can take several steps.
             let place = (node.function, node.i.offset);
             program.index.entry(place).or_insert(index);
         }
+        program.first = program.index[&(0, request.start)];
         program.types = vec![None; program.nodes.len()];
         program.infer();
         let is_reached = program.types.iter().map(Option::is_some);
-        let is_possible = is_reached
+        let problems = is_reached
             .zip(&program.nodes)
-            .all(|(is_reached, node)| !is_reached || node.step != Step::Unsupported);
-        is_possible.then_some(program)
+            .filter(|(is_reached, node)| *is_reached && node.step == Step::Unsupported);
+        let problems: Vec<_> = problems.map(|(_, node)| node.function).collect();
+        if problems.is_empty() {
+            let mut is_used = vec![false; functions];
+            program
+                .nodes
+                .iter()
+                .for_each(|node| is_used[node.function] = true);
+            let functions = request.functions.iter().zip(is_used);
+            let live = functions.map(|(function, is_used)| {
+                if is_used {
+                    live_registers(function)
+                } else {
+                    Live::new()
+                }
+            });
+            program.live = live.collect();
+            return Ok(program);
+        }
+        if !program.is_unit() || problems.contains(&0) {
+            return Err(Vec::new());
+        }
+        let codes = problems.iter().map(|function| program.part(*function).code);
+        Err(codes.collect())
     }
 
-    /// Adds the instructions between two positions, with those of the functions they call.
-    fn add_function(&mut self, function: usize, start: u32, end: u32) -> Option<()> {
+    pub fn is_unit(&self) -> bool {
+        self.request.unit.is_some()
+    }
+
+    /// Returns the function that a call always leads to, if it is not a part of the unit.
+    pub fn other_function(&self, node: &Node) -> Option<OtherFunction> {
+        match find_at(self.part(node.function).calls, node.i.offset)? {
+            LoopCallee::Other(function) => Some(function),
+            LoopCallee::Function(index) => {
+                let part = self.part(index);
+                Some(OtherFunction {
+                    code: part.code,
+                    params: part.params,
+                    registers: part.registers,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a call leads to functions that cannot become a part of the code.
+    fn is_banned(&self, callee: LoopCallee) -> bool {
+        let is_banned = |index: &usize| self.banned.contains(&self.part(*index).code);
+        match callee {
+            LoopCallee::Other(_) => true,
+            LoopCallee::Function(index) | LoopCallee::Class { index, .. } => is_banned(&index),
+            LoopCallee::Several(all) => all.iter().flatten().any(is_banned),
+            LoopCallee::Unknown | LoopCallee::Native | LoopCallee::Intrinsic { .. } => false,
+        }
+    }
+
+    /// Whether a guess about an instruction was wrong before, and another one will not help.
+    /// Then its function works better on its own, where that is no reason to leave.
+    fn is_hopeless(&self, function: usize, i: &Instruction) -> bool {
+        let failure = Failure {
+            position: i.offset,
+            was_early: false,
+        };
+        let is_arithmetic = matches!(
+            i.op,
+            Op::Add | Op::Sub | Op::Mul | Op::Rem | Op::Negate | Op::Increment | Op::Decrement
+        );
+        let is_number = is_arithmetic || matches!(i.op, Op::UShr | Op::BitOr);
+        !is_number && !is_call(i.op) && self.request.failed.contains(&(function, failure))
+    }
+
+    /// What to do for an instruction in the function of a unit, if it is not the same as for a
+    /// loop.
+    fn step_in_unit(&self, i: &Instruction, callee: Option<LoopCallee>) -> Option<Step> {
+        Some(match i.op {
+            Op::Return | Op::ReturnUndefined => Step::Finish,
+            Op::Throw => Step::Leave { is_expected: true },
+            Op::CheckConstructs => Step::Normal,
+            // The unit starts in the middle of this loop, which would give it two ways in.
+            Op::Loop if i.words[0] < self.request.start && self.request.start <= i.offset => {
+                Step::Leave { is_expected: true }
+            }
+            _ if is_call(i.op) => {
+                if callee.is_some_and(|callee| !self.is_banned(callee)) {
+                    return None;
+                }
+                // Tier 2 does not do this one either.
+                if i.op == Op::SuperCall {
+                    Step::Interpret
+                } else {
+                    Step::Call
+                }
+            }
+            _ if is_supported(i) => return None,
+            _ if i.op.word_operands().contains(&Operand::Target) => {
+                Step::Leave { is_expected: true }
+            }
+            _ => Step::Interpret,
+        })
+    }
+
+    /// Adds instructions of a function, with those of the functions they call.
+    fn add_function(&mut self, function: usize, instructions: Vec<Instruction>) -> Option<()> {
         let part = &self.request.functions[function];
-        let words = part.request.words;
         let base = self.sites[function].base;
-        let decode = |offset| Instruction::decode(words, offset);
-        let instructions = std::iter::successors(decode(start), |previous| decode(previous.end));
-        for original in instructions.take_while(|i| i.offset <= end) {
+        for original in instructions {
+            if self.nodes.len() > self.max_instructions() {
+                return None;
+            }
             let i = move_operands(original, base)?;
-            let callee = part
-                .calls
-                .iter()
-                .find(|(position, _)| *position == i.offset);
-            let step = match (i.op, callee.map(|(_, callee)| *callee)) {
+            let callee = find_at(part.calls, i.offset);
+            let other = (self.is_unit() && function == 0)
+                .then(|| self.step_in_unit(&i, callee))
+                .flatten();
+            if let Some(step) = other {
+                self.nodes.push(Node { i, function, step });
+                continue;
+            }
+            if callee.is_some_and(|callee| self.is_banned(callee)) {
+                let step = Step::Unsupported;
+                self.nodes.push(Node { i, function, step });
+                continue;
+            }
+            if self.is_unit() && function != 0 && self.is_hopeless(function, &i) {
+                let step = Step::Unsupported;
+                self.nodes.push(Node { i, function, step });
+                continue;
+            }
+            let step = match (i.op, callee) {
                 (_, Some(LoopCallee::Unknown)) => Step::Leave { is_expected: false },
                 (_, Some(LoopCallee::Native)) => Step::CallNative,
                 (
@@ -269,7 +411,7 @@ impl<'a> Program<'a> {
                     }
                 }
                 // These become several steps below.
-                (_, Some(LoopCallee::Several(_))) => Step::Unsupported,
+                (_, Some(LoopCallee::Several(_) | LoopCallee::Other(_))) => Step::Unsupported,
                 (_, Some(LoopCallee::Function(callee))) => Step::Enter {
                     callee,
                     class: None,
@@ -287,7 +429,7 @@ impl<'a> Program<'a> {
                 _ if is_supported(&i) => Step::Normal,
                 _ => Step::Unsupported,
             };
-            if let Some(LoopCallee::Several(callees)) = callee.map(|(_, callee)| *callee) {
+            if let Some(LoopCallee::Several(callees)) = callee {
                 let callees: Vec<_> = callees.into_iter().flatten().collect();
                 for (at, &callee) in callees.iter().enumerate() {
                     let choice = self.nodes.len();
@@ -309,11 +451,16 @@ impl<'a> Program<'a> {
                 continue;
             }
             self.nodes.push(Node { i, function, step });
-            if self.nodes.len() > MAX_INSTRUCTIONS {
-                return None;
-            }
         }
         Some(())
+    }
+
+    fn max_instructions(&self) -> usize {
+        if self.is_unit() {
+            MAX_INSTRUCTIONS_IN_UNIT
+        } else {
+            MAX_INSTRUCTIONS
+        }
     }
 
     /// Adds a call, given as it is in the bytecode, and the function it leads to.
@@ -335,14 +482,17 @@ impl<'a> Program<'a> {
         let callee_base = usize::from(base) + registers + HEADER_WORDS;
         let end = callee_base + self.request.functions[callee].registers as usize;
         self.count = self.count.max(end);
-        if end > MAX_REGISTERS || self.nodes.len() > MAX_INSTRUCTIONS {
+        if end > MAX_REGISTERS || self.nodes.len() > self.max_instructions() {
             return None;
         }
         self.sites[callee] = Site {
             base: callee_base as u16,
             call: Some((function, call)),
         };
-        self.add_function(callee, 0, u32::MAX)
+        let words = self.request.functions[callee].request.words;
+        let decode = |offset| Instruction::decode(words, offset);
+        let instructions = std::iter::successors(decode(0), |previous| decode(previous.end));
+        self.add_function(callee, instructions.collect())
     }
 
     /// Whether a function is there because of `new`.
@@ -379,11 +529,7 @@ impl<'a> Program<'a> {
 
     pub fn property(&self, node: &Node) -> Property {
         let properties = self.part(node.function).properties;
-        let at = |(position, _): &&(u32, Property)| *position == node.i.offset;
-        properties
-            .iter()
-            .find(at)
-            .map_or(Property::Unknown, |(_, property)| *property)
+        find_at(properties, node.i.offset).unwrap_or(Property::Unknown)
     }
 
     /// Returns where the caller of a function goes on.
@@ -424,8 +570,8 @@ impl<'a> Program<'a> {
 
     /// Finds the types before each instruction, by following the code until nothing changes.
     fn infer(&mut self) {
-        let mut open = vec![0];
-        self.types[0] = Some(self.initial_types());
+        let mut open = vec![self.first];
+        self.types[self.first] = Some(self.initial_types());
         while let Some(at) = open.pop() {
             let mut types = self.types[at].clone().expect("something led here");
             self.transfer(&self.nodes[at], &mut types);
@@ -445,10 +591,27 @@ impl<'a> Program<'a> {
         }
     }
 
+    /// Whether a unit goes on right after this instruction when the interpreter had to do it.
+    /// That is for those where a guess was wrong before. The others start another version.
+    pub fn is_resumable(&self, node: &Node) -> bool {
+        self.is_unit()
+            && node.function == 0
+            && matches!(
+                node.step,
+                Step::Normal | Step::CallNative | Step::Intrinsic { .. }
+            )
+            && !node.i.op.word_operands().contains(&Operand::Target)
+            && self.has_failed(node)
+    }
+
     /// Whether an instruction decides which one comes next.
     pub fn ends_block(&self, node: &Node) -> bool {
+        if self.is_resumable(node) {
+            return true;
+        }
         match node.step {
             Step::Return | Step::Choose { .. } | Step::Leave { .. } | Step::Unsupported => true,
+            Step::Call | Step::Interpret | Step::Finish => true,
             Step::Normal => matches!(
                 node.i.op,
                 Op::Jump
@@ -470,10 +633,12 @@ impl<'a> Program<'a> {
         let target = || self.index.get(&(node.function, node.i.words[0])).copied();
         let next = Some(at + 1).filter(|next| *next < self.nodes.len());
         match node.step {
-            Step::Leave { .. } | Step::Unsupported => [None, None],
+            Step::Leave { .. } | Step::Unsupported | Step::Finish => [None, None],
+            Step::Call | Step::Interpret => [None, next],
             Step::Return => [Some(self.way_back(node.function)), None],
             Step::Choose { other, .. } => [Some(other), next],
             Step::Normal if matches!(node.i.op, Op::Jump | Op::Loop) => [target(), None],
+            _ if self.is_resumable(node) => [None, next],
             _ if self.ends_block(node) => [target(), next],
             _ => [None, next],
         }
@@ -486,7 +651,19 @@ impl<'a> Program<'a> {
         match node.step {
             Step::Normal => {}
             Step::Nothing | Step::Choose { .. } | Step::Leave { .. } | Step::Unsupported => return,
-            Step::CallNative => {
+            Step::Finish => return,
+            Step::Interpret => {
+                for (kind, register) in i.op.narrow_operands().iter().zip(i.narrow) {
+                    if *kind == Operand::Dst {
+                        types[usize::from(register)] = Type::Any;
+                    }
+                }
+                for register in i.more_registers().into_iter().flatten() {
+                    types[register as usize] = Type::Any;
+                }
+                return;
+            }
+            Step::CallNative | Step::Call => {
                 types[a] = Type::Any;
                 return;
             }

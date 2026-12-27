@@ -12,6 +12,7 @@ The testing strategy. Not all tools described here exist yet; the "From" column 
 | ASan | memory errors | M1 |
 | Benchmarks | slowdowns | M7 |
 | Cross-tier comparison | JIT results that differ from the interpreter | M8 |
+| Fuzzing of the JIT | the same, for programs that nobody would write | M10 |
 
 ## test262
 
@@ -88,9 +89,17 @@ RUSTC_BOOTSTRAP=1 RUSTFLAGS=-Zsanitizer=address ASAN_OPTIONS=detect_stack_use_af
 
 ## Fuzzing
 
-1. **Parser**: `cargo-fuzz` with arbitrary bytes. It must not panic or hang.
-2. **Whole engine**: generate valid JS programs, possibly with Fuzzilli from M7.
-3. **Differential**: run the same program in the interpreter, baseline and optimizing tiers. The results must match. V8 or JSC can be added to the comparison, after excluding behavior the spec leaves open.
+`fuzz/run.py` writes random programs, runs each in the interpreter and in several modes of the JIT, and compares what they print. It needs Python 3.12. With `--node`, Node has to print the same too:
+
+```bash
+fuzz/run.py --seconds 300 --node node target/release/pwjs
+```
+
+A program with a difference gets smaller until nothing more can go, and ends up in `fuzz/found`. The same seed gives the same program again, as long as `fuzz/generate.py` stays the same.
+
+There are two kinds of programs. A third of them use many features with values of any type. The others are loops over numbers, arrays and objects with a few shapes, where only now and then something is different. **Only the second kind really tests the optimizing compiler**, as it gives up on most of the first. So after changing the generator, check that it still finds something: break the compiler on purpose, such as by leaving out the check for -0 in `MulInt`, and see whether a minute is enough. With only the first kind, five such mistakes stayed hidden. With both, each took a few seconds.
+
+Not there yet: `cargo-fuzz` with arbitrary bytes for the parser.
 
 Every bug found by fuzzing is reduced and added as a regression test.
 
@@ -100,7 +109,9 @@ Every bug found by fuzzing is reduced and added as a regression test.
 |---|---|
 | `PWJS_JIT=0` | runs everything in the interpreter |
 | `PWJS_JIT=1` | compiles every function before its first call |
-| `PWJS_JIT_GIVE_UP=1` | makes the optimized code for each loop give up at another instruction |
+| `PWJS_JIT_ROUNDS=30` | optimizes loops after 30 rounds in baseline code instead of 1000, and functions after 10 times as many calls |
+| `PWJS_JIT_GIVE_UP=1` | makes the optimized code for each loop or unit give up at another instruction |
+| `PWJS_JIT_LOG=1` | tells what gets optimized, and which guesses were wrong too often |
 
 The tests and test262 must give the same results in every mode. Loops with random arithmetic are a good way to compare the modes with each other and with Node, as the types of variables change in ways that nobody would write.
 
@@ -238,6 +249,30 @@ Measured on 2026-12-25 on the same machine, with 4 runs each. `before` is commit
 | strings | 23 | 22 | 20 | 18 | 1.05x | 1.13x | 1.29x |
 | tree | 37 | 37 | 71 | 26 | 1.00x | 0.52x | 1.42x |
 | geometric mean |  |  |  |  | 1.14x | 0.46x | 1.29x |
+
+### Whole functions
+
+Measured on 2026-12-27 on the same machine, with 5 runs each, while other programs used about half of it. `before` is commit `3d6eb3f`, and `now` is the version after it. `jsc` uses more processor time than usual here, as it compiles on other threads.
+
+| Program | before | now | jsc | now speed | jsc speed |
+|---|---|---|---|---|---|
+| allocation | 62 | 64 | 31 | 0.97x | 2.00x |
+| arrays | 13 | 13 | 30 | 1.00x | 0.44x |
+| closures | 26 | 25 | 28 | 1.04x | 0.92x |
+| fib | 38 | 30 | 28 | 1.24x | 1.36x |
+| garbage | 75 | 77 | 66 | 0.97x | 1.14x |
+| inlining | 32 | 30 | 46 | 1.07x | 0.69x |
+| nbody | 19 | 16 | 27 | 1.18x | 0.70x |
+| numeric | 48 | 49 | 56 | 0.98x | 0.85x |
+| polymorphic | 17 | 17 | 20 | 1.00x | 0.84x |
+| properties | 10 | 10 | 17 | 1.05x | 0.61x |
+| regexp | 14 | 15 | 22 | 0.95x | 0.66x |
+| sort | 23 | 25 | 37 | 0.92x | 0.62x |
+| strings | 15 | 15 | 16 | 1.01x | 0.91x |
+| tree | 36 | 24 | 25 | 1.48x | 1.45x |
+| geometric mean |  |  |  | 1.05x | 0.87x |
+
+Recursive functions gain most. Large programs that run for less than a second take as long as before: TypeScript, Babel, Prettier and Terser from `compat/` took 620, 1030, 240 and 180 ms, and now 550, 1040, 240 and 190 ms.
 
 ### QuickJS
 

@@ -6,7 +6,7 @@ use pwjs_bytecode::Op as Code;
 use pwjs_runtime::Value;
 use pwjs_runtime::jit::{Class, Failure, Intrinsic, Kind, Property};
 
-use super::graph::{Block, BlockId, End, Exit, Graph, Id, Loop, Op, Repr, Snapshot};
+use super::graph::{Block, BlockId, Call, End, Exit, Graph, Id, Loop, Op, Repr, Snapshot};
 use super::nodes::{Node, Program, Step, Type, arguments};
 use crate::arm64::Cond;
 use crate::baseline::{CALLEE, NEW_TARGET, THIS};
@@ -24,6 +24,8 @@ enum Purpose {
     Edge,
     /// Goes on outside of the loop, at this position of a function.
     Leave(usize, u32),
+    /// Loads everything again after other code ran, to go on at this instruction.
+    Resume(usize),
 }
 
 /// The value of each register. `None` if nothing will read it.
@@ -73,7 +75,9 @@ impl Plan {
                     plan.add_code(at + 1);
                     plan.add_code(other);
                 }
-                Step::Leave { .. } | Step::Unsupported => {}
+                Step::Leave { .. } | Step::Unsupported | Step::Finish => {}
+                Step::Call | Step::Interpret => plan.add_code(at + 1),
+                _ if program.is_resumable(node) => plan.add_code(at + 1),
                 _ => {
                     if let Ok(target) = target(program, node) {
                         plan.add_code(target);
@@ -84,7 +88,15 @@ impl Plan {
                 }
             }
         }
-        let first = *plan.before.get(&0)?;
+        let first = match plan.before.get(&program.first) {
+            Some(before) => *before,
+            // Only a loop has to be one.
+            None if program.is_unit() => {
+                plan.add_code(program.first);
+                plan.code[&program.first]
+            }
+            None => return None,
+        };
         plan.successors[0].push(first);
         for block in 0..plan.purposes.len() {
             match plan.purposes[block] {
@@ -150,7 +162,19 @@ impl Plan {
         };
         let mut successors = Vec::new();
         match node.step {
-            Step::Leave { .. } | Step::Unsupported => {}
+            Step::Leave { .. } | Step::Unsupported | Step::Finish => {}
+            Step::Call | Step::Interpret => {
+                let resume = self.add(Purpose::Resume(last + 1));
+                let next = forward(self, Ok(last + 1));
+                self.successors[resume].push(next);
+                successors.push(resume);
+            }
+            _ if program.is_resumable(node) => {
+                let resume = self.add(Purpose::Resume(last + 1));
+                let next = forward(self, Ok(last + 1));
+                self.successors[resume].push(next);
+                successors.extend([next, resume]);
+            }
             Step::Return => successors.push(forward(self, Ok(program.way_back(node.function)))),
             Step::Choose { other, .. } => {
                 successors.push(forward(self, Ok(last + 1)));
@@ -248,6 +272,7 @@ pub fn build(program: &Program<'_>) -> Option<Graph> {
         loops: Vec::new(),
         snapshots: Vec::new(),
         exits: Vec::new(),
+        calls: Vec::new(),
         is_virtual: Vec::new(),
     };
     let mut builder = Builder {
@@ -297,7 +322,9 @@ impl Builder<'_> {
                 _ => None,
             };
             self.env = match purpose {
+                Purpose::Entry if self.program.is_unit() => self.load_env(self.program.first, true),
                 Purpose::Entry => self.first_env(),
+                Purpose::Resume(at) => self.load_env(at, false),
                 _ if preds.len() == 1 => envs[preds[0]].clone()?,
                 Purpose::Before(at) | Purpose::Code(at) => self.join(at, preds, &envs)?,
                 Purpose::Edge | Purpose::Leave(..) => return None,
@@ -322,7 +349,9 @@ impl Builder<'_> {
                 around.insert(block, values);
             }
             self.graph.blocks[block].end = match purpose {
-                Purpose::Entry | Purpose::Edge => End::Jump(plan.successors[block][0]),
+                Purpose::Entry | Purpose::Edge | Purpose::Resume(_) => {
+                    End::Jump(plan.successors[block][0])
+                }
                 Purpose::Before(at) => {
                     let node = &self.program.nodes[at];
                     let (function, position) = (node.function, node.i.offset);
@@ -400,6 +429,110 @@ impl Builder<'_> {
             env[register] = Some(value);
         }
         env
+    }
+
+    /// Loads the registers that matter at an instruction of a unit, and checks their types.
+    fn load_env(&mut self, at: usize, is_entry: bool) -> Env {
+        let position = self.program.nodes[at].i.offset;
+        // The frame has everything.
+        self.graph.snapshots.push(Snapshot {
+            function: 0,
+            position,
+            values: Vec::new(),
+        });
+        let snapshot = self.graph.snapshots.len() - 1;
+        let mut exit = |is_type: bool| {
+            let failure = Failure {
+                position: Failure::ENTRY,
+                was_early: false,
+            };
+            self.graph.exits.push(Exit {
+                snapshot,
+                failure: (is_type && is_entry).then_some((0, failure)),
+            });
+            self.graph.exits.len() - 1
+        };
+        let (room, types) = (exit(false), exit(true));
+        if !is_entry {
+            self.push(Op::Resume(position), vec![]);
+        }
+        if self.program.count > self.program.request.kinds.len() {
+            let check = self.push(Op::CheckStack, vec![]);
+            self.graph.insts[check.index()].exit = Some(room);
+        }
+        let mut env = vec![None; self.program.count];
+        for register in self.live_at(at) {
+            let mut value = self.push(Op::Register(register), vec![]);
+            let check = match self.repr_at(at, register) {
+                Repr::Int => Some(Op::CheckInt),
+                Repr::Double => Some(Op::CheckNumber),
+                _ => None,
+            };
+            if let Some(check) = check {
+                value = self.push(check, vec![value]);
+                self.graph.insts[value.index()].exit = Some(types);
+            }
+            env[usize::from(register)] = Some(value);
+        }
+        env
+    }
+
+    /// Whether the value is what the frame has for a register.
+    fn is_in_frame(&self, register: u16, value: Id) -> bool {
+        let inst = &self.graph.insts[value.index()];
+        match inst.op {
+            Op::Register(other) => other == register,
+            Op::CheckInt | Op::CheckNumber | Op::CheckNotEmpty | Op::CheckObject => {
+                self.is_in_frame(register, inst.args[0])
+            }
+            _ => false,
+        }
+    }
+
+    /// Adds a call of a function that is not a part of the unit.
+    fn call(&mut self, node: &Node) -> Option<()> {
+        let i = &node.i;
+        let mut args = vec![self.get(i.narrow[1])?];
+        for register in arguments(i) {
+            args.push(self.get(register)?);
+        }
+        // What the function needs once the other one returned or threw an exception.
+        let mut live = super::live::Set::new(self.program.count);
+        let after = &self.program.live[0];
+        if let Some(set) = after.get(&i.end) {
+            live.add_all(set);
+        }
+        live.remove(i.narrow[0].into());
+        for handler in self.program.part(0).request.handlers {
+            if (handler.start..handler.end).contains(&i.offset) {
+                let mut set = after[&handler.target].clone();
+                set.remove(handler.register as usize);
+                live.add_all(&set);
+            }
+        }
+        let mut saved = Vec::new();
+        for register in live.iter() {
+            if self.is_written[register]
+                && let Some(value) = self.env[register]
+                && !self.is_in_frame(register as u16, value)
+            {
+                saved.push(register as u16);
+                args.push(value);
+            }
+        }
+        self.graph.calls.push(Call {
+            node: self.at,
+            saved,
+        });
+        let call = self.push_guard(Op::Call(self.graph.calls.len() - 1), args);
+        self.expect_exit(call);
+        Some(())
+    }
+
+    /// Leaving at an operation does not mean that a guess was wrong.
+    fn expect_exit(&mut self, id: Id) {
+        let exit = self.graph.insts[id.index()].exit.expect("it can leave");
+        self.graph.exits[exit].failure = None;
     }
 
     /// Combines the values from several blocks.
@@ -507,7 +640,7 @@ impl Builder<'_> {
         };
         self.graph.exits.push(Exit {
             snapshot,
-            failure: Some((node.function, failure)),
+            failure: (!self.program.is_resumable(node)).then_some((node.function, failure)),
         });
         let exit = self.graph.exits.len() - 1;
         let id = self.push(op, args);
@@ -599,6 +732,13 @@ impl Builder<'_> {
             if give_up_at.is_some_and(|wanted| wanted % self.program.nodes.len() == at) {
                 self.push_guard(Op::CountDown, vec![]);
             }
+            if self.program.is_resumable(&node) {
+                self.instruction(&node)?;
+                return Some(End::Resumable {
+                    next: plan.successors[block][0],
+                    resume: plan.successors[block][1],
+                });
+            }
             if self.program.ends_block(&node) {
                 return self.end(&node, &plan.successors[block]);
             }
@@ -625,6 +765,29 @@ impl Builder<'_> {
                     failure: (!is_expected).then_some((node.function, failure)),
                 });
                 return Some(End::Leave(self.graph.exits.len() - 1));
+            }
+            Step::Finish => {
+                let value = if i.op == Code::Return {
+                    self.get(a)?
+                } else {
+                    self.constant(Value::UNDEFINED)
+                };
+                let snapshot = self.new_snapshot(0, i.offset);
+                self.graph.exits.push(Exit {
+                    snapshot,
+                    failure: None,
+                });
+                let exit = self.graph.exits.len() - 1;
+                return Some(End::Return { value, exit });
+            }
+            Step::Call => {
+                self.call(node)?;
+                return Some(End::Jump(successors[0]));
+            }
+            Step::Interpret => {
+                let op = self.push_guard(Op::Interpret, vec![]);
+                self.expect_exit(op);
+                return Some(End::Jump(successors[0]));
             }
             Step::Choose { callee, .. } => {
                 let function = self.get(i.narrow[1])?;
@@ -663,8 +826,7 @@ impl Builder<'_> {
         if matches!(i.op, Code::Jump | Code::Loop) {
             if i.op == Code::Loop {
                 let check = self.push_guard(Op::CheckInterrupt, vec![]);
-                let exit = self.graph.insts[check.index()].exit.expect("it can leave");
-                self.graph.exits[exit].failure = None;
+                self.expect_exit(check);
             }
             return Some(End::Jump(successors[0]));
         }
@@ -787,7 +949,13 @@ impl Builder<'_> {
                 self.set(a, result);
                 return Some(());
             }
-            Step::Return | Step::Choose { .. } | Step::Leave { .. } | Step::Unsupported => {
+            Step::Return
+            | Step::Choose { .. }
+            | Step::Leave { .. }
+            | Step::Unsupported
+            | Step::Call
+            | Step::Interpret
+            | Step::Finish => {
                 unreachable!("these end a block")
             }
         }
@@ -903,6 +1071,12 @@ impl Builder<'_> {
                     let value = self.push_guard(Op::CheckNotEmpty, vec![value]);
                     self.set(a, value);
                 }
+                return Some(());
+            }
+            Code::CheckConstructs => {
+                let new_target = self.header(node.function, NEW_TARGET)?;
+                let check = self.push_guard(Op::CheckDefined, vec![new_target]);
+                self.expect_exit(check);
                 return Some(());
             }
             Code::GetEnv => {
@@ -1271,7 +1445,7 @@ impl Builder<'_> {
                 after,
                 slot,
                 epoch,
-            } => {
+            } if !self.has_failed() => {
                 let object = self.push_guard(Op::CheckStructure(before), vec![base]);
                 if let Some(epoch) = epoch {
                     self.push_guard(Op::CheckEpoch(epoch), vec![]);

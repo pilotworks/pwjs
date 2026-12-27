@@ -96,6 +96,10 @@ impl Vm {
             logs_gc,
             jit_compiler: _,
             jit_give_up_at: _,
+            jit_rounds: _,
+            logs_jit: _,
+            jit_last_unit: _,
+            jit_failed_unit: _,
             panic: _,
             object_image: _,
             interrupt: _,
@@ -287,6 +291,9 @@ unsafe impl Trace for Code {
             site.object.get().trace(tracer);
         }
         for (_, state) in &*self.jit.loops.borrow() {
+            state.cells.iter().for_each(|cell| tracer.mark(*cell));
+        }
+        for state in &*self.jit.units.borrow() {
             state.cells.iter().for_each(|cell| tracer.mark(*cell));
         }
     }

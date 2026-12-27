@@ -14,7 +14,7 @@ use pwjs_syntax::{SourceString, SourceText, is_line_terminator};
 use crate::bigints::parse_literal;
 use crate::cells::JsBigInt;
 use crate::ic::{CallIc, PropertyIc};
-use crate::jit::{CompiledCode, Failure, Kind, OptimizedLoop};
+use crate::jit::{CompiledCode, Failure, Kind, OptimizedLoop, OptimizedUnit};
 use crate::object::Object;
 use crate::property::PropertyKey;
 use crate::value::Value;
@@ -123,8 +123,11 @@ pub(crate) struct Code {
 
 /// How far a function is on its way to machine code.
 pub(crate) struct JitState {
-    /// The entries of `code` for machine code, or null.
+    /// Where machine code can start for each position, or 0: in `code`, or in one of the
+    /// `units`. Null if there is none.
     pub entries: Cell<*const usize>,
+    /// What `entries` points to.
+    pub entry_table: OnceCell<Box<[Cell<usize>]>>,
     /// Where machine code can call the function without help, or 0.
     pub direct: Cell<usize>,
     /// Grows with each call and each round of a loop.
@@ -133,6 +136,9 @@ pub(crate) struct JitState {
     pub code: OnceCell<Option<CompiledCode>>,
     /// See `Request::loop_counters`. Empty before the function is compiled.
     pub loop_counters: OnceCell<Box<[Cell<u32>]>>,
+    /// See `Request::call_counter`.
+    pub call_counter: Cell<u32>,
+    pub units: RefCell<Vec<Rc<UnitState>>>,
     /// By the position of the `Loop` instruction.
     pub loops: RefCell<Vec<(u32, Rc<LoopState>)>>,
 }
@@ -141,6 +147,9 @@ impl Default for JitState {
     fn default() -> Self {
         Self {
             entries: Cell::new(std::ptr::null()),
+            entry_table: OnceCell::default(),
+            call_counter: Cell::default(),
+            units: RefCell::default(),
             direct: Cell::new(0),
             heat: Cell::default(),
             code: OnceCell::default(),
@@ -151,10 +160,37 @@ impl Default for JitState {
 }
 
 impl JitState {
-    /// Whether the code of a loop refers to cells.
+    /// Whether optimized code refers to cells.
     pub fn has_cells(&self) -> bool {
         let loops = self.loops.borrow();
-        loops.iter().any(|(_, state)| !state.cells.is_empty())
+        loops.iter().any(|(_, state)| !state.cells.is_empty()) || !self.units.borrow().is_empty()
+    }
+
+    /// Makes other code use a unit.
+    pub fn install(&self, unit: &OptimizedUnit) {
+        for (position, address) in &unit.entries {
+            self.set_entry(*position, *address);
+        }
+    }
+
+    /// Goes back to the baseline code where a unit was in use.
+    pub fn uninstall(&self, unit: &OptimizedUnit) {
+        let compiled = self.code.get().and_then(Option::as_ref);
+        let baseline = &compiled.expect("the function is compiled").entries;
+        let table = self.entry_table.get().expect("the function is compiled");
+        for (position, address) in &unit.entries {
+            if table[*position as usize].get() == *address {
+                self.set_entry(*position, baseline[*position as usize]);
+            }
+        }
+    }
+
+    fn set_entry(&self, position: u32, address: usize) {
+        let table = self.entry_table.get().expect("the function is compiled");
+        table[position as usize].set(address);
+        if position == 0 && self.direct.get() != 0 {
+            self.direct.set(address);
+        }
     }
 }
 
@@ -168,6 +204,21 @@ pub(crate) struct LoopState {
     /// How to get to each function that is a part of `code`.
     pub paths: Box<[CallPath]>,
     /// How often a guess was wrong, and at which instructions.
+    pub failures: Cell<u32>,
+    pub failed: RefCell<Vec<(CallPath, Failure)>>,
+}
+
+/// What is known about a unit, see `jit::OptimizedUnit`.
+pub(crate) struct UnitState {
+    pub number: u64,
+    /// Where it starts.
+    pub start: u32,
+    /// What the registers held at the start, now and then.
+    pub kinds: RefCell<Box<[Kind]>>,
+    pub code: OptimizedUnit,
+    /// The next ones are as in [`LoopState`].
+    pub cells: Box<[AnyGc]>,
+    pub paths: Box<[CallPath]>,
     pub failures: Cell<u32>,
     pub failed: RefCell<Vec<(CallPath, Failure)>>,
 }

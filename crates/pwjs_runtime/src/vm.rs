@@ -14,6 +14,7 @@ use crate::cells::{Environment, JsString, Symbol};
 use crate::code::Source;
 use crate::error::{Error, Pending, Throw};
 use crate::host_objects::WeakObjects;
+use crate::interpreter::ROUNDS_BEFORE_OPTIMIZING;
 use crate::jit::Compiler;
 use crate::limits::Interrupt;
 use crate::modules::{Graph, LoadKey, ModuleLoader, Waiting};
@@ -80,6 +81,13 @@ pub struct Vm {
     pub(crate) logs_gc: bool,
     /// See `LoopRequest::give_up_at`. Goes up with each loop.
     pub(crate) jit_give_up_at: Option<usize>,
+    /// The number of the last unit, see `jit::Unit`.
+    pub(crate) jit_last_unit: u64,
+    pub(crate) jit_failed_unit: u64,
+    /// Whether to tell what gets optimized.
+    pub(crate) logs_jit: bool,
+    /// How many rounds a loop runs before it gets optimized.
+    pub(crate) jit_rounds: u32,
     /// Tells scripts to stop.
     pub(crate) interrupt: Interrupt,
     /// Where the byte for that is. For machine code.
@@ -280,6 +288,10 @@ impl Vm {
             jit_compiler: None,
             logs_gc: false,
             jit_give_up_at: None,
+            jit_last_unit: 0,
+            jit_failed_unit: 0,
+            logs_jit: false,
+            jit_rounds: ROUNDS_BEFORE_OPTIMIZING,
             interrupt_address: interrupt.address(),
             interrupt,
             object_image: object_image(null_structure),
@@ -305,6 +317,13 @@ impl Vm {
         vm.set_gc_stress(stress.and_then(|interval| interval.parse().ok()));
         // Makes the optimized code for each loop give up at another instruction.
         vm.jit_give_up_at = std::env::var_os("PWJS_JIT_GIVE_UP").map(|_| 0);
+        vm.logs_jit = std::env::var_os("PWJS_JIT_LOG").is_some();
+        let rounds = std::env::var("PWJS_JIT_ROUNDS").ok();
+        vm.jit_rounds = match rounds.and_then(|text| text.parse().ok()) {
+            Some(rounds) => rounds,
+            None if vm.jit_give_up_at.is_some() => 2,
+            None => ROUNDS_BEFORE_OPTIMIZING,
+        };
         // Looks for missing write barriers.
         vm.logs_gc = std::env::var_os("PWJS_GC_LOG").is_some();
         vm.heap

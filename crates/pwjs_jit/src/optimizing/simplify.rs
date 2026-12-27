@@ -40,9 +40,12 @@ enum Area {
     Epoch,
     /// All properties.
     Properties,
+    /// All values, see `Op::is_barrier`.
+    Values,
 }
 
-/// What an operation reads. `None` if the result only depends on the arguments.
+/// What an operation reads. `None` if the result only depends on the arguments, and is there
+/// everywhere.
 fn area(op: Op) -> Option<Area> {
     Some(match op {
         Op::CheckStructure(structure) => Area::Structure(structure),
@@ -59,12 +62,16 @@ fn area(op: Op) -> Option<Area> {
         Op::GetNamed(_) | Op::GetSuper | Op::GetPrivate => Area::Properties,
         // Only these can change with the epoch: a prototype, and what a class has.
         Op::PrototypeOf | Op::CheckPlainClass => Area::Epoch,
-        _ => return None,
+        op if op.is_constant() => return None,
+        _ => Area::Values,
     })
 }
 
 /// Whether an operation may change what is in an area.
 fn changes(op: Op, area: Area) -> bool {
+    if area == Area::Values || op.is_barrier() {
+        return op.is_barrier();
+    }
     match op {
         Op::CallNative(_) => true,
         // These can do anything to an object, and run the GC.
@@ -108,7 +115,7 @@ fn is_repeatable(op: Op) -> bool {
 /// Whether the operation is fine at any place where its arguments are there.
 fn is_harmless(op: Op) -> bool {
     is_repeatable(op)
-        && area(op).is_none()
+        && matches!(area(op), None | Some(Area::Values))
         && !matches!(op, Op::OuterEnv(_) | Op::ObjectOr | Op::HomeObject)
 }
 
@@ -158,6 +165,12 @@ fn find_virtual(program: &Program<'_>, graph: &mut Graph) {
                 }
             }
             used_exits.extend(inst.exit);
+            // The frame gets everything before other code runs.
+            if let (Op::Call(_), Some(exit)) = (inst.op, inst.exit) {
+                for (_, value) in &graph.snapshots[graph.exits[exit].snapshot].values {
+                    escapes[graph.root(*value).index()] = true;
+                }
+            }
             // The frames for the call need `this` and the callee.
             if let (Op::CallNative(_), Some(exit)) = (inst.op, inst.exit) {
                 let snapshot = &graph.snapshots[graph.exits[exit].snapshot];
@@ -168,8 +181,13 @@ fn find_virtual(program: &Program<'_>, graph: &mut Graph) {
                 }
             }
         }
-        if let End::Leave(exit) = graph.blocks[*block].end {
-            used_exits.push(exit);
+        match graph.blocks[*block].end {
+            End::Leave(exit) => used_exits.push(exit),
+            End::Return { value, exit } => {
+                escapes[graph.root(value).index()] = true;
+                used_exits.push(exit);
+            }
+            End::Jump(_) | End::Branch { .. } | End::Resumable { .. } => {}
         }
     }
     let is_object = |id: Id| matches!(graph.op(id), Op::NewObject(_));
@@ -221,8 +239,12 @@ fn replace_all(graph: &mut Graph, replacements: &[Option<Id>]) {
         values.for_each(|(_, value)| *value = resolve(*value));
     }
     for block in &mut graph.blocks {
-        if let End::Branch { condition, .. } = &mut block.end {
-            *condition = resolve(*condition);
+        match &mut block.end {
+            End::Branch {
+                condition: value, ..
+            }
+            | End::Return { value, .. } => *value = resolve(*value),
+            End::Jump(_) | End::Leave(_) | End::Resumable { .. } => {}
         }
         block.insts.retain(|id| replacements[id.index()].is_none());
     }
@@ -272,7 +294,8 @@ struct Known {
 
 impl Known {
     fn find(&self, key: &Key, block: BlockId) -> Option<Id> {
-        let mut done = self.done.get(key)?.iter();
+        // The latest one, as that has the last change of a virtual object.
+        let mut done = self.done.get(key)?.iter().rev();
         let found = done.find(|(other, _)| is_dominated(&self.dominators, block, *other));
         found.map(|(_, id)| *id)
     }
@@ -306,7 +329,7 @@ fn remove_repeated(graph: &mut Graph) -> Vec<Version> {
         }
     }
     areas.extend(
-        [Area::Growth, Area::Dirty]
+        [Area::Growth, Area::Dirty, Area::Values]
             .into_iter()
             .filter(|area| !areas.contains(area))
             .collect::<Vec<_>>(),
@@ -425,12 +448,12 @@ fn learn(
     let root = |arg: Id| graph.root(arg);
     match inst.op {
         Op::CheckStructure(_) | Op::CheckCode(_) => {
-            let key = (Op::CheckObject, vec![root(id)], Version::Start);
+            let key = (Op::CheckObject, vec![root(id)], version(Area::Values));
             known.add(key, block, id);
         }
         Op::NewObject(structure) => {
             for (op, version) in [
-                (Op::CheckObject, Version::Start),
+                (Op::CheckObject, version(Area::Values)),
                 (
                     Op::CheckStructure(structure),
                     version(Area::Structure(structure)),
@@ -466,6 +489,9 @@ fn learn(
                 vec![object],
                 version(Area::Structure(after)),
             );
+            known.add(key, block, id);
+            // The next property has to refer to this one, and not to what was there before.
+            let key = (Op::CheckGrows, vec![object], version(Area::Growth));
             known.add(key, block, id);
             let load = Op::LoadSlot {
                 structure: after,
@@ -709,7 +735,11 @@ fn remove_unused(graph: &mut Graph) {
             End::Leave(exit) => {
                 open.extend(graph.snapshot_values(graph.exits[exit].snapshot));
             }
-            End::Jump(_) => {}
+            End::Return { value, exit } => {
+                open.push(value);
+                open.extend(graph.snapshot_values(graph.exits[exit].snapshot));
+            }
+            End::Jump(_) | End::Resumable { .. } => {}
         }
     }
     while let Some(id) = open.pop() {

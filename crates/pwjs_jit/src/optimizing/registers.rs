@@ -86,9 +86,7 @@ pub enum Calls {
 
 /// Whether the value has to be somewhere, instead of being created where it is used.
 fn needs_place(graph: &Graph, id: Id) -> bool {
-    graph.repr(id) != Repr::None
-        && !graph.is_virtual(id)
-        && !matches!(graph.op(id), Op::Constant(_) | Op::Int(_))
+    graph.repr(id) != Repr::None && !graph.is_virtual(id) && !graph.op(id).is_constant()
 }
 
 impl Places {
@@ -173,6 +171,12 @@ impl Places {
                     let values = graph.snapshot_values(graph.exits[exit].snapshot);
                     values.into_iter().for_each(|value| extend(value, end, 0.0));
                 }
+                End::Return { value, exit } => {
+                    extend(value, end, weight);
+                    let values = graph.snapshot_values(graph.exits[exit].snapshot);
+                    values.into_iter().for_each(|value| extend(value, end, 0.0));
+                }
+                End::Resumable { .. } => {}
                 End::Jump(next) => {
                     for (_, value) in moves(graph, block, next) {
                         extend(value, end, weight);
@@ -354,7 +358,11 @@ fn live_at_ends(graph: &Graph) -> Vec<Set> {
             match graph.blocks[block].end {
                 End::Branch { condition, .. } => add(&mut set, condition),
                 End::Leave(exit) => add_exit(&mut set, exit),
-                End::Jump(_) => {}
+                End::Return { value, exit } => {
+                    add(&mut set, value);
+                    add_exit(&mut set, exit);
+                }
+                End::Jump(_) | End::Resumable { .. } => {}
             }
             for id in graph.blocks[block].insts.iter().rev() {
                 let inst = &graph.insts[id.index()];
@@ -397,8 +405,13 @@ fn layout(graph: &Graph) -> Vec<BlockId> {
             open.extend(inside);
         }
     }
-    let (leaving, staying): (Vec<_>, Vec<_>) = layout
-        .into_iter()
-        .partition(|block| matches!(graph.blocks[*block].end, End::Leave(_)));
+    let is_rare = |block: BlockId| {
+        let resumes = |end: &End| matches!(end, End::Resumable { resume, .. } if *resume == block);
+        let mut preds = graph.blocks[block].preds.iter();
+        matches!(graph.blocks[block].end, End::Leave(_))
+            || preds.any(|pred| resumes(&graph.blocks[*pred].end))
+    };
+    let (leaving, staying): (Vec<_>, Vec<_>) =
+        layout.into_iter().partition(|block| is_rare(*block));
     staying.into_iter().chain(leaving).collect()
 }

@@ -59,6 +59,9 @@ pub struct Request<'a> {
     pub used_params: u32,
     /// The address of the pointer to the code of the first nested function.
     pub closures: usize,
+    /// The address of a `u32` that the code counts down at each call. At 0, it lets
+    /// `Helpers::optimize` look for better code. 0 if there will be none.
+    pub call_counter: usize,
 }
 
 pub struct CompiledCode {
@@ -85,6 +88,8 @@ pub struct Compiler {
     pub compile: fn(&Request<'_>) -> Option<CompiledCode>,
     /// Compiles a loop, with guesses about the types.
     pub compile_loop: fn(&LoopRequest<'_>) -> Option<OptimizedLoop>,
+    /// The same for everything that can come after a position of a function.
+    pub compile_unit: fn(&LoopRequest<'_>) -> Option<OptimizedUnit>,
 }
 
 /// What a register of a frame holds.
@@ -124,9 +129,10 @@ pub struct LoopFunction<'a> {
     pub code: u64,
     pub params: u32,
     pub registers: u32,
-    /// What the calls lead to, by their positions. Others go to different functions.
+    /// What the calls lead to, sorted by their positions. Others go to different functions.
     pub calls: &'a [(u32, LoopCallee)],
-    /// What to assume about the properties with a name, by the positions of instructions.
+    /// What to assume about the properties with a name, sorted by the positions of
+    /// instructions.
     pub properties: &'a [(u32, Property)],
 }
 
@@ -149,6 +155,17 @@ pub enum LoopCallee {
     },
     /// One of these functions.
     Several([Option<usize>; 3]),
+    /// Always this function, which does not become a part of the code.
+    Other(OtherFunction),
+}
+
+/// What it takes to call a function without help.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OtherFunction {
+    /// The code cell, as a value.
+    pub code: u64,
+    pub params: u32,
+    pub registers: u32,
 }
 
 /// What `new` needs to know to create `this`. Structures are addresses.
@@ -213,10 +230,24 @@ pub enum Property {
 /// Where a guess was wrong.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Failure {
-    /// The position of the instruction that relied on it.
+    /// The position of the instruction that relied on it, or [`Failure::ENTRY`].
     pub position: u32,
     /// Whether the check was done ahead of time, before the loop.
     pub was_early: bool,
+}
+
+impl Failure {
+    /// The registers held something else when the code started.
+    pub const ENTRY: u32 = u32::MAX;
+}
+
+/// What is different for a unit, which is all code that can come after a position.
+#[derive(Clone, Copy)]
+pub struct Unit<'a> {
+    /// The positions of the instructions that can come after the start, in order.
+    pub positions: &'a [u32],
+    /// Goes to the VM when a guess was wrong, see `Helpers::vm_failed_unit`.
+    pub number: u64,
 }
 
 pub struct LoopRequest<'a> {
@@ -238,6 +269,23 @@ pub struct LoopRequest<'a> {
     /// For testing: leave the loop at the instruction with this index, counted from the start
     /// of the loop and starting over after the last one, as if a guess was wrong there.
     pub give_up_at: Option<usize>,
+    /// `None` for a loop. Units start with the instruction at `start`, and ignore `end`.
+    pub unit: Option<Unit<'a>>,
+}
+
+/// The machine code for a unit. Unlike that for a loop, it works like the one for a whole
+/// function: it can call other functions and return from its own.
+///
+/// Before each call, it writes the registers to the frame. When the call returns, the code
+/// starts again from there, after checking what the registers hold. So it does not matter
+/// which tier the function was in before the call.
+pub struct OptimizedUnit {
+    pub memory: Box<dyn Any>,
+    /// The addresses to start at, by position. The first one is for the start.
+    pub entries: Box<[(u32, usize)]>,
+    /// The guesses that can be wrong, with the index of the function. If one is, the upper
+    /// half of the result of [`Enter`] is its index and 1.
+    pub failures: Box<[(usize, Failure)]>,
 }
 
 /// The machine code for a loop. See [`Enter`], which ignores the second argument here. The
@@ -321,6 +369,11 @@ pub struct Helpers {
     pub call: CallHelper,
     /// The same, but leaves everything except functions of the engine to the interpreter.
     pub call_native: CallHelper,
+    /// Compiles a unit for the function in this frame, which was just called. Returns the
+    /// address to go on at, or 0.
+    pub optimize: unsafe extern "C" fn(*mut Vm, *mut u64) -> usize,
+    /// Where the VM has the number of the unit that made the last wrong guess.
+    pub vm_failed_unit: usize,
     /// Marks the slots of an object or environment as dirty, see `Slots::mark_dirty`.
     pub mark_dirty: extern "C" fn(Value),
     /// Creates an object with the structure at this address, and room for slots in the cell.
@@ -456,6 +509,8 @@ pub(crate) static HELPERS: Helpers = Helpers {
     code_entries: Gc::<Code>::VALUE_OFFSET + offset_of!(Code, jit) + offset_of!(JitState, entries),
     call,
     call_native,
+    optimize,
+    vm_failed_unit: offset_of!(Vm, jit_failed_unit),
     mark_dirty,
     new_object_with,
     remainder,
@@ -984,6 +1039,19 @@ unsafe extern "C" fn call(
             }
         }
         _ => CallResult::new(CallResult::EXIT),
+    }
+}
+
+/// See [`Helpers::optimize`].
+///
+/// # Safety
+///
+/// `registers` must be the current frame.
+unsafe extern "C" fn optimize(vm: *mut Vm, registers: *mut u64) -> usize {
+    // SAFETY: as in `call`. The frame was just created for the function.
+    unsafe {
+        let (vm, frame) = (&mut *vm, Frame::from_registers(registers));
+        vm.optimize_function(frame.code(), frame).unwrap_or(0)
     }
 }
 

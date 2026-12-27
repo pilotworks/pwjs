@@ -19,7 +19,7 @@ use crate::cells::JsString;
 use crate::code::Code;
 use crate::error::Throw;
 use crate::jit::Property;
-use crate::object::{Object, ObjectKind, push_slot};
+use crate::object::{Object, ObjectKind, push_slot, use_inline_slots};
 use crate::property::{Attributes, PropertyKey, Slot};
 use crate::slots::InlineSlots;
 use crate::structure::Structure;
@@ -455,8 +455,10 @@ impl Vm {
                 ic.record_prototype(prototype);
             }
             if let Some(structure) = prototype.and_then(|p| p.structure_for_children.get()) {
-                let object = Object::new(structure, ObjectKind::ordinary());
-                return Ok(Value::from_cell(self.alloc(object)));
+                let object = self.alloc(Object::new(structure, ObjectKind::ordinary()));
+                // Machine code only adds properties to such objects.
+                use_inline_slots(object);
+                return Ok(Value::from_cell(object));
             }
         }
         let instance = self.new_instance(class, Value::from_cell(class))?;

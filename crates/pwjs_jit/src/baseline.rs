@@ -3,9 +3,9 @@
 
 use pwjs_bytecode::{Instruction, Op};
 use pwjs_runtime::Value;
-use pwjs_runtime::jit::{CallKind, CallResult, CompiledCode, Request, THROWN};
+use pwjs_runtime::jit::{CallKind, CallResult, CompiledCode, Helpers, Request, THROWN};
 
-use crate::arm64::{Assembler, Cond, Float, Label, Reg, ZERO};
+use crate::arm64::{Assembler, Cond, Float, Label, Reg, SP, ZERO};
 use crate::memory::CodeMemory;
 use crate::objects;
 
@@ -34,6 +34,10 @@ pub(crate) const RETURN: usize = 6;
 pub(crate) const CALLER: usize = 7;
 pub(crate) const SAVED_PC: usize = 8;
 pub(crate) const HEADER_WORDS: usize = 8;
+
+/// How many bytes of the native stack the code for functions and units has for itself. They
+/// jump to each other, so all have the same. Only units use it.
+pub(crate) const STACK: usize = 832;
 
 /// Calls with more arguments than this always use the helper.
 const MAX_DIRECT_ARGUMENTS: u32 = 6;
@@ -72,6 +76,8 @@ pub fn compile(request: &Request<'_>) -> Option<CompiledCode> {
         c.labels[instruction.offset as usize] = Some(c.asm.label());
     }
     let mut starts = vec![None; request.words.len()];
+    let entry = c.asm.position();
+    c.count_call();
     let mut run = 0;
     let mut follows_call = false;
     for instruction in &instructions {
@@ -93,6 +99,9 @@ pub fn compile(request: &Request<'_>) -> Option<CompiledCode> {
     }
     if starts.iter().all(Option::is_none) {
         return None;
+    }
+    if starts[0].is_some() {
+        starts[0] = Some(entry);
     }
     for (label, position) in std::mem::take(&mut c.exits) {
         c.asm.bind(label);
@@ -136,7 +145,8 @@ impl Compiler<'_> {
     /// Saves the registers that belong to the caller, loads the constants, and jumps to the
     /// address in the second argument.
     fn prologue(&mut self) {
-        self.asm.save_registers();
+        self.asm.save_all_registers();
+        self.asm.sub_imm(SP, SP, STACK as u32);
         self.asm.mov(FRAME, Reg(0));
         self.asm.mov(VM, Reg(2));
         self.asm.mov_imm(INT32, INT32_TAG);
@@ -145,10 +155,33 @@ impl Compiler<'_> {
         self.asm.jump_to(Reg(1));
     }
 
+    /// Counts down until it is time to look for better code.
+    fn count_call(&mut self) {
+        if self.request.call_counter == 0 {
+            return;
+        }
+        let (body, optimize) = (self.asm.label(), self.asm.label());
+        self.asm.mov_imm(Reg(9), self.request.call_counter as u64);
+        self.asm.load32(Reg(10), Reg(9), 0);
+        self.asm.cmp(Reg(10), ZERO);
+        self.asm.jump_if(Cond::Eq, optimize);
+        self.asm.sub_imm(Reg(10), Reg(10), 1);
+        self.asm.store32(Reg(10), Reg(9), 0);
+        self.asm.jump(body);
+        self.asm.bind(optimize);
+        self.asm.mov(Reg(0), VM);
+        self.asm.mov(Reg(1), FRAME);
+        self.call(self.request.helpers.optimize as usize);
+        self.asm.cmp(Reg(0), ZERO);
+        self.asm.jump_if(Cond::Eq, body);
+        self.asm.jump_to(Reg(0));
+        self.asm.bind(body);
+    }
+
     fn exit_now(&mut self, position: u32) {
-        self.asm.mov_imm(Reg(0), position.into());
-        self.asm.restore_registers();
-        self.asm.ret();
+        self.asm.mov_imm(Reg(10), position.into());
+        let leave = self.leave;
+        self.asm.jump(leave);
     }
 
     /// Returns a label that leads to the interpreter, for this instruction.
@@ -689,57 +722,17 @@ impl Compiler<'_> {
 
     /// The code that all functions end with.
     fn return_and_leave(&mut self) {
-        let helpers = self.request.helpers;
-        let (value, position) = (Reg(0), Reg(10));
         let (return_, leave, thrown) = (self.return_, self.leave, self.thrown);
         self.asm.bind(return_);
-        // Only the interpreter can return to native code.
-        self.asm.load_below(Reg(11), FRAME, ARGUMENT_COUNT);
-        self.asm.shr_imm(Reg(11), Reg(11), 32);
-        self.asm.cmp(Reg(11), ZERO);
-        self.asm.jump_if(Cond::Ne, leave);
-        let (constructs, this, go) = (self.asm.label(), self.asm.label(), self.asm.label());
-        self.asm.load_below(Reg(11), FRAME, NEW_TARGET);
-        self.compare_constant(Reg(11), Value::UNDEFINED);
-        self.asm.jump_if(Cond::Ne, constructs);
-        self.asm.bind(go);
-        self.asm.load_below(Reg(11), FRAME, RETURN);
-        self.asm.load_below(Reg(12), FRAME, CALLER);
-        self.asm.sub_imm(Reg(13), FRAME, HEADER_WORDS as u32 * 8);
-        self.asm.store(Reg(13), VM, helpers.vm_stack_top);
-        self.asm.store(Reg(12), VM, helpers.vm_top_frame);
-        self.asm.mov(FRAME, Reg(12));
-        self.asm.shr_imm(Reg(13), Reg(11), 32);
-        self.asm.store_indexed(value, FRAME, Reg(13));
-        self.asm.zero_extend32(position, Reg(11));
-        // Goes on in the machine code of the caller, if there is some.
-        self.asm.load_below(Reg(13), FRAME, CODE);
-        self.asm.load(Reg(13), Reg(13), helpers.code_entries);
-        self.asm.cmp(Reg(13), ZERO);
-        self.asm.jump_if(Cond::Eq, leave);
-        self.asm.load_indexed(Reg(13), Reg(13), position);
-        self.asm.cmp(Reg(13), ZERO);
-        self.asm.jump_if(Cond::Eq, leave);
-        self.asm.jump_to(Reg(13));
-
-        self.asm.bind(constructs);
-        self.unless_object(value, this);
-        self.asm.jump(go);
-        self.asm.bind(this);
-        self.asm.load_below(value, FRAME, THIS);
-        self.asm.jump(go);
-
+        return_to_caller(&mut self.asm, self.request.helpers, leave, leave);
         self.asm.bind(thrown);
-        self.asm.mov_imm(position, THROWN.into());
+        self.asm.mov_imm(Reg(10), THROWN.into());
         self.asm.bind(leave);
-        self.asm.mov(Reg(0), position);
-        self.asm.restore_registers();
-        self.asm.ret();
+        leave_with_position(&mut self.asm);
     }
 
     fn compare_constant(&mut self, a: Reg, value: Value) {
-        self.asm.mov_imm(Reg(12), value.to_bits());
-        self.asm.cmp(a, Reg(12));
+        compare_constant(&mut self.asm, a, value);
     }
 
     /// Stores the result of a helper, which is 0 or 1.
@@ -902,4 +895,63 @@ impl Compiler<'_> {
         }
         self.asm.bind(done);
     }
+}
+
+fn compare_constant(asm: &mut Assembler, a: Reg, value: Value) {
+    asm.mov_imm(Reg(12), value.to_bits());
+    asm.cmp(a, Reg(12));
+}
+
+/// Returns the value in register 0 to the caller of the current function, and goes on in the
+/// machine code of that. Jumps to `leave` with the position in register 10 if there is none, and
+/// to `to_native` if the caller is native code. Only the interpreter can return to that.
+pub(crate) fn return_to_caller(
+    asm: &mut Assembler,
+    helpers: &Helpers,
+    leave: Label,
+    to_native: Label,
+) {
+    let (value, position) = (Reg(0), Reg(10));
+    asm.load_below(Reg(11), FRAME, ARGUMENT_COUNT);
+    asm.shr_imm(Reg(11), Reg(11), 32);
+    asm.cmp(Reg(11), ZERO);
+    asm.jump_if(Cond::Ne, to_native);
+    let (constructs, this, go) = (asm.label(), asm.label(), asm.label());
+    asm.load_below(Reg(11), FRAME, NEW_TARGET);
+    compare_constant(asm, Reg(11), Value::UNDEFINED);
+    asm.jump_if(Cond::Ne, constructs);
+    asm.bind(go);
+    asm.load_below(Reg(11), FRAME, RETURN);
+    asm.load_below(Reg(12), FRAME, CALLER);
+    asm.sub_imm(Reg(13), FRAME, HEADER_WORDS as u32 * 8);
+    asm.store(Reg(13), VM, helpers.vm_stack_top);
+    asm.store(Reg(12), VM, helpers.vm_top_frame);
+    asm.mov(FRAME, Reg(12));
+    asm.shr_imm(Reg(13), Reg(11), 32);
+    asm.store_indexed(value, FRAME, Reg(13));
+    asm.zero_extend32(position, Reg(11));
+    // Goes on in the machine code of the caller, if there is some.
+    asm.load_below(Reg(13), FRAME, CODE);
+    asm.load(Reg(13), Reg(13), helpers.code_entries);
+    asm.cmp(Reg(13), ZERO);
+    asm.jump_if(Cond::Eq, leave);
+    asm.load_indexed(Reg(13), Reg(13), position);
+    asm.cmp(Reg(13), ZERO);
+    asm.jump_if(Cond::Eq, leave);
+    asm.jump_to(Reg(13));
+
+    asm.bind(constructs);
+    objects::unless_object(asm, helpers, value, this);
+    asm.jump(go);
+    asm.bind(this);
+    asm.load_below(value, FRAME, THIS);
+    asm.jump(go);
+}
+
+/// Returns the position in register 10 to the interpreter.
+pub(crate) fn leave_with_position(asm: &mut Assembler) {
+    asm.mov(Reg(0), Reg(10));
+    asm.add_imm(SP, SP, STACK as u32);
+    asm.restore_all_registers();
+    asm.ret();
 }

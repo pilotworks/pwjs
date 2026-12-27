@@ -22,6 +22,10 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 | D-16 | `Temporal`: `temporal` | Accepted |
 | D-17 | Shared memory behind a lock | Accepted |
 | D-18 | Tail calls drop frames late | Accepted |
+| D-19 | Data of the host only has weak references | Accepted |
+| D-20 | The host hands in sources of modules by itself | Accepted |
+| D-21 | Only strings that are not valid Unicode are `Value::Utf16` | Accepted |
+| D-22 | Optimized code keeps nothing across calls | Accepted |
 
 ## D-01: Write it in Rust
 
@@ -157,3 +161,9 @@ The copy is outside of the workspace, so its code does not follow the rules for 
 **Why:** the text in a DOM can have lone surrogates, so they must not get lost. If all strings were UTF-16, or a type of their own, nearly every host function would have to convert them for a case that hardly ever happens.
 **Cost:** code that only matches `Value::String` takes the rare strings for something else. `Value::as_text` and `Value::to_utf16` handle both.
 **Revisit when:** hosts often get this wrong, or converting to UTF-8 at the border shows up in profiles.
+
+## D-22: Optimized code keeps nothing across calls
+
+**Why:** calls between JS functions must not use the native stack, so the code of a caller cannot leave values there. Instead, it writes them to its frame as the interpreter would, and loads them again afterwards. Then a call can return to any tier, wrong guesses in the called function do not concern the caller, and exceptions, stack traces, tail calls and the GC work without knowing about optimized code. The same works for instructions that the compiler does not know, so almost any function can be optimized.
+**Cost:** each call takes some loads, stores and checks of types, and what is known about objects is lost. Nothing moves out of a loop that contains such a call.
+**Revisit when:** profiles of real programs show these loads and checks. Functions could then say which registers and structures they leave alone.

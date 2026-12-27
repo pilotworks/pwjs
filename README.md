@@ -2,7 +2,7 @@
 
 A JavaScript engine written in Rust, modeled on the architecture of JavaScriptCore: register bytecode, NaN-boxing, hidden classes with inline caches, a non-moving GC, and a multi-tier JIT.
 
-> **Status: alpha. All tests of test262 pass, popular npm packages work the same as in Node, and programs can embed the engine.** The API can still change. The JIT only works on ARM64 so far. It is about as fast as the one of JavaScriptCore for some loops, and slower for most other code. The [changelog](CHANGELOG.md) lists what to know before using it.
+> **Status: alpha. All tests of test262 pass, popular npm packages work the same as in Node, and programs can embed the engine.** The API can still change. The JIT only works on macOS with ARM64 so far. Everything else runs in the interpreter. It is about as fast as the one of JavaScriptCore for some loops and recursive functions, and slower for most other code. The [changelog](CHANGELOG.md) lists what to know before using it.
 
 ## Goals
 

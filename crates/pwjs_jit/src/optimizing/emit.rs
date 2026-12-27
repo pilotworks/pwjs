@@ -8,14 +8,18 @@
 use pwjs_bytecode::Op as Code;
 use pwjs_runtime::Value;
 use pwjs_runtime::jit::{
-    CallKind, CallResult, Helpers, Intrinsic, LoopExit, OptimizedLoop, THROWN,
+    CallKind, CallResult, Failure, Helpers, Intrinsic, LoopExit, OptimizedLoop, OptimizedUnit,
+    OtherFunction, THROWN,
 };
 
 use super::graph::{BlockId, End, Graph, Id, Op, Repr};
-use super::nodes::{Program, arguments};
+use super::nodes::{Node, Program, arguments};
 use super::registers::{Calls, Place, Places, UNSAVED, calls, moves};
 use crate::arm64::{Assembler, Cond, Float, Label, Reg, SP, ZERO};
-use crate::baseline::{ARGUMENT_COUNT, CALLER, CODE, RETURN, SAVED_PC};
+use crate::baseline::{
+    ARGUMENT_COUNT, CALLEE, CALLER, CODE, HEADER_WORDS, NEW_TARGET, RETURN, SAVED_PC, STACK, THIS,
+    leave_with_position, return_to_caller,
+};
 use crate::memory::CodeMemory;
 use crate::objects;
 
@@ -57,6 +61,12 @@ struct Emitter<'a> {
     /// goes on.
     rare: Vec<(Id, Label, Label)>,
     table: Vec<LoopExit>,
+    /// The same for a unit.
+    failures: Vec<(usize, Failure)>,
+    /// Where a unit goes on after other code ran, by position.
+    entries: Vec<(u32, usize)>,
+    /// Calls that need a helper: the operation, where that starts, and where to go on.
+    slow_calls: Vec<(Id, Label, Label)>,
     /// Comparisons that only the branch right after them uses.
     fused: Vec<bool>,
     counter: usize,
@@ -71,21 +81,8 @@ pub fn emit(program: &Program<'_>, graph: &Graph) -> Option<OptimizedLoop> {
     if stack > MAX_STACK {
         return None;
     }
-    let mut asm = Assembler::default();
     let counter = Box::new(std::cell::Cell::new(ROUNDS_BEFORE_GIVING_UP));
-    let mut e = Emitter {
-        blocks: graph.blocks.iter().map(|_| asm.label()).collect(),
-        asm,
-        program,
-        graph,
-        places,
-        helpers: program.request.functions[0].request.helpers,
-        exits: Vec::new(),
-        rare: Vec::new(),
-        table: Vec::new(),
-        fused: find_fused(graph),
-        counter: counter.as_ptr().expose_provenance(),
-    };
+    let mut e = Emitter::new(program, graph, places, counter.as_ptr().expose_provenance());
     e.asm.save_all_registers();
     e.asm.sub_imm(SP, SP, stack as u32);
     e.asm.mov(FRAME, Reg(0));
@@ -93,20 +90,7 @@ pub fn emit(program: &Program<'_>, graph: &Graph) -> Option<OptimizedLoop> {
     e.asm.mov_imm(INT32, INT32_TAG);
     e.asm.mov_imm(DOUBLE, DOUBLE_OFFSET);
     e.asm.mov_imm(NOT_CELL, INT32_TAG | 2);
-    let layout = e.places.layout.clone();
-    for (at, &block) in layout.iter().enumerate() {
-        let label = e.blocks[block];
-        e.asm.bind(label);
-        for &id in &graph.blocks[block].insts {
-            e.inst(id);
-        }
-        e.end(block, layout.get(at + 1).copied());
-    }
-    for (id, start, back) in std::mem::take(&mut e.rare) {
-        e.asm.bind(start);
-        e.rare_case(id);
-        e.asm.jump(back);
-    }
+    e.all_blocks();
     for (label, exit, is_exception) in std::mem::take(&mut e.exits) {
         e.asm.bind(label);
         e.leave(exit, is_exception, stack);
@@ -117,6 +101,35 @@ pub fn emit(program: &Program<'_>, graph: &Graph) -> Option<OptimizedLoop> {
         memory: Box::new((memory, counter)),
         words: program.count,
         exits: e.table.into(),
+    })
+}
+
+/// The same for a unit.
+pub fn emit_unit(program: &Program<'_>, graph: &Graph) -> Option<OptimizedUnit> {
+    let places = Places::new(graph);
+    if (SAVE_WORDS + places.stack_slots) * 8 > STACK {
+        return None;
+    }
+    let counter = Box::new(std::cell::Cell::new(ROUNDS_BEFORE_GIVING_UP));
+    let mut e = Emitter::new(program, graph, places, counter.as_ptr().expose_provenance());
+    // The first block of the machine code is the entry, and other code jumps there.
+    e.entries.push((program.request.start, 0));
+    e.all_blocks();
+    for (id, start, back) in std::mem::take(&mut e.slow_calls) {
+        e.asm.bind(start);
+        e.call_with_helper(id, back);
+    }
+    for (label, exit, is_exception) in std::mem::take(&mut e.exits) {
+        e.asm.bind(label);
+        e.leave(exit, is_exception, STACK);
+    }
+    let memory = CodeMemory::new(&e.asm.finish()?)?;
+    let entries = e.entries.iter();
+    let entries = entries.map(|(position, at)| (*position, memory.address(*at).addr()));
+    Some(OptimizedUnit {
+        entries: entries.collect(),
+        memory: Box::new((memory, counter)),
+        failures: e.failures.into(),
     })
 }
 
@@ -139,7 +152,12 @@ fn find_fused(graph: &Graph) -> Vec<bool> {
                 let values = graph.snapshot_values(graph.exits[exit].snapshot);
                 values.iter().for_each(|value| uses[value.index()] += 1);
             }
-            End::Jump(_) => {}
+            End::Return { value, exit } => {
+                uses[value.index()] += 1;
+                let values = graph.snapshot_values(graph.exits[exit].snapshot);
+                values.iter().for_each(|value| uses[value.index()] += 1);
+            }
+            End::Jump(_) | End::Resumable { .. } => {}
         }
     }
     for block in &graph.order {
@@ -177,7 +195,45 @@ fn save_slot(place: Place) -> Option<usize> {
     }
 }
 
-impl Emitter<'_> {
+impl<'a> Emitter<'a> {
+    fn new(program: &'a Program<'a>, graph: &'a Graph, places: Places, counter: usize) -> Self {
+        let mut asm = Assembler::default();
+        Self {
+            blocks: graph.blocks.iter().map(|_| asm.label()).collect(),
+            asm,
+            program,
+            graph,
+            places,
+            helpers: program.request.functions[0].request.helpers,
+            exits: Vec::new(),
+            rare: Vec::new(),
+            table: Vec::new(),
+            failures: Vec::new(),
+            entries: Vec::new(),
+            slow_calls: Vec::new(),
+            fused: find_fused(graph),
+            counter,
+        }
+    }
+
+    /// Writes everything but the exits.
+    fn all_blocks(&mut self) {
+        let layout = self.places.layout.clone();
+        for (at, &block) in layout.iter().enumerate() {
+            let label = self.blocks[block];
+            self.asm.bind(label);
+            for &id in &self.graph.blocks[block].insts {
+                self.inst(id);
+            }
+            self.end(block, layout.get(at + 1).copied());
+        }
+        for (id, start, back) in std::mem::take(&mut self.rare) {
+            self.asm.bind(start);
+            self.rare_case(id);
+            self.asm.jump(back);
+        }
+    }
+
     fn args(&self, id: Id) -> Vec<Id> {
         self.graph.insts[id.index()].args.clone()
     }
@@ -497,6 +553,22 @@ impl Emitter<'_> {
             self.asm.mov_imm(Reg(9), snapshot.position.into());
             self.store_header(snapshot.function, SAVED_PC, Reg(9));
         }
+        if let Some(unit) = self.program.request.unit {
+            let mut result = u64::from(if is_exception {
+                THROWN
+            } else {
+                snapshot.position
+            });
+            if let Some(failure) = exit.failure.filter(|_| !is_exception) {
+                self.failures.push(failure);
+                result |= (self.failures.len() as u64) << 32;
+                self.asm.mov_imm(Reg(9), unit.number);
+                self.asm.store(Reg(9), VM, self.helpers.vm_failed_unit);
+            }
+            self.asm.mov_imm(Reg(10), result);
+            leave_with_position(&mut self.asm);
+            return;
+        }
         self.table.push(LoopExit {
             position: if is_exception {
                 THROWN
@@ -571,6 +643,21 @@ impl Emitter<'_> {
             End::Leave(exit) => {
                 let label = self.exit_to(exit, false);
                 self.asm.jump(label);
+            }
+            End::Resumable { next: to, .. } => {
+                if next != Some(to) {
+                    let label = self.blocks[to];
+                    self.asm.jump(label);
+                }
+            }
+            End::Return { value, exit } => {
+                let result = self.boxed(value, Reg(0));
+                self.asm.mov(Reg(0), result);
+                let to_native = self.exit_to(exit, false);
+                let leave = self.asm.label();
+                return_to_caller(&mut self.asm, self.helpers, leave, to_native);
+                self.asm.bind(leave);
+                leave_with_position(&mut self.asm);
             }
             End::Jump(to) => {
                 let moves = moves(self.graph, block, to).into_iter();
@@ -1123,6 +1210,27 @@ impl Emitter<'_> {
             }
             Op::AddStrings => self.add_strings(id, &args),
             Op::CallNative(node) => self.call_native(id, &args, node),
+            Op::Call(_) => self.call_other(id),
+            Op::Interpret => {
+                let exit = self.exit(id);
+                self.asm.jump(exit);
+            }
+            Op::Resume(position) => self.entries.push((position, self.asm.position())),
+            Op::CheckDefined => {
+                let exit = self.exit(id);
+                let value = self.reg(args[0], Reg(10));
+                self.asm.mov_imm(Reg(9), Value::UNDEFINED.to_bits());
+                self.asm.cmp(value, Reg(9));
+                self.asm.jump_if(Cond::Eq, exit);
+            }
+            Op::CheckStack => {
+                let exit = self.exit(id);
+                self.asm.mov_imm(Reg(9), self.program.count as u64);
+                self.asm.add_scaled(Reg(9), FRAME, Reg(9));
+                self.asm.load(Reg(10), VM, helpers.vm_stack_end);
+                self.asm.cmp(Reg(10), Reg(9));
+                self.asm.jump_if(Cond::Lo, exit);
+            }
             Op::CheckInterrupt => {
                 let exit = self.exit(id);
                 objects::check_interrupt(&mut self.asm, helpers, exit);
@@ -1396,5 +1504,162 @@ impl Emitter<'_> {
         self.asm.cmp(Reg(10), Reg(9));
         self.asm.jump_if(Cond::Eq, exit);
         self.set(id, Reg(11));
+    }
+
+    // Calls of functions that are not a part of the unit
+
+    /// The function returns to the entry in the next block, like in tier 2.
+    fn call_other(&mut self, id: Id) {
+        let Op::Call(call) = self.graph.op(id) else {
+            unreachable!("only for calls");
+        };
+        let node = &self.program.nodes[self.graph.calls[call].node];
+        let returned = self.asm.label();
+        let function = self.program.other_function(node);
+        if let Some(function) = function.filter(|_| node.i.op != Code::New) {
+            let slow = self.asm.label();
+            self.slow_calls.push((id, slow, returned));
+            self.call_directly(id, call, node, function, slow);
+        } else {
+            self.call_with_helper(id, returned);
+        }
+        self.asm.bind(returned);
+    }
+
+    /// Creates the frame like `Stack::push`.
+    fn call_directly(
+        &mut self,
+        id: Id,
+        call: usize,
+        node: &Node,
+        function: OtherFunction,
+        slow: Label,
+    ) {
+        let (i, helpers) = (&node.i, self.helpers);
+        let args = self.args(id);
+        // Nothing below uses these for values.
+        let (undefined, address, frame) = (Reg(15), Reg(16), Reg(17));
+        let callee = self.reg(args[0], Reg(10));
+        objects::check_interrupt(&mut self.asm, helpers, slow);
+        if !self.is_object(args[0]) {
+            self.unless_object(callee, slow);
+        }
+        self.asm.load8(Reg(9), callee, helpers.object_tag);
+        self.check_equal(Reg(9), helpers.function_tag.into(), slow);
+        self.asm.load(Reg(11), callee, helpers.function_code);
+        self.check_equal(Reg(11), function.code, slow);
+        self.asm.load(address, Reg(11), helpers.code_direct);
+        self.asm.cmp(address, ZERO);
+        self.asm.jump_if(Cond::Eq, slow);
+        let own = self.program.part(0).registers as usize;
+        let registers = function.registers as usize;
+        self.asm
+            .mov_imm(Reg(9), (own + HEADER_WORDS + registers) as u64);
+        self.asm.add_scaled(Reg(13), FRAME, Reg(9));
+        self.asm.load(Reg(9), VM, helpers.vm_stack_end);
+        self.asm.cmp(Reg(9), Reg(13));
+        self.asm.jump_if(Cond::Lo, slow);
+
+        // From here on, nothing can go wrong.
+        self.asm.store(Reg(13), VM, helpers.vm_stack_top);
+        self.asm.mov_imm(Reg(9), (own + HEADER_WORDS) as u64);
+        self.asm.add_scaled(frame, FRAME, Reg(9));
+        self.asm.store(frame, VM, helpers.vm_top_frame);
+        self.asm.store_below(callee, frame, CALLEE);
+        self.asm.mov_imm(undefined, Value::UNDEFINED.to_bits());
+        self.asm.store_below(undefined, frame, NEW_TARGET);
+        self.asm.store_below(FRAME, frame, CALLER);
+        self.asm.store_below(ZERO, frame, SAVED_PC);
+        for (word, value) in [
+            (ARGUMENT_COUNT, i.words[0].into()),
+            (CODE, function.code),
+            (RETURN, u64::from(i.end) | u64::from(i.narrow[0]) << 32),
+        ] {
+            self.asm.mov_imm(Reg(9), value);
+            self.asm.store_below(Reg(9), frame, word);
+        }
+        self.asm.mov_imm(Reg(9), i.offset.into());
+        self.asm.store_below(Reg(9), FRAME, SAVED_PC);
+        let saved = &self.graph.calls[call].saved;
+        let (passed, values) = args[1..].split_at(args.len() - 1 - saved.len());
+        for (register, value) in saved.iter().zip(values) {
+            let value = self.boxed(*value, Reg(9));
+            self.asm.store(value, FRAME, offset(*register));
+        }
+        let (this, passed) = if i.op == Code::CallMethod {
+            (self.boxed(passed[0], Reg(9)), &passed[1..])
+        } else {
+            (undefined, passed)
+        };
+        self.asm.store_below(this, frame, THIS);
+        let params = function.params as usize;
+        for (at, value) in passed.iter().take(params).enumerate() {
+            let value = self.boxed(*value, Reg(9));
+            self.asm.store(value, frame, at * 8);
+        }
+        for at in passed.len().min(params)..registers {
+            self.asm.store(undefined, frame, at * 8);
+        }
+        self.asm.mov(FRAME, frame);
+        self.asm.jump_to(address);
+    }
+
+    /// Does the same as tier 2, after writing all registers to the frame.
+    fn call_with_helper(&mut self, id: Id, returned: Label) {
+        let Op::Call(call) = self.graph.op(id) else {
+            unreachable!("only for calls");
+        };
+        let i = self.program.nodes[self.graph.calls[call].node].i;
+        let exit = self.graph.insts[id.index()].exit.expect("it can leave");
+        let snapshot = &self.graph.snapshots[self.graph.exits[exit].snapshot];
+        for (register, value) in &snapshot.values {
+            let value = self.boxed(*value, Reg(9));
+            self.asm.store(value, FRAME, offset(*register));
+        }
+        let kind = match i.op {
+            Code::CallMethod => CallKind::Method,
+            Code::New => CallKind::Construct,
+            _ => CallKind::Function,
+        };
+        let request = &self.program.part(0).request;
+        let ic = request.call_ics + i.words[1] as usize * self.helpers.call_ic_size;
+        self.asm.mov(Reg(0), VM);
+        self.asm.mov(Reg(1), FRAME);
+        self.asm.load(Reg(2), FRAME, offset(i.narrow[1]));
+        for (register, value) in [
+            (3, u64::from(i.narrow[2])),
+            (4, u64::from(i.words[0]) | (kind as u64) << 32),
+            (5, u64::from(i.offset) | u64::from(i.end) << 32),
+            (6, i.narrow[0].into()),
+            (7, ic as u64),
+        ] {
+            self.asm.mov_imm(Reg(register), value);
+        }
+        self.asm.mov_imm(Reg(16), self.helpers.call as usize as u64);
+        self.asm.call(Reg(16));
+        let (interpret, thrown, done) = (self.asm.label(), self.asm.label(), self.asm.label());
+        for (address, label) in [
+            (CallResult::EXIT, interpret),
+            (CallResult::DONE, done),
+            (CallResult::THROWN, thrown),
+        ] {
+            self.asm.mov_imm(Reg(9), address as u64);
+            self.asm.cmp(Reg(0), Reg(9));
+            self.asm.jump_if(Cond::Eq, label);
+        }
+        self.asm.mov(FRAME, Reg(1));
+        self.asm.jump_to(Reg(0));
+        self.asm.bind(done);
+        self.asm.store(Reg(1), FRAME, offset(i.narrow[0]));
+        self.asm.jump(returned);
+        // The frame has everything already.
+        self.asm.bind(interpret);
+        self.asm.mov_imm(Reg(10), i.offset.into());
+        let leave = self.asm.label();
+        self.asm.jump(leave);
+        self.asm.bind(thrown);
+        self.asm.mov_imm(Reg(10), THROWN.into());
+        self.asm.bind(leave);
+        leave_with_position(&mut self.asm);
     }
 }

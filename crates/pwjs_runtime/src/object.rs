@@ -395,7 +395,10 @@ pub(crate) fn is_callable(value: Value) -> bool {
 impl Vm {
     pub(crate) fn new_object(&mut self, prototype: Option<Gc<Object>>) -> Gc<Object> {
         let structure = self.root_structure(prototype);
-        self.alloc(Object::new(structure, ObjectKind::ordinary()))
+        let object = self.alloc(Object::new(structure, ObjectKind::ordinary()));
+        // Machine code only adds properties to such objects.
+        use_inline_slots(object);
+        object
     }
 
     /// Creates the properties that were put off, see `Object::is_incomplete`.

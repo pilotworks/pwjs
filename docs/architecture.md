@@ -198,7 +198,7 @@ A function is compiled once its calls and rounds of loops add up to 100. `PWJS_J
 
 ### Tier 3: optimizing
 
-Works on one loop at a time, once it has run 1000 rounds in baseline code, and only if it can translate every instruction in it. `await`, `yield`, template literals and spreading are among those it cannot. That is fine in code that is never reached, such as the handler of an exception. Calls and `throw` that never ran do not count: reaching one leaves the loop. See `optimizing/mod.rs` in `pwjs_jit`.
+Works on a loop once that has run 1000 rounds in baseline code, and only if it can translate every instruction in it. For everything else there are [units](#units). `await`, `yield`, template literals and spreading are among those it cannot. That is fine in code that is never reached, such as the handler of an exception. Calls and `throw` that never ran do not count: reaching one leaves the loop. See `optimizing/mod.rs` in `pwjs_jit`.
 
 1. **List the instructions**, with those of the functions that become a part of the loop. Look at what the registers of the frame hold right now, guess that their types stay like that, and find the types of all other values by following the code.
 2. **Build a graph in SSA form.** Guesses about objects come from the inline caches: which structure an object has, where the property is, which function a call leads to. Each check is an operation of its own, and what relies on it has it as an argument.
@@ -212,13 +212,32 @@ The machine code contains the addresses of structures, prototypes and functions.
 
 **Inlining.** If a call always led to the same small function, its instructions become a part of the loop, behind a check that the callee still has that code. With up to three different functions, the code of all of them is there, and the callee decides. This works for calls in inlined functions too, up to three levels, and for `new` and `super()`. Classes with fields or private methods leave the loop. The registers of the function are where they would be in a real frame, right after the frame of its caller. When a check fails, the code also completes the headers of all frames up to there, so the interpreter finds the stack that ordinary calls would have left. The same happens before calls of functions of the engine, for stack traces. A few functions of `Math` take an instruction instead of a call.
 
-A loop stays in tier 2 if it calls functions that are too big or that contain recursion, `try` or `arguments`, or if one call leads to more than three functions.
+A loop becomes a unit instead if it calls functions that are too big or that contain recursion, `try` or `arguments`, or if one call leads to more than three functions.
 
 **Arrays.** Machine code reads and replaces dense elements by itself, and only checks the kind of the object once as long as nothing can change its elements. Appending, `push` and iterators go through helpers that do nothing but the usual case, and leave the loop otherwise.
 
 **Objects that nobody sees.** If only snapshots use a new object, the loop does not create it. Its properties stay in registers, and an exit creates the object with them.
 
-`PWJS_JIT_GIVE_UP=1` makes each version of a loop give up at another instruction after three rounds, to test that the snapshots are right at each of them.
+#### Units
+
+A unit is all code of a function that can come after a position: the start of a function that was called 10,000 times, or a busy loop that is too much for the steps above. It goes through the same compiler, with two differences:
+
+- **It calls functions that do not become a part of it.** That must not use the native stack. So the code writes the registers that it still needs to the frame, creates the next frame and jumps to the other function. The call returns to a new entry of the unit, which loads the registers and checks their types.
+- **It leaves instructions that it cannot translate to the interpreter**, in the same way: it writes everything to the frame, the interpreter does this one instruction, and then finds the next entry.
+
+The entries are in the same table that calls and returns of tier 2 use, `JitState::entries`. So any tier can go on after any call, no matter which one the function was in before: the unit is for the case where the types fit, and otherwise its checks lead to the interpreter.
+
+Values in registers of the processor do not survive a call or such an instruction. Every operation depends on an area of memory for that, `Area::Values`, so that `simplify` neither uses an old result nor moves anything across. The code for functions and units uses the same native stack frame, as they jump to each other.
+
+A function becomes a part of a unit only if it is small and if all that it does can be translated, without calls of other functions. `compile_unit` finds that out by trying, and leaves out the ones that did not work.
+
+A guess that was wrong once can be wrong again and again, such as reading a property that is not there. So the next version leaves only that one instruction to the interpreter, and has an entry after it. Large programs would otherwise compile each function four times for nothing. The way through that entry joins the usual one, so values from before cannot be used after that either.
+
+When a unit made too many wrong guesses, its entries go back to tier 2, and the next call compiles another version. There are at most four. `PWJS_JIT_LOG=1` tells what gets compiled.
+
+#### Testing the guesses
+
+`PWJS_JIT_GIVE_UP=1` makes each version of a loop or unit give up at another instruction after three rounds, to test that the snapshots are right at each of them.
 
 ### Platform constraints
 
