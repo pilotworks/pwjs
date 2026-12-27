@@ -85,6 +85,7 @@ How a minor collection finds the old cells to look at depends on the type:
 
 - **Objects and environments** keep their values in `Slots`. The first change since the last collection puts the address in a list, through `pwjs_gc::remember`. `Slots` does that by itself. Code that changes another part of an object goes through a method of `Object` such as `set_structure` or `elements_mut`, or calls `mark_dirty`.
 - **Objects of rarer kinds**, such as promises, maps and coroutines, have no barrier. Every minor collection traces them, see `ObjectKind::can_change`. A new kind counts as one of these unless it is added to the list there.
+- **Objects with data of the host** are among these. The host cannot forget a barrier that does not exist, see [host objects](host-objects.md).
 - **Strings** get remembered when they get a property key.
 - **Cells with weak pointers** are always looked at, to clear those.
 - **Code** gets traced every time once its loops contain other functions.

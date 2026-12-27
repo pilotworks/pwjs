@@ -11,6 +11,7 @@ use pwjs_syntax::stack;
 use crate::cells::{JsBigInt, JsString, Symbol};
 use crate::convert::number_to_string;
 use crate::error::{Error, ErrorKind, Pending, Throw};
+use crate::host_objects::HostKey;
 use crate::object::{NativeFunction, Object};
 use crate::property::Attributes;
 use crate::rooted::RootedVec;
@@ -38,7 +39,7 @@ pub enum HostValue {
 
 /// Keeps a value alive. Belongs to one [`Vm`].
 #[derive(Clone)]
-struct Handle {
+pub(crate) struct Handle {
     value: Rc<RootedVec>,
     vm: Rc<()>,
 }
@@ -53,10 +54,10 @@ impl PartialEq for Handle {
 /// the same object.
 ///
 /// A host function that keeps an object from which scripts can reach the function keeps both
-/// alive forever.
+/// alive forever. [`WeakObject`](crate::WeakObject) avoids that.
 #[derive(Clone, PartialEq)]
 pub struct HostObject {
-    handle: Handle,
+    pub(crate) handle: Handle,
     /// The name of a function when this was created.
     name: String,
 }
@@ -80,7 +81,7 @@ impl fmt::Debug for HostObject {
 /// A symbol that stays alive as long as this does.
 #[derive(Clone, PartialEq)]
 pub struct HostSymbol {
-    handle: Handle,
+    pub(crate) handle: Handle,
     description: Option<String>,
 }
 
@@ -170,11 +171,11 @@ impl From<&str> for Exception {
     }
 }
 
-type HostResult<T = HostValue> = Result<T, Exception>;
+pub(crate) type HostResult<T = HostValue> = Result<T, Exception>;
 
 /// Works with values. Host functions get one, and [`Vm::enter`] creates one.
 pub struct Context<'v> {
-    vm: &'v mut Vm,
+    pub(crate) vm: &'v mut Vm,
 }
 
 impl Context<'_> {
@@ -228,7 +229,8 @@ impl Context<'_> {
         self.vm.host_object(Value::from_cell(array))
     }
 
-    /// Creates a function that calls `call` with its arguments.
+    /// Creates a function that calls `call` with its arguments. [`Self::new_method`] is for
+    /// functions that need `this`.
     pub fn new_function(
         &mut self,
         name: &str,
@@ -241,35 +243,33 @@ impl Context<'_> {
             intrinsic: Cell::default(),
             call: Box::new(move |vm, _, args| {
                 let args: Vec<_> = args.iter().map(|arg| vm.host_value(*arg)).collect();
-                match call(&mut Context { vm }, &args) {
-                    Ok(value) => Ok(vm.engine_value(&value)),
-                    Err(exception) => Err(vm.throw_exception(exception)),
-                }
+                vm.finish_host_call(|cx| call(cx, &args))
             }),
         });
         self.vm.host_object(Value::from_cell(function))
     }
 
     /// Reads a property, which can run a getter.
-    pub fn get(&mut self, object: &HostObject, name: &str) -> HostResult {
+    pub fn get<'k>(&mut self, object: &HostObject, key: impl Into<HostKey<'k>>) -> HostResult {
+        let key = key.into();
         self.run(|vm| {
             let object = vm.unwrap(&object.handle);
-            let key = vm.key_from_str(name);
+            let key = vm.host_key(&key);
             vm.get_value(object, key)
         })
     }
 
     /// Assigns a property as strict code does, which can run a setter.
-    pub fn set(
+    pub fn set<'k>(
         &mut self,
         object: &HostObject,
-        name: &str,
+        key: impl Into<HostKey<'k>>,
         value: impl Into<HostValue>,
     ) -> HostResult<()> {
-        let value = value.into();
+        let (key, value) = (key.into(), value.into());
         self.run(|vm| {
             let object = vm.unwrap(&object.handle);
-            let key = vm.key_from_str(name);
+            let key = vm.host_key(&key);
             let value = vm.engine_value(&value);
             vm.set_value(object, key, value, true)?;
             Ok(Value::UNDEFINED)
@@ -314,7 +314,7 @@ impl Context<'_> {
         Ok(value.to_string())
     }
 
-    fn run(&mut self, f: impl FnOnce(&mut Vm) -> Result<Value, Throw>) -> HostResult {
+    pub(crate) fn run(&mut self, f: impl FnOnce(&mut Vm) -> Result<Value, Throw>) -> HostResult {
         match f(self.vm) {
             Ok(value) => Ok(self.vm.host_value(value)),
             Err(Throw) => Err(match self.vm.pending.take() {
@@ -367,14 +367,29 @@ impl Vm {
         &mut self,
         f: impl FnOnce(&mut Self) -> Result<T, Throw>,
     ) -> Result<T, Error> {
-        StackBase::enter(|base| {
+        let result = StackBase::enter(|base| {
             self.stack_base = Some(base);
             let result = stack::enter(|| f(self));
             let result = result.map_err(|Throw| self.take_error());
             self.stack_base = None;
             self.finish_interrupt(result.as_ref().err());
             result
-        })
+        });
+        if let Some(panic) = self.host_panic.take() {
+            std::panic::resume_unwind(panic);
+        }
+        result
+    }
+
+    /// Runs code of the host that a script called.
+    pub(crate) fn finish_host_call(
+        &mut self,
+        call: impl FnOnce(&mut Context<'_>) -> HostResult,
+    ) -> Result<Value, Throw> {
+        match call(&mut Context { vm: self }) {
+            Ok(value) => Ok(self.engine_value(&value)),
+            Err(exception) => Err(self.throw_exception(exception)),
+        }
     }
 
     fn throw_exception(&mut self, exception: Exception) -> Throw {
@@ -391,7 +406,7 @@ impl Vm {
         }
     }
 
-    fn handle(&mut self, value: Value) -> Handle {
+    pub(crate) fn handle(&mut self, value: Value) -> Handle {
         let list = RootedVec::new(self);
         list.push(value);
         Handle {
@@ -401,7 +416,7 @@ impl Vm {
     }
 
     /// Panics if the handle is from another VM, whose objects may be gone.
-    fn unwrap(&self, handle: &Handle) -> Value {
+    pub(crate) fn unwrap(&self, handle: &Handle) -> Value {
         assert!(
             Rc::ptr_eq(&handle.vm, &self.identity),
             "the value belongs to another runtime"
@@ -409,7 +424,7 @@ impl Vm {
         handle.value.get(0)
     }
 
-    fn host_object(&mut self, value: Value) -> HostObject {
+    pub(crate) fn host_object(&mut self, value: Value) -> HostObject {
         let object = value.downcast::<Object>();
         let name = object.and_then(|object| object.function_name());
         HostObject {
@@ -446,7 +461,7 @@ impl Vm {
         }
     }
 
-    fn engine_value(&mut self, value: &HostValue) -> Value {
+    pub(crate) fn engine_value(&mut self, value: &HostValue) -> Value {
         match value {
             HostValue::Undefined => Value::UNDEFINED,
             HostValue::Null => Value::NULL,

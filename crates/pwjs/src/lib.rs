@@ -42,8 +42,9 @@ use pwjs_syntax::{Arena, ParseErrorKind, Span, parse_script};
 
 pub use loader::FileLoader;
 pub use pwjs_runtime::{
-    Context, Error, ErrorKind, Exception, HostObject as Object, HostSymbol as Symbol,
-    HostValue as Value, Interrupt, ModuleLoader, SharedBuffer,
+    ClassBuilder, Context, Error, ErrorKind, Exception, HostData, HostKey as Key,
+    HostObject as Object, HostSymbol as Symbol, HostValue as Value, Interrupt, ModuleLoader,
+    NewTarget, PropertyFlags, SharedBuffer, Tracer, WeakObject, WellKnownSymbol,
 };
 
 /// Owns the engine state. Belongs to a single thread.

@@ -9,6 +9,7 @@ use crate::collections::WeakTable;
 use crate::elements::Elements;
 use crate::error::Pending;
 use crate::globals::Globals;
+use crate::host_objects::take_panic;
 use crate::object::{Object, ObjectKind};
 use crate::property::{Descriptor, PropertyKey, Slot};
 use crate::structure::Structure;
@@ -44,6 +45,9 @@ impl Vm {
     pub fn collect_garbage(&mut self) {
         assert!(self.stack_base.is_none(), "a script is running");
         self.collect(Collection::Major, &Value::UNDEFINED);
+        if let Some(panic) = self.host_panic.take() {
+            std::panic::resume_unwind(panic);
+        }
     }
 
     /// Runs `f` without collections, for code that keeps cells where the GC does
@@ -99,6 +103,8 @@ impl Vm {
             can_block: _,
             attachments: _,
             rejections,
+            weak_objects,
+            host_panic,
             pending: exception,
             random_state: _,
             top_frame,
@@ -136,6 +142,7 @@ impl Vm {
         let clear_weak = |tracer: &Tracer<'_>| {
             // Without this, every property name ever used would stay.
             atoms.retain(|_, string| tracer.is_marked((*string).into()));
+            weak_objects.clear_dead(tracer);
             registries.retain(|registry| tracer.is_marked((*registry).into()));
             for registry in registries.iter() {
                 if let ObjectKind::FinalizationRegistry(registry) = &registry.kind {
@@ -143,10 +150,16 @@ impl Vm {
                 }
             }
         };
+        // This would be from a heap that is gone.
+        drop(take_panic());
         let start = std::time::Instant::now();
         // SAFETY: these are all roots, together with what native code holds on
         // the stack.
         unsafe { heap.collect(collection, trace_roots, clear_weak) };
+        // The host gets it back later. Scripts can go on, as the heap is in order.
+        if let Some(panic) = take_panic() {
+            host_panic.get_or_insert(panic);
+        }
         if *logs_gc {
             let (time, bytes) = (start.elapsed(), heap.bytes());
             eprintln!("{collection:?} collection: {time:?}, {bytes} bytes left");
@@ -337,6 +350,7 @@ unsafe impl Trace for Object {
             ObjectKind::RegExpStringIterator(iterator) => iterator.trace(tracer),
             ObjectKind::Coroutine(coroutine) => coroutine.trace(tracer),
             ObjectKind::AsyncFromSyncIterator(iterator) => iterator.trace(tracer),
+            ObjectKind::Host(cell) => cell.trace(tracer),
             ObjectKind::Map(table) | ObjectKind::Set(table) => table.trace(tracer),
             ObjectKind::MapIterator(iterator) => iterator.object.get().trace(tracer),
             ObjectKind::WeakMap(table) | ObjectKind::WeakSet(table) => table.trace(tracer),

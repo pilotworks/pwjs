@@ -26,6 +26,7 @@ mod gc;
 mod globals;
 mod hash;
 mod host;
+mod host_objects;
 mod ic;
 mod interpreter;
 #[cfg(feature = "intl")]
@@ -72,6 +73,9 @@ pub use cells::{JsBigInt, JsString, Symbol};
 pub use convert::number_to_string;
 pub use error::{Error, ErrorKind, Throw};
 pub use host::{Context, Exception, HostObject, HostSymbol, HostValue};
+pub use host_objects::{
+    ClassBuilder, HostData, HostKey, NewTarget, PropertyFlags, Tracer, WeakObject, WellKnownSymbol,
+};
 pub use limits::Interrupt;
 pub use modules::ModuleLoader;
 pub use object::Object;

@@ -18,6 +18,7 @@ use crate::coroutines::Coroutine;
 use crate::elements::{ElementsCell, ElementsMut};
 use crate::error::{ErrorKind, Throw};
 use crate::errors::ErrorData;
+use crate::host_objects::HostCell;
 use crate::intl::IntlObject;
 use crate::iterator_helpers::IteratorHelper;
 use crate::iterators::{ArrayIterator, Iterator, StringIterator};
@@ -107,6 +108,8 @@ pub(crate) enum ObjectKind {
     /// A generator, or what an async function keeps while it waits.
     Coroutine(Box<Coroutine>),
     AsyncFromSyncIterator(Iterator),
+    /// Has data of the host.
+    Host(HostCell),
     /// The global object. Its properties are in `Realm::globals`.
     Global,
 }
@@ -323,6 +326,7 @@ impl Object {
             ObjectKind::Coroutine(coroutine) => coroutine.bytes(),
             ObjectKind::ArrayBuffer(buffer) => buffer.length().unwrap_or(0),
             ObjectKind::FinalizationRegistry(registry) => registry.bytes(),
+            ObjectKind::Host(cell) => cell.bytes(),
             _ => 0,
         };
         own + self.slots.bytes() + self.elements.borrow().bytes()
@@ -1304,7 +1308,7 @@ impl Vm {
     }
 
     /// <https://tc39.es/ecma262/#sec-getprototypefromconstructor>
-    fn prototype_from(
+    pub(crate) fn prototype_from(
         &mut self,
         new_target: Value,
         default: Gc<Object>,

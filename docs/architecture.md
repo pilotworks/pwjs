@@ -273,6 +273,7 @@ let result = runtime.enter(|cx| cx.call(&function, (), &[1.into()]))?;
 - A `Runtime` owns the heap and belongs to a single thread. Several of them can share the memory of a `SharedArrayBuffer`: `Context::shared_buffer` returns a handle that can go to another thread, and `new_shared_buffer` creates an object for it there. See `shared.rs`. It starts with one realm, and `Context::new_realm` adds others.
 - The host holds JS values as `Value`. Numbers and strings are copies. An object is a handle that keeps it alive, and never a `Gc<T>`. Using a value with another runtime panics.
 - `Runtime::enter` and host functions give access to a `Context`, which reads properties and calls functions. Microtasks run at the end of `enter`, `eval` and `eval_module`.
+- The host can define classes, and objects that carry data of its own, which take part in garbage collection. See [host objects](host-objects.md).
 - The host provides a `ModuleLoader`. `FileLoader` is one for files.
 
 See `crates/pwjs/examples/embed.rs` for a complete program.

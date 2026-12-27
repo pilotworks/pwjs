@@ -13,6 +13,7 @@ use crate::atomics::Waiter;
 use crate::cells::{Environment, JsString, Symbol};
 use crate::code::Source;
 use crate::error::{Error, Pending, Throw};
+use crate::host_objects::WeakObjects;
 use crate::jit::Compiler;
 use crate::limits::Interrupt;
 use crate::modules::ModuleLoader;
@@ -81,6 +82,10 @@ pub struct Vm {
     /// The cell of an object without properties, for machine code. The structure and the
     /// address of the slots have to be replaced.
     pub(crate) object_image: Box<[MaybeUninit<u64>; OBJECT_WORDS]>,
+    /// Those of the host.
+    pub(crate) weak_objects: WeakObjects,
+    /// A panic of the host during a collection.
+    pub(crate) host_panic: Option<Box<dyn std::any::Any + Send>>,
     /// A panic in a native function that machine code called.
     pub(crate) panic: Option<Box<dyn std::any::Any + Send>>,
     /// The microtasks to run once the current script or job is done.
@@ -270,6 +275,8 @@ impl Vm {
             interrupt_address: interrupt.address(),
             interrupt,
             object_image: object_image(null_structure),
+            weak_objects: WeakObjects::default(),
+            host_panic: None,
             panic: None,
             jobs: Jobs::default(),
             waiters: Vec::new(),

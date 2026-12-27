@@ -495,7 +495,7 @@ fn define_properties(vm: &mut Vm, object: Gc<Object>, properties: Value) -> Resu
     Ok(())
 }
 
-fn define_or_throw(
+pub(crate) fn define_or_throw(
     vm: &mut Vm,
     object: Gc<Object>,
     key: PropertyKey,
@@ -898,6 +898,7 @@ pub(crate) fn object_to_string(vm: &mut Vm, this: Value, _: &[Value]) -> Result 
             | ObjectKind::Resources(_)
             | ObjectKind::Temporal(_)
             | ObjectKind::Intl(_)
+            | ObjectKind::Host(_)
             | ObjectKind::Promise(_)
             | ObjectKind::RegExpStringIterator(_)
             | ObjectKind::Coroutine(_)
