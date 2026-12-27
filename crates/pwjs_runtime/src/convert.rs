@@ -104,7 +104,16 @@ pub fn number_to_string(n: f64) -> String {
     }
     // Rust prints the shortest digits that identify the number, as the spec
     // asks for, but arranges them differently.
-    let scientific = format!("{:e}", n.abs());
+    let mut scientific = format!("{:e}", n.abs());
+    // If two numbers with that many digits are equally close, the even one counts. That takes
+    // more digits than most numbers have.
+    let mantissa = scientific.split('e').next().unwrap_or_default();
+    if mantissa.len() > 16 && mantissa.ends_with(['1', '3', '5', '7', '9']) {
+        let exact = format!("{:.*e}", mantissa.len() - 2, n.abs());
+        if exact.parse() == Ok(n.abs()) {
+            scientific = exact;
+        }
+    }
     let (mantissa, exponent) = scientific.split_once('e').expect("has an exponent");
     let digits = mantissa.replace('.', "");
     let exponent: i32 = exponent.parse().expect("the exponent is an integer");
