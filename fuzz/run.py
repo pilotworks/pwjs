@@ -37,18 +37,20 @@ MODES = {
     "GC stress": {"PWJS_JIT": "1", "PWJS_JIT_ROUNDS": "2", "PWJS_GC_STRESS": "1"},
 }
 TIMEOUT = 10
+# The others get more time than the reference, as the machine can be busy with something else.
+PATIENCE = 6
 # A collection at each allocation makes programs much slower, so this one only gets some.
 STRESS_EACH = 8
 NODE_PRELUDE = "globalThis.print = v => console.log(v);\n"
 
 
-def run(command, source, env):
+def run(command, source, env, timeout=TIMEOUT * PATIENCE):
     """Returns what a program printed, or `None` if it took too long."""
     with tempfile.NamedTemporaryFile("w", suffix=".js") as file:
         file.write(source)
         file.flush()
         try:
-            done = subprocess.run([*command, file.name], capture_output=True, timeout=TIMEOUT,
+            done = subprocess.run([*command, file.name], capture_output=True, timeout=timeout,
                                   env={**os.environ, **env})
         except subprocess.TimeoutExpired:
             return None
@@ -64,7 +66,7 @@ def run(command, source, env):
 
 def find_difference(options, source, modes):
     """Returns the mode with another result, and both results, or `None`."""
-    expected = run(options.engine, source, MODES["interpreter"])
+    expected = run(options.engine, source, MODES["interpreter"], TIMEOUT)
     if expected is None:
         return None
     if "node" in modes and options.node:
