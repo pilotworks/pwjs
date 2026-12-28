@@ -42,6 +42,7 @@ Source → Lexer/Parser → AST + scope → Register bytecode
 | [Roadmap](docs/roadmap.md) | Milestones and their completion criteria |
 | [Parity](docs/parity.md) | Feature coverage against ECMAScript, V8 and JSC |
 | [Testing](docs/testing.md) | test262, npm packages, GC stress, fuzzing, benchmarks |
+| [Releasing](docs/releasing.md) | Which crates to publish, and how |
 | [Changelog](CHANGELOG.md) | Versions and their limitations |
 
 [CLAUDE.md](CLAUDE.md) holds the working conventions for Claude Code in this repo.
@@ -57,7 +58,7 @@ cargo run -p pwjs_cli -- --dump-ast script.js
 cargo run -p pwjs_cli -- --dump-bytecode script.js
 ```
 
-To embed it, add `pwjs = { git = "https://github.com/pilotworks/pwjs" }` to the dependencies, and see [embed.rs](crates/pwjs/examples/embed.rs).
+To embed it, add `pwjs = "0.1.0-alpha.1"` to the dependencies, and see [embed.rs](crates/pwjs/examples/embed.rs).
 
 Requires stable Rust 1.98 or later. Nightly is needed only for sanitizers, Miri and fuzzing.
 

@@ -4,7 +4,7 @@ pwjs itself is under the MIT license or the Apache License 2.0, at your option. 
 
 | Part | From | License |
 |---|---|---|
-| `third_party/regress` | [regress](https://github.com/ridiculousfish/regress) 0.12.0, with changes. `git log` shows them | MIT or Apache-2.0, in that directory |
+| `third_party/regress`, the crate `pwjs_regress` | [regress](https://github.com/ridiculousfish/regress) 0.12.0, with changes. `git log` shows them | MIT or Apache-2.0, in that directory |
 | `units.txt`, `names.txt`, `dates.txt` and `locales.txt` in `crates/pwjs_runtime/src/intl` | Unicode CLDR | [Unicode License v3](LICENSES/Unicode-3.0.txt) |
 | `zones.txt` there | `zone.tab` of the IANA time zone database | public domain |
 

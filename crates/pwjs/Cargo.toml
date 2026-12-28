@@ -5,7 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+description = "A JavaScript engine to embed in Rust programs"
+readme = "README.md"
+keywords = ["javascript", "ecmascript", "engine", "interpreter", "jit"]
+categories = ["compilers"]
 
 [lints]
 workspace = true

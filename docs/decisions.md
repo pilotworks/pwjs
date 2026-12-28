@@ -81,7 +81,7 @@ Each entry records the choice, the reason, the cost and when to revisit it. When
 - without `u` and `v`, a character outside of ASCII is no variant of one in it, and one whose uppercase form is longer has no variants;
 - matching ends early once a byte is not 0, which backtracking, loops, lookarounds and the search for a start check.
 
-The copy is outside of the workspace, so its code does not follow the rules for the other crates.
+Its name on crates.io is `pwjs_regress`. The copy is outside of the workspace, so its code does not follow the rules for the other crates.
 **Revisit when:** RegExp shows up in benchmarks, or needs a JIT.
 
 ## D-09: `Intl`

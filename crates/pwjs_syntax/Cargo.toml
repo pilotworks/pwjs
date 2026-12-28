@@ -5,12 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+description = "The parser of the JavaScript engine pwjs. Use the crate pwjs instead"
 
 [lints]
 workspace = true
 
 [dependencies]
 bumpalo = "3.20.4"
-regress = { path = "../../third_party/regress", default-features = false, features = ["std", "utf16"] }
+regress = { package = "pwjs_regress", version = "=0.1.0-alpha.1", path = "../../third_party/regress", default-features = false, features = ["std", "utf16"] }
 unicode-id-start = "1.5.0"

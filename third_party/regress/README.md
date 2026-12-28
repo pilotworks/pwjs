@@ -1,3 +1,5 @@
+> This is a copy of [regress](https://github.com/ridiculousfish/regress) 0.12.0 with changes for the JavaScript engine [pwjs](https://github.com/pilotworks/pwjs), see [D-08](https://github.com/pilotworks/pwjs/blob/main/docs/decisions.md). It can change with every version. Use the original instead. What follows is its README.
+
 # regress - REGex in Rust with EcmaScript Syntax
 
 oh no why

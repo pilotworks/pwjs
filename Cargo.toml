@@ -9,15 +9,15 @@ edition = "2024"
 rust-version = "1.98"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/pilotworks/pwjs"
-publish = false
 
 [workspace.dependencies]
-pwjs = { path = "crates/pwjs" }
-pwjs_bytecode = { path = "crates/pwjs_bytecode" }
-pwjs_gc = { path = "crates/pwjs_gc" }
-pwjs_jit = { path = "crates/pwjs_jit" }
-pwjs_runtime = { path = "crates/pwjs_runtime" }
-pwjs_syntax = { path = "crates/pwjs_syntax" }
+# With `=`, as only `pwjs` has an API for others. The rest can change with every version.
+pwjs = { version = "=0.1.0-alpha.1", path = "crates/pwjs" }
+pwjs_bytecode = { version = "=0.1.0-alpha.1", path = "crates/pwjs_bytecode" }
+pwjs_gc = { version = "=0.1.0-alpha.1", path = "crates/pwjs_gc" }
+pwjs_jit = { version = "=0.1.0-alpha.1", path = "crates/pwjs_jit" }
+pwjs_runtime = { version = "=0.1.0-alpha.1", path = "crates/pwjs_runtime" }
+pwjs_syntax = { version = "=0.1.0-alpha.1", path = "crates/pwjs_syntax" }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 fixed_decimal = "0.7.3"
 iana-time-zone = "0.1.65"

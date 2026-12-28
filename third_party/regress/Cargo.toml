@@ -1,15 +1,18 @@
 # The library from https://github.com/ridiculousfish/regress, version 0.12.0. Commit
 # aae35dee1596cc9a9caaad2425b088081c09e5d5 there, without its tests and tools. See D-08 in
-# docs/decisions.md for why it is here and what is different.
+# docs/decisions.md for why it is here and what is different. It has a name of its own because
+# crates.io only takes crates whose dependencies are there, too.
 [package]
-name = "regress"
-version = "0.12.0"
+name = "pwjs_regress"
+version = "0.1.0-alpha.1"
 authors = ["ridiculousfish <corydoras@ridiculousfish.com>"]
-description = "A regular expression engine targeting EcmaScript syntax"
+description = "A copy of the crate regress with changes for the JavaScript engine pwjs. Use regress instead"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/ridiculousfish/regress"
+repository = "https://github.com/pilotworks/pwjs"
 edition = "2024"
-publish = false
+
+[lib]
+name = "regress"
 
 [features]
 default = ["backend-pikevm", "std"]

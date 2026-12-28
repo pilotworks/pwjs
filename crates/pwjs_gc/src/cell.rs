@@ -43,7 +43,7 @@ pub unsafe trait Cell: Trace + 'static {
     /// Whether [`Self::can_change`] can be true.
     const HAS_CHANGING: bool = false;
 
-    /// Whether the cell can get a pointer to another cell without a call of [`remember`].
+    /// Whether the cell can get a pointer to another cell without a call of `remember`.
     /// Every minor collection traces such cells. Must not become true later.
     fn can_change(&self) -> bool {
         false

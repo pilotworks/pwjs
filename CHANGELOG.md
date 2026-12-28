@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0-alpha.1 (not released yet)
+## 0.1.0-alpha.1 (2026-12-28)
 
 The first version for others to try. Expect bugs, and changes to the API.
 
@@ -20,4 +20,4 @@ The first version for others to try. Expect bugs, and changes to the API.
 - There are no Web or Node APIs, not even `setTimeout` or `console`. The program that embeds pwjs provides what scripts need.
 - `Intl` adds about 16 MB. Leave it out with `--no-default-features --features jit`.
 - Features that are still proposals can change with them.
-- It is not on crates.io. Use it as a Git dependency.
+- Only use the crate `pwjs`. The others are parts of it, and can change with every version.
