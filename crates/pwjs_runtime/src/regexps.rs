@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use pwjs_gc::{Gc, Trace, Tracer};
 use pwjs_syntax::is_line_terminator;
-use pwjs_syntax::regexp::{Match, RegExp, RegExpFlags};
+use pwjs_syntax::regexp::{Match, RegExp, RegExpFlags, Stopped};
 
 use crate::builtins::{Builtin, Result, arg};
 use crate::cells::{Accessor, JsString};
@@ -273,8 +273,8 @@ impl Vm {
         let mut matches = Vec::new();
         let mut start = 0;
         while start <= units.len() {
-            self.check_interrupt()?;
-            let Some(found) = program.find(units, start) else {
+            let found = program.find(units, start, self.interrupt.flag());
+            let Some(found) = found.map_err(|Stopped| self.throw_interrupt())? else {
                 break;
             };
             if found.named_groups().next().is_some() {
@@ -403,11 +403,13 @@ impl Vm {
             if program.flags.has_code_points() && splits_pair(units, start) {
                 start -= 1;
             }
-            found = if program.flags.sticky {
-                program.match_at(units, start)
+            let stop = self.interrupt.flag();
+            let result = if program.flags.sticky {
+                program.match_at(units, start, stop)
             } else {
-                program.find(units, start)
+                program.find(units, start, stop)
             };
+            found = result.map_err(|Stopped| self.throw_interrupt())?;
         }
         if keeps_index {
             let end = found.as_ref().map_or(0, Match::end);
@@ -1116,8 +1118,8 @@ fn split_unchanged(vm: &mut Vm, program: &RegExp, string: Gc<JsString>) -> Resul
     let (mut start, mut index) = (0, 0);
     let mut last = None;
     while index < units.len() {
-        vm.check_interrupt()?;
-        let Some(found) = program.find(units, index) else {
+        let found = program.find(units, index, vm.interrupt.flag());
+        let Some(found) = found.map_err(|Stopped| vm.throw_interrupt())? else {
             break;
         };
         if found.start() >= units.len() {

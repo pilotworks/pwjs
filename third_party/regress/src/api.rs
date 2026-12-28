@@ -23,6 +23,8 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
+#[cfg(feature = "utf16")]
+use core::sync::atomic::AtomicU8;
 use core::{fmt, iter::FusedIterator, str::FromStr};
 
 pub use parse::Error;
@@ -498,36 +500,40 @@ impl Regex {
     }
 
     /// Returns an iterator for matches found in 'text' starting at index `start`.
+    /// Once `stop` is not 0, matching ends early, and what it returns means nothing.
     #[cfg(feature = "utf16")]
     pub fn find_from_utf16<'r, 't>(
         &'r self,
         text: &'t [u16],
         start: usize,
+        stop: &'r AtomicU8,
     ) -> exec::Matches<super::classicalbacktrack::BacktrackExecutor<'r, indexing::Utf16Input<'t>>>
     {
         let input = Utf16Input::new(text, self.cr.flags.unicode);
         exec::Matches::new(
             super::classicalbacktrack::BacktrackExecutor::new(
                 input,
-                MatchAttempter::new(&self.cr, input.left_end()),
+                MatchAttempter::new(&self.cr, input.left_end(), stop),
             ),
             start,
         )
     }
 
     /// Returns an iterator for matches found in 'text' starting at index `start`.
+    /// Once `stop` is not 0, matching ends early, and what it returns means nothing.
     #[cfg(feature = "utf16")]
     pub fn find_from_ucs2<'r, 't>(
         &'r self,
         text: &'t [u16],
         start: usize,
+        stop: &'r AtomicU8,
     ) -> exec::Matches<super::classicalbacktrack::BacktrackExecutor<'r, indexing::Ucs2Input<'t>>>
     {
         let input = Ucs2Input::new(text, self.cr.flags.unicode);
         exec::Matches::new(
             super::classicalbacktrack::BacktrackExecutor::new(
                 input,
-                MatchAttempter::new(&self.cr, input.left_end()),
+                MatchAttempter::new(&self.cr, input.left_end(), stop),
             ),
             start,
         )

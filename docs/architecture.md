@@ -174,7 +174,7 @@ Features that pwjs does not support yet end the script with an error that JS cod
 
 ## Limits
 
-`Runtime::interrupt_handle` gives something that stops scripts from any thread, and `Runtime::set_memory_limit` limits what objects take up, see `limits.rs`. Both set one byte, which every round of a loop and every call checks, in machine code too. The script then ends with an error that it cannot catch. Functions of the engine do not check that, apart from those that call back.
+`Runtime::interrupt_handle` gives something that stops scripts from any thread, and `Runtime::set_memory_limit` limits what objects take up, see `limits.rs`. Both set one byte, which every round of a loop and every call checks, in machine code too. The script then ends with an error that it cannot catch. Regular expressions check it while they match, see `RegExp::find`. Other functions of the engine do not, apart from those that call back.
 
 ## Functions written in JS
 

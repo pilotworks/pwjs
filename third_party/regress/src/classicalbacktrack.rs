@@ -18,6 +18,10 @@ use crate::util::DebugCheckIndex;
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 use core::ops::Range;
+use core::sync::atomic::{AtomicU8, Ordering};
+
+/// For matching that nothing stops.
+static NEVER: AtomicU8 = AtomicU8::new(0);
 
 #[derive(Clone, Debug)]
 enum BacktrackInsn<Input: InputIndexer> {
@@ -70,20 +74,30 @@ struct State<Position: PositionType> {
 #[derive(Debug)]
 pub(crate) struct MatchAttempter<'a, Input: InputIndexer> {
     re: &'a CompiledRegex,
+    /// Matching ends as soon as this is not 0. What it returns then means nothing.
+    stop: &'a AtomicU8,
     bts: Vec<BacktrackInsn<Input>>,
     s: State<Input::Position>,
 }
 
 impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
-    pub(crate) fn new(re: &'a CompiledRegex, entry: Input::Position) -> Self {
+    pub(crate) fn new(re: &'a CompiledRegex, entry: Input::Position, stop: &'a AtomicU8) -> Self {
         Self {
             re,
+            stop,
             bts: vec![BacktrackInsn::Exhausted],
             s: State {
                 loops: vec![LoopData::new(entry); re.loops as usize],
                 groups: vec![GroupData::new(); re.groups as usize],
             },
         }
+    }
+
+    /// Whether to give up. Everything that can run many times without moving on in the text
+    /// has to ask: backtracking, loops, lookarounds and the search for a start.
+    #[inline(always)]
+    fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed) != 0
     }
 
     #[inline(always)]
@@ -122,6 +136,9 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         pos: Input::Position,
         ip: IP,
     ) -> Option<IP> {
+        if self.is_stopped() {
+            return None;
+        }
         let loop_data = &mut self.s.loops[loop_fields.loop_id as usize];
         let iteration = loop_data.iters;
 
@@ -454,6 +471,9 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         end_group: CaptureGroupID,
         negate: bool,
     ) -> bool {
+        if self.is_stopped() {
+            return false;
+        }
         // Copy capture groups, because if the match fails (or if we are inverted)
         // we need to restore these.
         let range = (start_group as usize)..(end_group as usize);
@@ -498,6 +518,10 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         pos: &mut Input::Position,
         _dir: Dir,
     ) -> bool {
+        if self.is_stopped() {
+            self.bts.truncate(1);
+            return false;
+        }
         loop {
             // We always have a single Exhausted instruction backstopping our stack,
             // so we do not need to check for empty bts.
@@ -1102,6 +1126,9 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
                 }
                 return Some(self.successful_match(pos, end));
             }
+            if self.matcher.is_stopped() {
+                return None;
+            }
             // Didn't find it at this position, try the next one.
             pos = inp.next_right_pos(pos)?;
         }
@@ -1125,6 +1152,9 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
             {
                 *next_start = Some(end);
                 return Some(self.successful_match(pos, end));
+            }
+            if self.matcher.is_stopped() {
+                return None;
             }
             pos = inp.next_right_pos(pos)?;
         }
@@ -1183,7 +1213,7 @@ impl<'r, 't> exec::Executor<'r, 't> for BacktrackExecutor<'r, Utf8Input<'t>> {
         let input = Utf8Input::new(text, re.flags.unicode);
         Self {
             input,
-            matcher: MatchAttempter::new(re, input.left_end()),
+            matcher: MatchAttempter::new(re, input.left_end(), &NEVER),
         }
     }
 }
@@ -1195,7 +1225,7 @@ impl<'r, 't> exec::Executor<'r, 't> for BacktrackExecutor<'r, AsciiInput<'t>> {
         let input = AsciiInput::new(text, re.flags.unicode);
         Self {
             input,
-            matcher: MatchAttempter::new(re, input.left_end()),
+            matcher: MatchAttempter::new(re, input.left_end(), &NEVER),
         }
     }
 }

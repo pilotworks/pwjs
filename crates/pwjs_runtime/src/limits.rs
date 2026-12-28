@@ -1,7 +1,7 @@
 //! Stopping scripts from outside, and limits for how much memory they use.
 //!
-//! A script checks whether to stop at each round of a loop and at each call. A function of the
-//! engine that takes long, such as a regular expression with much backtracking, finishes first.
+//! A script checks whether to stop at each round of a loop and at each call, and regular
+//! expressions do while they match. Other functions of the engine finish first.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -30,6 +30,11 @@ impl Interrupt {
     /// Where the byte is that is not 0 if the script has to stop. For the JIT.
     pub(crate) fn address(&self) -> *const u8 {
         self.0.as_ptr()
+    }
+
+    /// The same byte, for regular expressions.
+    pub(crate) fn flag(&self) -> &AtomicU8 {
+        &self.0
     }
 
     pub(crate) fn run_out_of_memory(&self) {
@@ -81,7 +86,7 @@ impl Vm {
     /// The interrupt stays until the host gets the error, so that no other code runs on the
     /// way there.
     #[cold]
-    fn throw_interrupt(&mut self) -> Throw {
+    pub(crate) fn throw_interrupt(&mut self) -> Throw {
         let is_memory = self.interrupt.0.load(Ordering::Relaxed) & OUT_OF_MEMORY != 0;
         let (kind, message) = if is_memory {
             (ErrorKind::OutOfMemory, "the script uses too much memory")

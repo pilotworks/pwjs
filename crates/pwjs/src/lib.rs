@@ -152,9 +152,8 @@ impl Runtime {
     /// assert_eq!(error.kind, pwjs::ErrorKind::Interrupted);
     /// ```
     ///
-    /// Scripts check for that at each round of a loop and at each call. A function of the
-    /// engine that takes long, such as a regular expression with much backtracking, finishes
-    /// first.
+    /// Scripts check for that at each round of a loop and at each call, and regular
+    /// expressions do while they match. Other functions of the engine finish first.
     pub fn interrupt_handle(&self) -> Interrupt {
         self.vm.interrupt_handle()
     }

@@ -41,6 +41,35 @@ fn calls_stop() {
 }
 
 #[test]
+fn regular_expressions_stop() {
+    let slow = |code: &str| {
+        assert_stops(&format!(
+            "const s = '1'.repeat(99) + 'z', r = /^(?:(\\d+)*$)$/v; {code}"
+        ));
+    };
+    slow("r.test(s)");
+    slow("r.exec(s)");
+    slow("s.search(r)");
+    slow("s.match(new RegExp(r, 'g'))");
+    slow("s.replace(r, '')");
+    slow("s.replaceAll(new RegExp(r, 'g'), () => '')");
+    slow("[...s.matchAll(new RegExp(r, 'g'))]");
+    slow("s.split(r)");
+    slow("new RegExp(r, 'y').test(s)");
+    slow("class R extends RegExp {} new R(r).test(s)");
+    slow("while (true) try { r.test(s) } catch {} finally { r.test(s) }");
+    // Giving up inside of these would look like a match.
+    slow("/^(?!(\\d+)*$)/.test(s)");
+    slow("/(?<!^x(\\d+)*)z/.test(s)");
+    // These take long without going back in the pattern, or by trying one start after another.
+    let long = |code: &str| assert_stops(&format!("const s = 'a'.repeat(5e6); {code}"));
+    long("/(?:(?=a*)a)*/.test(s)");
+    long("/a*b/.test(s)");
+    long("/(?=(a*))\\1b/.test(s)");
+    long("/(?:\\b){4000000000}/.test(s)");
+}
+
+#[test]
 fn scripts_cannot_catch_it() {
     assert_stops("while (true) try { while (true) ; } catch { } finally { while (true) ; }");
     assert_stops(
