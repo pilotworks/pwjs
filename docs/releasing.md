@@ -20,7 +20,9 @@ They depend on each other with `=`, as the others can change with every version.
 
 1. Set the version in `Cargo.toml`, for the package and the dependencies, in `crates/pwjs_syntax/Cargo.toml` and in `third_party/regress/Cargo.toml`. Set the date in `CHANGELOG.md`.
 2. Run the checks in [testing](testing.md), push, and wait for CI.
-3. Tag the commit as `v` and the version, and publish from it. A version on crates.io can never be replaced or deleted, only yanked.
+3. Publish the crates from a clean copy of that commit. A version on crates.io can never be replaced or deleted, only yanked. After five new crates, crates.io only takes one more every ten minutes. New versions of crates that are there already have a higher limit.
+4. Add `pwjs` from crates.io to an empty project, and run something.
+5. Tag the commit as `v` and the version, push the tag, and create the release on GitHub. This comes last, as a tag would have to move if crates.io refused something.
 
 ```bash
 cargo publish --manifest-path third_party/regress/Cargo.toml
